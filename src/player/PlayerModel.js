@@ -48,7 +48,9 @@ function drawHpBar(ctx, ratio) {
 // 真机验证：0 与 180 都偏 90°，正确值 = 90（正对 glTF 前进约定 -Z 的移动方向）。
 // skelDeg：仅旋转「骨架(armature)」节点 —— 骨头经蒙皮带动网格形变，是真正的「转骨骼」；
 //   ⚠ 旧写法直接转 e.rig.root（=整棵 GLB 根，包含网格），会变成「转骨骼=整个人刚性跟着转」，已废弃。
-const cfg = { modelDeg: 90, skelDeg: 0 };
+// 学生模型（Gobkit）面朝 +Z，与旧 boy/girl-rig（Mixamo，面朝 +X）不同：
+// 要正对移动方向 -Z，默认取 180。真机若偏，地址栏 ?modelDeg=N 自行拨正（0/90/180/270）。
+const cfg = { modelDeg: 180, skelDeg: 0 };
 // 运行时 URL 覆盖：?modelDeg=N 临时拨正朝向（校准用，不写盘、不污染），确认后回填上面常量。
 try {
   const _md = parseFloat(new URLSearchParams(window.location.search).get('modelDeg'));
@@ -91,7 +93,9 @@ function ensureFallbackBody(entry) {
 // 构建一个模型的“身体”：加载带骨骼的 GLB，接上 AnimationMixer（待机/走/跑），
 // 失败则回退为静态等比缩放；朝向统一由 applyCfg/modelDeg 控制。
 function buildBody(entry) {
-  return instantiateRigged(`/assets/${entry.gender}-rig.glb`)
+  // 玩家身体统一用 Gobkit 卡通学生（CC0，13 骨骼 / Idle·Walk·Run 齐全）。
+  // 不再按性别换 boy/girl-rig：保留 entry.gender 只为网络协议/云存档兼容，不影响外观。
+  return instantiateRigged('/assets/student.glb')
     .then(({ root, animations }) => {
       entry.rig = null;
       entry.faceHolder = null;
@@ -134,7 +138,7 @@ function buildBody(entry) {
 
 // 兜底：静态等比缩放的旧模型（无骨骼无动画）
 function buildStaticBody(entry) {
-  return instantiate(`/assets/${entry.gender}.glb`).then((model) => {
+  return instantiate('/assets/student.glb').then((model) => {
     const box = new THREE.Box3();
     model.traverse((o) => {
       if (o.isMesh) {
