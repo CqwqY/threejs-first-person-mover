@@ -113,16 +113,19 @@ function buildBody(entry) {
       });
       const sizeY = box.max.y - box.min.y;
       const scale = sizeY > 1e-4 ? MODEL_HEIGHT / sizeY : MODEL_HEIGHT;
-      // ⚠ 学生模型（Gobkit）不能用这句包围盒缩放：GLB 根有 scale=0.01，网格顶点被缩到 1.3mm，
-      //   而骨骼位移高达 3.28（未缩放）。Box3 在 bind pose 只量到顶点 ≈0.0013m ⇒ k≈1353，
-      //   实际应 k≈26（骨骼总高 6.92×0.01=0.069m → 1.8m）⇒ 人会放大 52 倍，"大到离谱"。
-      //   学生骨骼最底 joint12 worldY=0，脚底本就在 y=0，不用再平移。
+      // ⚠ 学生模型（Gobkit）必须用 precise 包围盒：GLB 根 scale=0.01 + 骨骼 IBM，
+      //   普通 Box3.expandByObject 在 bind pose 只量到 1.3mm 顶点 ⇒ k≈1353，人放成巨人。
+      //   Box3.setFromObject(root, true) 会逐顶点算蒙皮后的真实包围盒，对骨骼模型才准。
       //   ?playerScale=N 可临时覆盖，确认后回填常量。
       let playerScale = NaN;
       try { playerScale = parseFloat(new URLSearchParams(window.location.search).get('playerScale')); } catch (e) { /* ignore */ }
-      const STUDENT_SCALE = 26;
-      const useFixed = Number.isFinite(playerScale) && playerScale > 0;
-      const finalScale = useFixed ? playerScale : STUDENT_SCALE;
+      let finalScale = scale;
+      if (Number.isFinite(playerScale) && playerScale > 0) finalScale = playerScale;
+      else {
+        const precise = new THREE.Box3().setFromObject(root, true);
+        const py = precise.max.y - precise.min.y;
+        if (py > 1e-4) finalScale = MODEL_HEIGHT / py;
+      }
       root.scale.setScalar(finalScale);
       root.position.y = 0;
       if (window.__fpStudentScaleDebug) console.log('[PlayerModel] student scale', finalScale, 'bbox-scale-was', scale);
@@ -157,10 +160,17 @@ function buildStaticBody(entry) {
         box.expandByObject(o);
       }
     });
-    // 与学生骨骼路径同因：根 scale=0.01，包围盒量到的是顶点 1.3mm，不能用它算缩放。
+    // 与学生骨骼路径同因：根 scale=0.01，普通包围盒量到 1.3mm，用 precise 逐顶点算。
     let sScale = NaN;
     try { sScale = parseFloat(new URLSearchParams(window.location.search).get('playerScale')); } catch (e) { /* ignore */ }
-    model.scale.setScalar(Number.isFinite(sScale) && sScale > 0 ? sScale : 26);
+    let sf = scale;
+    if (Number.isFinite(sScale) && sScale > 0) sf = sScale;
+    else {
+      const precise = new THREE.Box3().setFromObject(model, true);
+      const py = precise.max.y - precise.min.y;
+      if (py > 1e-4) sf = MODEL_HEIGHT / py;
+    }
+    model.scale.setScalar(sf);
     model.position.y = 0;
       const holder = new THREE.Group();
       holder.add(model);
