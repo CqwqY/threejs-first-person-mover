@@ -20,6 +20,7 @@ import { createPlayerHUD } from '../ui/PlayerHUD.js';
 import { createChatBox } from '../ui/ChatBox.js';
 import { createVehicle } from '../world/Vehicle.js';
 import { createTeacherBoss } from '../world/TeacherBoss.js';
+import { createLocalStudents } from '../world/LocalStudents.js';
 import { createMerchant } from '../world/Merchant.js';
 import { createShopPanel } from '../ui/ShopPanel.js';
 import { loadWallet, buyItem, addCoins, rewardBossKill, redeemCode, SHOP_ITEMS, setCatalog, furnitureNames, migrateFurnitureToBag, itemByName, isOwned } from '../player/Shop.js';
@@ -669,6 +670,9 @@ export class Game {
 
     // ---- 传送门与「老师」Boss：位于 (11,142)，靠近点「召唤老师」10 秒后出现 ----
     // 三阶段：一阶段弹幕 → 白光+世界变红 → 二阶段旋转激光（跳着躲）→ 三阶段高激光（手动开护盾挡）
+    // 校园学生群（纯本地装饰：骨骼动画 + 路点巡逻，无服务端权威 / 无 LLM / 不占网络包体）
+    // 建造完成后再建，保证注入的是最终 colliders；对战时整组隐藏，回大厅自动恢复。
+    this.students = createLocalStudents(this.scene, this.colliders, this.boundary);
     this.boss = createTeacherBoss(this.scene);
     this.boss.setOnEvent((msg) => this.network.sendBoss(msg));
     this.boss.setOnLocalDamage((dmg) => this._changeHealth(-dmg));
@@ -8276,6 +8280,7 @@ export class Game {
     const b = this.boundary;
     const active = this._combat ? null : b;
     if (this.localPlayer && this.localPlayer.physics) this.localPlayer.physics.bound = active;
+    if (this.students) this.students.setBoundary(active);
     this._rebuildBoundaryWalls(active);
   }
 
@@ -8493,6 +8498,11 @@ export class Game {
     if (this._buildTool) this._buildTool.update();
     // 骨骼动画：本机 + 远端所有玩家模型的待机/走/跑（内部按帧间位移算速度、不可见的跳过）
     tickPlayerModels(dt);
+    // 学生群：只在主世界跑；对战中整组隐藏并跳过物理，避免拿竞技场碰撞体巡逻
+    if (this.students) {
+      this.students.setVisible(!this._combat);
+      if (!this._combat) this.students.update(dt);
+    }
 
     // 主世界（城市）专属系统：对战中整组跳过，避免城市景物/Boss/载具与竞技场互串
     if (!this._combat) {
