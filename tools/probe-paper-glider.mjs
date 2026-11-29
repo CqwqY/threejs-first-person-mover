@@ -49,6 +49,9 @@ ok(/phase === 'exiting'/.test(src) && /isActive\(\)[\s\S]{0,200}phase === 'exiti
   'exiting 不算 active → update 永不执行 → phase 永久卡死 → 再也飞不起来');
 ok(/gliderPhase === 'exiting'[\s\S]{0,80}this\.glider\.update\(dt\)/.test(game),
   'exiting 期间没有推进飞走动画');
+// 飞走动画与玩家物理必须并行：exit 动画不能是 else-if 的一支，否则跳过 localPlayer.update ⇒ 人悬停被粘住
+ok(/if \(gliderRiding\)[\s\S]{0,500}if \(gliderPhase === 'exiting'\)[\s\S]{0,300}this\.localPlayer\.update\(dt\)/.test(game),
+  'exit 动画与玩家物理没并行 —— 飞机飞走时人会被粘住悬停');
 ok(/resetJumps\(\)/.test(src) && /this\.glider\.resetJumps\s*=/.test(game),
   '取消时没重置 _jumpsUsed → 空中跳不起来');
 ok(/RIDE_HEIGHT = 0\.35/.test(src), '机身高度没抬到视点下方（还在腰部）');

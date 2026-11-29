@@ -8518,11 +8518,15 @@ export class Game {
       const gliderRiding = this.glider && (gliderPhase === 'entering' || gliderPhase === 'gliding'
         || (gliderPhase === 'idle' && this.glider.tryStart()));
       if (gliderRiding) this._updatePaperGlider(dt);
-      else if (gliderPhase === 'exiting') this.glider.update(dt); // 只推进飞走动画，物理照常
-      // 挂滑索时跳过常规更新（重力/碰撞会把位置拽走），位置交给 _updateZipline 直接驱动
-      else if (this._zip) this._updateZipline(dt);
-      else if (this.props && this.props.ridingBall) this._updateBallRide(dt);
-      else this.localPlayer.update(dt);
+      else {
+        // ⚠ 飞机飞走动画与玩家物理必须**并行**：写成 else-if 会跳过 localPlayer.update，
+        //   玩家在 exit 的 0.35s 里悬停不动（"被粘住"），动画结束才突然掉下去。
+        if (gliderPhase === 'exiting') this.glider.update(dt); // 飞机自己飞走，不写 localState
+        // 挂滑索时跳过常规更新（重力/碰撞会把位置拽走），位置交给 _updateZipline 直接驱动
+        if (this._zip) this._updateZipline(dt);
+        else if (this.props && this.props.ridingBall) this._updateBallRide(dt);
+        else this.localPlayer.update(dt);
+      }
       this._sanitizeLocalState(); // NaN 防线：坐标坏了会让相机 NaN → 整个场景消失
     }
     const _pt2 = this._perf ? performance.now() : 0; // 物理（含 trimesh 解算）耗时
