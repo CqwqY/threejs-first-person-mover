@@ -113,8 +113,19 @@ function buildBody(entry) {
       });
       const sizeY = box.max.y - box.min.y;
       const scale = sizeY > 1e-4 ? MODEL_HEIGHT / sizeY : MODEL_HEIGHT;
-      root.scale.setScalar(scale);
-      root.position.y = -box.min.y * scale; // 底边压到 y=0
+      // ⚠ 学生模型（Gobkit）不能用这句包围盒缩放：GLB 根有 scale=0.01，网格顶点被缩到 1.3mm，
+      //   而骨骼位移高达 3.28（未缩放）。Box3 在 bind pose 只量到顶点 ≈0.0013m ⇒ k≈1353，
+      //   实际应 k≈26（骨骼总高 6.92×0.01=0.069m → 1.8m）⇒ 人会放大 52 倍，"大到离谱"。
+      //   学生骨骼最底 joint12 worldY=0，脚底本就在 y=0，不用再平移。
+      //   ?playerScale=N 可临时覆盖，确认后回填常量。
+      let playerScale = NaN;
+      try { playerScale = parseFloat(new URLSearchParams(window.location.search).get('playerScale')); } catch (e) { /* ignore */ }
+      const STUDENT_SCALE = 26;
+      const useFixed = Number.isFinite(playerScale) && playerScale > 0;
+      const finalScale = useFixed ? playerScale : STUDENT_SCALE;
+      root.scale.setScalar(finalScale);
+      root.position.y = 0;
+      if (window.__fpStudentScaleDebug) console.log('[PlayerModel] student scale', finalScale, 'bbox-scale-was', scale);
 
       const holder = new THREE.Group();
       holder.add(root);
@@ -146,10 +157,11 @@ function buildStaticBody(entry) {
         box.expandByObject(o);
       }
     });
-    const sizeY = box.max.y - box.min.y;
-    const scale = sizeY > 1e-4 ? MODEL_HEIGHT / sizeY : MODEL_HEIGHT;
-    model.scale.setScalar(scale);
-    model.position.y = -box.min.y * scale;
+    // 与学生骨骼路径同因：根 scale=0.01，包围盒量到的是顶点 1.3mm，不能用它算缩放。
+    let sScale = NaN;
+    try { sScale = parseFloat(new URLSearchParams(window.location.search).get('playerScale')); } catch (e) { /* ignore */ }
+    model.scale.setScalar(Number.isFinite(sScale) && sScale > 0 ? sScale : 26);
+    model.position.y = 0;
       const holder = new THREE.Group();
       holder.add(model);
       holder.receiveShadow = true;
