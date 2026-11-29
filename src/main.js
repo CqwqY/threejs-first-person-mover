@@ -121,6 +121,7 @@ async function main() {
   const mobileCtl = initMobileControls(game.input, {
     onToggleView: () => game.toggleThirdPerson(),
     isThirdPerson: () => !!game.thirdPerson,
+    onReset: () => game._resetToSpawn(),
   });
   // 驾驶键组与「跳」的互换由 Game 在上下车时触发（拿到了才能调，拿不到就只是没有驾驶键组）
   game.mobileControls = mobileCtl || null;

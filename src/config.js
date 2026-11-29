@@ -120,6 +120,7 @@ export const Config = {
   // 一键隐藏 / 显示全部游戏 UI 的键（e.code）。截图、录屏、沉浸看画面用。
   // 见 src/util/UiVisibility.js（body 加类 + CSS 隐藏 body 直属 UI，加载屏豁免）。
   HIDE_UI_KEY: 'KeyH',
+  RESET_KEY: 'KeyR',              // 复位回出生点（建造模式下 R 被旋转占用，Game 里会避让）
 
   // 数据采集（测帧率 + 加载耗时并上报服务端，供手机端性能分析）：
   // 采集时长（秒）—— 点设置里的「数据采集」按钮后采这么久再上报。

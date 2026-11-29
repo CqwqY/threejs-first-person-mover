@@ -23,6 +23,8 @@ import { createTeacherBoss } from '../world/TeacherBoss.js';
 import { createPaperGlider } from '../world/PaperGlider.js';
 import { createMerchant } from '../world/Merchant.js';
 import { createShopPanel } from '../ui/ShopPanel.js';
+import { createLeafFarm } from '../world/LeafFarm.js';
+import { createLeafPanel } from '../ui/LeafPanel.js';
 import { loadWallet, buyItem, addCoins, rewardBossKill, redeemCode, SHOP_ITEMS, setCatalog, furnitureNames, migrateFurnitureToBag, itemByName, isOwned } from '../player/Shop.js';
 import { buildEditorBuildings, buildEditorLights, fetchRemoteScene, setEditorSceneVisible, optimizeEditorScene, syncFakeWindowEnvs, getEditorSceneRoots } from '../world/EditorBuildings.js';
 import { updateLod } from '../world/Lod.js';
@@ -484,6 +486,11 @@ export class Game {
         e.preventDefault(); // 阻止浏览器默认刷新
         this.toggleThirdPerson();
       }
+      // 复位：回出生点，清掉载具/纸飞机/滑索/灵魂/速度（卡墙里、飞太高下不来时用）。
+      // ⚠ 建造模式下 R 是「旋转 45°」，必须避让；对战中禁用，避免靠复位作弊。
+      if (e.code === Config.RESET_KEY && !window.__BUILD_TOOL_ACTIVE__ && !e.repeat) {
+        this._resetToSpawn();
+      }
     });
 
     // ---- 一键隐藏 / 显示全部游戏 UI（截图、录屏、沉浸看画面用）----
@@ -742,9 +749,9 @@ export class Game {
     window.addEventListener('keydown', (e) => {
       if (e.code !== Config.PICKUP_KEY) return;
       if (isEditableTarget(document.activeElement)) return;
-      if (!this._pickupTarget) return;
-      e.preventDefault();
-      this._pickupNearest();
+      if (this._pickupTarget) { e.preventDefault(); this._pickupNearest(); return; }
+      // 没有掉落物时，E 用来捡脚边的落叶（自动吸取未解锁时）
+      if (this.leafFarm && this.leafFarm.pickupByHand()) e.preventDefault();
     });
     this.merchant.onRange((r) => { this._merchantNear = !!r; });
     // 商店面板：「道具 / 家具」两个标签页同处一个「小满的杂货铺」弹层（不再分两个入口/两个按钮）
@@ -760,6 +767,28 @@ export class Game {
     this.shop.setState(() => loadWallet(this._profile));
     // 学币不再单独挂一块牌：余额并进校卡（小牌右端 + 展开后资料里的一行），顶部只留校卡一个入口。
     this._refreshCoins();
+
+    // ---- 落叶增量玩法：刷叶 → 挎包 → 卖学币 → 升级 ----
+    // 纯客户端：落叶不联机（各捡各的），收益走 Shop.addCoins（已有云同步）。
+    this.leafFarm = createLeafFarm(this.scene, {
+      getPlayer: () => this.localState,
+      getBoundary: () => this.boundary,
+      getProfile: () => this._profile,
+      onToast: (m) => this._toast(m),
+      onCoins: () => this._refreshCoins(),
+    });
+    this.leafPanel = createLeafPanel({
+      farm: this.leafFarm,
+      getCoins: () => loadWallet(this._profile).coins,
+      openShop: () => this.shop.toggle(),
+    });
+    // Z 打开挎包（建造模式不用 Z，无冲突）
+    window.addEventListener('keydown', (e) => {
+      if (e.code !== 'KeyZ' || e.repeat) return;
+      if (isEditableTarget(document.activeElement)) return;
+      if (this.shop.isOpen()) return;
+      this.leafPanel.toggle();
+    });
 
     // ---- 玩家建造（教学楼）：买过的教学楼才能摆，联机共享 + 限流防爆 ----
     const shopBase = Config.RELAY_URL.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:');
@@ -1776,6 +1805,33 @@ export class Game {
     this._updateHealthBar();
     this._toast('已在出生点重生');
     this._markTeleport();
+  }
+
+  // 手动复位：卡墙里 / 飞太高下不来 / 载具卡死时，一键回出生点。
+  // 与 _respawn 的区别：不算死亡、不扣血、不进对战逻辑；但把「脱离常规物理」的状态全清掉，
+  // 否则人瞬移回出生点却还挂在车/球/纸飞机/滑索上，下一帧又被拽走。
+  _resetToSpawn() {
+    if (this._combat) { this._toast('对战中不能复位'); return; }
+    const sp = this._spawn || { x: 2, z: 144, y: 0, yaw: 0 };
+    if (this.glider) this.glider.clear();
+    if (this.localState.ride) this._dismountVehicle();
+    if (this.props && this.props.ridingBall) this.props.exitBall();
+    this._zip = null;
+    this._soul = null;
+    this.localState.x = sp.x;
+    this.localState.z = sp.z;
+    this.localState.y = this._feetToTop(sp.y);
+    this.localState.yaw = sp.yaw || 0;
+    this.localState.pitch = 0;
+    this.localState.veh = '';
+    this.localState.ride = 0;
+    if (this.localPlayer && this.localPlayer.physics) {
+      this.localPlayer.physics.velocity.set(0, 0, 0);
+      // 清跳跃计数：复位后必须能立刻正常跳（延续纸飞机退出时的同一护栏）
+      this.localPlayer.physics._jumpsUsed = 0;
+    }
+    this._markTeleport();
+    this._toast('已复位到出生点');
   }
 
   // 一天比例（0~1）的最短弧线性插值：处理跨零点（0.95→0.05 应走 +0.1 而非 -0.9）
@@ -2812,6 +2868,24 @@ export class Game {
       this._updateMerchantHint();
     });
     document.body.appendChild(el);
+    // 落叶挎包入口：就在商人按钮上方，靠近小满时一起显隐（卖叶子要当面卖）
+    const leafBtn = document.createElement('div');
+    leafBtn.className = 'kui-btn';
+    leafBtn.style.cssText =
+      'position:fixed;left:50%;transform:translateX(-50%);z-index:62;display:none;cursor:pointer;' +
+      'bottom:calc(env(safe-area-inset-bottom, 0px) + 17% + 42px);' +
+      'min-width:clamp(66px,18vmin,104px);box-sizing:border-box;text-align:center;' +
+      'padding:clamp(4px,1.4vmin,6px) clamp(9px,2.6vmin,14px);' +
+      'user-select:none;-webkit-user-select:none;touch-action:none;';
+    leafBtn.textContent = '落叶挎包 (Z)';
+    leafBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (this.leafPanel) this.leafPanel.open();
+      this._updateMerchantHint();
+    });
+    document.body.appendChild(leafBtn);
+    this._leafHint = leafBtn;
     return el;
   }
 
@@ -2869,6 +2943,8 @@ export class Game {
 
   // 捡起当前目标掉落物：进背包、有空槽就装备上，然后通知同场其他人把它移除
   _pickupNearest() {
+    // 没有掉落物目标时，手机拾取键也用来捡落叶（与 E 键兜底一致）
+    if (!this._pickupTarget && this.leafFarm) { this.leafFarm.pickupByHand(); return; }
     const d = this._pickupTarget;
     if (!d) return;
     const i = this._drops.indexOf(d);
@@ -2942,6 +3018,7 @@ export class Game {
     if (this._merchantHintShown === show) return;
     this._merchantHintShown = show;
     this._merchantHint.style.display = show ? '' : 'none';
+    if (this._leafHint) this._leafHint.style.display = show ? '' : 'none';
   }
 
   // 购买：道具永久进背包+技能槽；家具(building)只进 owned（摆放额度），不进背包/技能槽
@@ -8542,6 +8619,7 @@ export class Game {
       this._updateVehicle(dt);
       this._updateRace(); // 校园狂飙：按顺序过门计圈（不在对战中才跑）
       this._updatePickups(dt);
+      if (this.leafFarm) this.leafFarm.update(dt); // 落叶刷新/吸取/飘动（纯客户端，不联机）
       // 商人小满：靠近显隐「找小满买东西」按钮
       this._updateMerchant(dt);
       // 传送门 / 老师 Boss：倒计时、追击、弹幕与 UI

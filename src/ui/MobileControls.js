@@ -145,6 +145,28 @@ export function initMobileControls(input, opts = {}) {
   jumpBtn.addEventListener('pointerup', jumpRelease);
   jumpBtn.addEventListener('pointercancel', jumpRelease);
 
+  // ---- 复位按钮（跳键上方）：回出生点 ----
+  // 只走 opts.onReset 回调，不直接依赖 Game；没注入就创建成空操作（不显示假按钮）。
+  if (typeof opts.onReset === 'function') {
+    const rstBtn = document.createElement('div');
+    rstBtn.className = 'mc-reset';
+    rstBtn.textContent = '复位';
+    rstBtn.style.cssText =
+      'position:fixed;right:calc(env(safe-area-inset-right, 0px) + 28px);' +
+      'bottom:calc(env(safe-area-inset-bottom, 0px) + 108px);width:52px;height:52px;' +
+      'border-radius:50%;z-index:51;display:flex;align-items:center;justify-content:center;' +
+      'box-sizing:border-box;color:var(--kui-paper);font:600 12px/1 var(--kui-font);' +
+      'background:color-mix(in srgb, var(--kui-ink) 46%, transparent);' +
+      'border:2px solid color-mix(in srgb, var(--kui-blue-soft) 55%, transparent);' +
+      'touch-action:none;user-select:none;-webkit-user-select:none';
+    rstBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      opts.onReset();
+    });
+    document.body.appendChild(rstBtn);
+  }
+
   // ---- 驾驶键（只在开电动车时显示）：左转 / 右转 ----
   // 驾驶时跳跃本来就无效，所以直接把右下那颗「跳」临时换成转向键组：位置不动、不额外抢屏幕。
   // 刹车不在这里 —— 它顶替了技能槽（见 setDriving）；倒车也不在这里 —— 由油门键的「前/倒」档管。
