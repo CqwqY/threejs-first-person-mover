@@ -15,6 +15,7 @@
 //   ③ 不碰 SkinnedMesh 的背面剔除（纸飞机是普通 Mesh，玩家身体是 SkinnedMesh，互不干扰）；
 //   ④ visible 只用于纸飞机自身（无碰撞体，不影响 trimesh 烘焙）。
 import * as THREE from 'three';
+import { Config } from '../config.js';
 import { sphereWorldMTV } from './collision/worldQuery.js';
 
 const ENTER_SEC = 0.55;   // 纸飞机从后方飞入并承载的时长（秒）
@@ -28,6 +29,9 @@ const PITCH_RATE = 0.9;   // 鼠标俯仰写入State（由 updateLook 负责）�
 const SINK = 0.35;        // 松手时缓降速度（米/秒），不会瞬间掉下来
 const ENTER_DIST = 6;     // 飞入起点在身后多少米
 const RIDE_HEIGHT = 0.35; // 玩家视点相对机身的抬高（米）—— 0.35 让机身出现在下方，不在腰部
+// 触发门槛：平地原地跳最高 = JUMP_VELOCITY²/(2×|GRAVITY|) = 6²/40 = 0.9m。
+// 门槛 1.2m > 0.9m ⇒ 平地跳起来也触发不了；只有从楼/台阶/坡上跳下、脚底已超 1.2m 才算滞空。
+const MIN_AIR_HEIGHT = 1.2;
 const BOUND_PAD = 3;      // 出界提前量：靠近空气墙就自动退出
 
 // 程序化纸飞机：一张折起来的三角翼，纯几何无贴图（省一次请求）。
@@ -100,11 +104,16 @@ export function createPaperGlider(scene, camera, localState, input) {
     // ride 必须保持 0：updateLook 用 ride 判定车辆视角分支，非 0 会让鼠标转不了视角
   }
 
-  // 触发：只在空中按跳；地面按跳交给 PlayerPhysics 正常处理。
+  // 触发：只有「真的滞空」才允许；平地按跳必须留给 PlayerPhysics 做普通跳跃。
   // 返回 true 表示 jump 已被本模块消费（主循环据此跳过常规物理）。
   function tryStart() {
     if (phase !== 'idle') return false;
     if (localState.onGround) return false;
+    // ⚠ 先判高度、再 consumeJump：顺序反了会把平地那次跳吞掉 ⇒ 玩家连普通跳都跳不起来。
+    // state.y 是「脚底 + PLAYER_HEIGHT * sizeScale」，所以脚底 = y - PLAYER_HEIGHT * sizeScale。
+    const size = localState.size > 0 ? localState.size : 1;
+    const feet = localState.y - Config.PLAYER_HEIGHT * size;
+    if (!Number.isFinite(feet) || feet < MIN_AIR_HEIGHT) return false;
     if (!input.consumeJump()) return false;
 
     phase = 'entering';

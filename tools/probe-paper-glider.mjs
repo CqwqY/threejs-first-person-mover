@@ -12,6 +12,14 @@ const game = read('src/core/Game.js');
 // 触发：仅空中、消费一次性 jump
 ok(/localState\.onGround[\s\S]{0,40}return false/.test(src), '地面按跳不应触发纸飞机');
 ok(/input\.consumeJump\(\)/.test(src), '触发没有消费一次性 jump（会重复起跳）');
+// 平地不给起飞：脚底高度门槛 + 必须先判高度再消费 jump（否则吞掉平地那次普通跳）
+ok(/MIN_AIR_HEIGHT/.test(src), '没有滞空高度门槛');
+const ts = src.slice(src.indexOf('function tryStart()'), src.indexOf('function tryStart()') + 700);
+const heightAt = ts.indexOf('feet < MIN_AIR_HEIGHT');
+const consumeAt = ts.indexOf('consumeJump()');
+ok(heightAt > 0 && consumeAt > 0 && heightAt < consumeAt,
+  '先消费 jump 再判高度 → 平地按跳被吞，玩家连普通跳都跳不起来');
+ok(/1\.2m\s*>\s*0\.9m/.test(src), '缺少「门槛高于平地跳高」的推导注释');
 
 // 三阶段状态机
 for (const ph of ['entering', 'gliding', 'exiting']) {
