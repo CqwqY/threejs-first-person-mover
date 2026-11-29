@@ -751,7 +751,7 @@ export class Game {
       if (isEditableTarget(document.activeElement)) return;
       if (this._pickupTarget) { e.preventDefault(); this._pickupNearest(); return; }
       // 没有掉落物时，E 用来捡脚边的落叶（自动吸取未解锁时）
-      if (this.leafFarm && this.leafFarm.pickupByHand()) e.preventDefault();
+      if (this.leafFarm && this._leafTool === 'hand' && this._pickLeafByAim(0, 0)) e.preventDefault();
     });
     this.merchant.onRange((r) => { this._merchantNear = !!r; });
     // 商店面板：「道具 / 家具」两个标签页同处一个「小满的杂货铺」弹层（不再分两个入口/两个按钮）
@@ -776,6 +776,7 @@ export class Game {
       getProfile: () => this._profile,
       onToast: (m) => this._toast(m),
       onCoins: () => this._refreshCoins(),
+      getTool: () => this._leafTool,
     });
     this.leafPanel = createLeafPanel({
       farm: this.leafFarm,
@@ -918,11 +919,21 @@ export class Game {
       if (this._gatlingOn) { this._gatlingHeld = true; return; }
       if (this._ctrlOn) { this._fireCtrlGun(); return; }
       if (this._tryKickProp()) return; // 准星对着物理道具时，左键优先踢它
+      // 落叶工具：装备了钉耙/扫把时左键按住扫；徒手时准星点叶子（一次一片）
+      if (this.leafFarm && !this._combat) {
+        if (this._leafTool !== 'hand') {
+          this._leafSweepHeld = true;
+          this.leafFarm.updateToolHeld(0, true); // 立刻扫一次（不等下一帧）
+          return;
+        }
+        if (this._pickLeafByAim()) return;
+      }
       this._primaryAttack();
     });
     window.addEventListener('mouseup', (e) => {
       if (e.button !== 0) return;
       this._gatlingHeld = false;
+      this._leafSweepHeld = false;
     });
 
     // 本地可拾取的「生成物品」发光道具
@@ -977,6 +988,8 @@ export class Game {
     this._trainLocal = false;   // 训练场本机兜底：隐藏大厅玩家 + 暂停自身状态上报
     this._trainBest = { meteor: null, grapple: null }; // 本机训练场最高记录
     this._soul = null;          // P 键灵魂出窍：{ x, y, z, yaw, pitch }，null 表示未出窍
+    this._leafTool = 'hand';    // 落叶工具：hand / rake / broom（由技能槽切换）
+    this._leafSweepHeld = false; // 攻击键按住状态（工具扫落叶）
     this._drops = [];           // 丢在地上的物品 { id, item, x,y,z,vx,vy,vz, resting, life, mesh, label }
     this._dropSeq = 0;          // 本机丢弃物自增序号（拼出全场唯一的掉落物 id，供拾取同步）
     this._pickupTarget = null;  // 当前可拾取的掉落物（离得最近那一件），null 表示够不到
@@ -2727,10 +2740,20 @@ export class Game {
       // 开了加特林就改成按住持续扫射（松手停火）
       if (this._gatlingOn) { this._gatlingHeld = true; return; }
       if (this._ctrlOn) { this._fireCtrlGun(); return; }
+      // 落叶工具：装备时按住扫；徒手时点屏幕中心那片（手机准星在中心）
+      if (this.leafFarm && !this._combat) {
+        if (this._leafTool !== 'hand') {
+          this._leafSweepHeld = true;
+          this.leafFarm.updateToolHeld(0, true);
+          return;
+        }
+        if (this._pickLeafByAim(0, 0)) return;
+      }
       this._primaryAttack();
     });
-    el.addEventListener('pointerup', () => { this._gatlingHeld = false; });
-    el.addEventListener('pointercancel', () => { this._gatlingHeld = false; });
+    const atkRelease = () => { this._gatlingHeld = false; this._leafSweepHeld = false; };
+    el.addEventListener('pointerup', atkRelease);
+    el.addEventListener('pointercancel', atkRelease);
     document.body.appendChild(el);
     return el;
   }
@@ -2944,7 +2967,7 @@ export class Game {
   // 捡起当前目标掉落物：进背包、有空槽就装备上，然后通知同场其他人把它移除
   _pickupNearest() {
     // 没有掉落物目标时，手机拾取键也用来捡落叶（与 E 键兜底一致）
-    if (!this._pickupTarget && this.leafFarm) { this.leafFarm.pickupByHand(); return; }
+    if (!this._pickupTarget && this.leafFarm && this._leafTool === 'hand') { this._pickLeafByAim(0, 0); return; }
     const d = this._pickupTarget;
     if (!d) return;
     const i = this._drops.indexOf(d);
@@ -5398,6 +5421,21 @@ export class Game {
           label: '建造锤',
           run: () => { if (this._buildTool) this._buildTool.toggle(); },
         };
+      case 'leafTool': {
+        // 落叶工具：按技能键切换当前工具（按住攻击键扫）。再按一次切回徒手。
+        const tool = String(eff.tool || 'rake');
+        const label = tool === 'broom' ? '扫把' : '钉耙';
+        return {
+          label,
+          noCd: true,
+          run: () => {
+            this._leafTool = (this._leafTool === tool) ? 'hand' : tool;
+            this._toast(this._leafTool === 'hand'
+              ? '已切回徒手（准星点叶子，一次一片）'
+              : '已装备' + label + '（按住攻击键扫落叶）');
+          },
+        };
+      }
       case 'spawnball':
         return {
           label: '充气足球',
@@ -5902,6 +5940,23 @@ export class Game {
   // 纸飞机滑行：接管视角 + 驱动模块。
   //   · 触发/退出都走 Input.consumeJump 的一次性队列，按住空格不会反复触发。
   //   · 相机：第一人称机位在机身上方，朝向跟鼠标；第三人称时也用这个机位（能看到整架飞机）。
+  // 徒手捡叶：准星射线打叶面，命中最近的一片就收（手机点屏幕对应点走同一条）。
+  // 只在徒手模式调用；工具模式走按住扫。射线 far 限 4m，避免隔空捡对面的叶子。
+  _pickLeafByAim(ndcX = 0, ndcY = 0) {
+    if (!this.leafFarm || !this.camera) return false;
+    const meshes = this.leafFarm.pickables();
+    if (!meshes.length) return false;
+    if (!this._leafRay) this._leafRay = new THREE.Raycaster();
+    this._leafRay.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+    this._leafRay.far = 4;
+    const hits = this._leafRay.intersectObjects(meshes, false);
+    if (!hits.length) return false;
+    // 命中 mesh 可能是叶子本体（中脉是子物体，这里只 intersect 本体，不会混）
+    const leaf = this.leafFarm.leafFromMesh(hits[0].object);
+    if (!leaf) return false;
+    return this.leafFarm.pickupOne(leaf);
+  }
+
   _updatePaperGlider(dt) {
     const g = this.glider;
     const lp = this.localPlayer;
@@ -8619,7 +8674,11 @@ export class Game {
       this._updateVehicle(dt);
       this._updateRace(); // 校园狂飙：按顺序过门计圈（不在对战中才跑）
       this._updatePickups(dt);
-      if (this.leafFarm) this.leafFarm.update(dt); // 落叶刷新/吸取/飘动（纯客户端，不联机）
+      if (this.leafFarm) {
+        this.leafFarm.update(dt); // 落叶刷新/假物理飘落（纯客户端，不联机）
+        // 工具按住扫：PC 鼠标左键 / 手机攻击键都置 _leafSweepHeld
+        if (this._leafSweepHeld && this._leafTool !== 'hand') this.leafFarm.updateToolHeld(dt, true);
+      }
       // 商人小满：靠近显隐「找小满买东西」按钮
       this._updateMerchant(dt);
       // 传送门 / 老师 Boss：倒计时、追击、弹幕与 UI

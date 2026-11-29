@@ -34,28 +34,47 @@ ok(/for \(const k of KINDS\) delete save\.bag\[k\.name\]/.test(leaf), '卖出后
 ok(/Number\.isFinite\(n\)/.test(leaf), '存档数字做有限性校验（NaN 不会进存档）');
 
 console.log('\n【3】升级链完整（增量的核心）');
-for (const id of ['cap', 'radius', 'value', 'spawn', 'auto']) {
+for (const id of ['cap', 'value', 'spawn', 'junk']) {
   ok(new RegExp("id:\\s*'" + id + "'").test(leaf), '升级项 ' + id);
 }
-ok(/BASE_CAP\s*\+\s*save\.levels\.cap\s*\*\s*6/.test(leaf), '容量升级生效');
-ok(/BASE_PICK_R\s*\+\s*save\.levels\.radius\s*\*\s*0\.8/.test(leaf), '半径升级生效');
+ok(/BASE_CAP\s*\+\s*save\.levels\.cap\s*\*\s*8/.test(leaf), '容量升级生效');
 ok(/1\s*\+\s*save\.levels\.value\s*\*\s*0\.25/.test(leaf), '单价升级生效');
 ok(/Math\.pow\(0\.88,\s*save\.levels\.spawn\)/.test(leaf), '刷新速度升级生效');
-ok(/save\.levels\.auto\s*>\s*0\s*\?/.test(leaf), '自动吸取需解锁（0 级不自动）');
+ok(/const want\s*=\s*\(tool === 'broom' \? 8 : 3\) \+ bonus\(\)/.test(leaf), '工具熟练升级生效');
 
-console.log('\n【4】刷新与吸取');
-ok(/MAX_LEAVES\s*=\s*60/.test(leaf), '落叶池有上限');
+console.log('\n【4】固定落叶区 + 假物理');
+ok(/MAX_LEAVES\s*=\s*80/.test(leaf), '落叶池有上限');
+ok(/function makeZones/.test(leaf) && /zones\[Math\.floor\(Math\.random\(\) \* zones\.length\)\]/.test(leaf),
+  '固定落叶区生成（不在玩家附近）');
+ok(!/getPlayer\(\)\.x \+|p\.x \+ Math\.cos\(a\)/.test(leaf), '刷新点不依赖玩家坐标');
+ok(/GRAVITY\s*=\s*3\.2/.test(leaf) && /TERMINAL_V/.test(leaf), '有重力+终端速度的假物理');
+ok(/leaf\.vy\s*=\s*Math\.max\(-TERMINAL_V/.test(leaf), '下落速度被终端速度限制');
+ok(/Math\.pow\(AIR_DRAG, dt\)/.test(leaf), '水平空气阻力');
+ok(/leaf\.fall = false/.test(leaf) && /pos\.y = GROUND_Y/.test(leaf), '落地贴地并切状态');
+ok(/_windX\s*=/.test(leaf) && /_windZ\s*=/.test(leaf) && /pos\.x \+= _windX/.test(leaf), '有风场吹动落叶');
+ok(/shape: 'maple'|shape: 'fan'|shape: 'oval'/.test(leaf), '真实叶形轮廓（枫/银杏/椭圆）');
+ok(/LineSegments/.test(leaf) && /kind\.vein/.test(leaf), '叶脉线');
 ok(/while \(_spawnAcc >= sec\)/.test(leaf), '刷新用 while 补齐（低帧率不停刷）');
 ok(/leaf\.life -= dt/.test(leaf) && /if \(leaf\.life <= 0\)/.test(leaf), '落叶有超时回收');
-ok(/getBoundary/.test(leaf) && /b\.minX \+ 2/.test(leaf), '不刷出边界');
-ok(/geoByKind\[ki\]/.test(leaf) && /matByKind\[ki\]/.test(leaf), '几何/材质按种类复用（池化）');
+
+console.log('\n【4b】收集工具 + 逐片点击');
+const shop = read('src/player/Shop.js');
+ok(/id: 'leaf_rake'/.test(shop) && /id: 'leaf_broom'/.test(shop), '商店有钉耙和扫把');
+ok(/effect: \{ k: 'leafTool', tool: 'rake' \}/.test(shop) && /tool: 'broom'/.test(shop), '工具有 effect 定义');
+ok(/case 'leafTool'/.test(game), '技能槽 effect 分支');
+ok(/this\._leafTool\s*=\s'hand'/.test(game), '默认徒手');
+ok(/_pickLeafByAim\(/.test(game) && /new THREE\.Raycaster/.test(game), '射线逐片点击');
+ok(/this\._leafRay\.far = 4/.test(game), '射线距离限制（不隔空捡）');
+ok(/updateToolHeld\(0, true\)/.test(game) && /this\._leafSweepHeld/.test(game), '按住扫 + 松手停');
+ok(/if \(tool === 'hand'\) return 0/.test(leaf), '徒手不能扫（只能点）');
 
 console.log('\n【5】UI 面板');
 ok(/createLeafPanel/.test(panel) && /buyUpgrade/.test(panel) && /sellAll/.test(panel), '面板接卖出/升级');
 ok(/lf-sell/.test(panel) && /lf-ups/.test(panel) && /lf-cap/.test(panel), '面板有卖出/升级/容量条');
 ok(/this\.leafPanel\.toggle\(\)/.test(game) && /KeyZ/.test(game), 'Z 键开关挎包');
 ok(/this\._leafHint/.test(game) && /_updateMerchantHint/.test(game), '商人旁有挎包入口');
-ok(/leafFarm\.pickupByHand\(\)/.test(game), 'E 键/手机拾取兜底到落叶');
+ok(!/pickupByHand/.test(game) && !/pickupByHand/.test(leaf), '没有残留的旧方法调用（ReferenceError 防线）');
+ok(/_pickLeafByAim\(0, 0\)/.test(game), 'E 键/手机拾取兜底到射线点叶');
 
 console.log('\n【6】R 键复位');
 ok(/RESET_KEY:\s*'KeyR'/.test(cfg), 'config 定义复位键');

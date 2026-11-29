@@ -19,7 +19,8 @@ export function createLeafPanel({ farm, getCoins = () => 0, openShop = () => {} 
     '<button type="button" class="lf-close kui-iconbtn">×</button>' +
     '</div></div>' +
     '<p style="margin:0 0 12px;color:var(--kui-ink-soft);">' +
-    '在校园里走动会不断落叶，走近即可收进挎包。装满后找小满卖掉，升级让叶子来得更快、更值钱。' +
+    '落叶只在某些树下区域飘落，得走过去找。徒手：准星对准叶子点一下收一片；' +
+    '在小满的杂货铺买钉耙/扫把装进技能槽，按对应键切换后按住攻击键就能范围扫。装满找小满卖掉。' +
     '</p>' +
     '<div class="lf-cap" style="margin-bottom:14px;"></div>' +
     '<div class="lf-kinds" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:16px;"></div>' +
@@ -100,8 +101,8 @@ export function createLeafPanel({ farm, getCoins = () => 0, openShop = () => {} 
 
     statsEl.textContent =
       '累计捡 ' + info.totalLeaves + ' 片 · 累计卖出 ' + info.sold + ' 学币 · ' +
-      '吸取半径 ' + info.radius.toFixed(1) + 'm · 每 ' + info.spawnSec.toFixed(2) + 's 落一片' +
-      (info.auto > 0 ? ' · 自动吸取 ' + info.auto.toFixed(1) + 'm' : '');
+      '地上 ' + info.onGround + ' 片 / 飘落中 ' + info.falling + ' 片 · 每 ' +
+      info.kinds.length + ' 种叶子在固定落叶区刷新';
   }
 
   $('.lf-close').addEventListener('click', () => ov.style.display = 'none');

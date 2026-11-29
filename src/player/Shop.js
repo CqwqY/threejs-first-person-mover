@@ -61,6 +61,20 @@ export const SHOP_ITEMS = [
     effect: { k: 'hammer' },
   },
   {
+    id: 'leaf_rake',
+    name: '钉耙',
+    price: 90,
+    desc: '落叶收集工具：装备到技能槽按对应键切换。按住鼠标左键（手机按住攻击键）耙地，一次收身边 3 片，比徒手快。',
+    effect: { k: 'leafTool', tool: 'rake' },
+  },
+  {
+    id: 'leaf_broom',
+    name: '扫把',
+    price: 190,
+    desc: '落叶收集工具：装备到技能槽按对应键切换。按住鼠标左键（手机按住攻击键）扫落叶，一次收身边 8 片，范围最大。',
+    effect: { k: 'leafTool', tool: 'broom' },
+  },
+  {
     id: 'invitetp',
     name: '邀请传送',
     price: 200,

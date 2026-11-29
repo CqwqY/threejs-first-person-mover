@@ -1,54 +1,50 @@
-// 职责：增量玩法「落叶 → 挎包 → 卖学币 → 升级」。
+// 职责：落叶收集玩法 —— 固定落叶区飘落 + 假物理 + 工具收集 + 挎包卖钱升级。
 //
-// 设计（为什么这么做，而不是简单「捡叶子卖钱」）：
-//   - 增量游戏的粘性来自「数值涨得快 + 自动化进化」，所以升级链是：
-//     容量 → 吸取半径 → 单价 → 刷新速度 → 自动吸取（挂机）。每一档都能立刻看见数字变大。
-//   - 落叶只在玩家周围刷（跟随玩家），不做全岛固定点：省内存、永远有得捡、换图也不用重配。
-//   - 纯客户端：落叶不同步（各人捡各的，避免抢叶子的联机争议）；收益走 Shop.addCoins（已有云同步）。
-//   - 存档：升级/挎包存 localStorage（与钱包同一账号维度），刷新只存「累计卖出」数字。
+// 手感设计（为什么这么做）：
+//   - **不在玩家附近刷**：落叶只在固定「落叶区」（树冠下）生成，玩家得走过去找叶子。
+//   - **假物理**：从 3~5m 高处落体，钟摆式左右摇 + 绕自身转 + 空气阻力，落地后贴地；
+//     风会缓慢推地上的叶子漂一点，看起来像真的被吹动，而不是悬浮的说明牌。
+//   - **真实叶形**：4 种叶子用轮廓几何 + 中脉画线，不是三角片。
+//   - **收集靠工具**：徒手 = 准星点一片收一片；钉耙/扫把 = 按住攻击键范围收（3/8 片）。
+//   - **增量骨架**：卖钱 → 容量/单价/工具效率升级（自动化进化），数字涨得快。
 //
 // 静默失效护栏（AGENTS.md）：
-//   ① 所有累加字段（_spawnAcc / _bob 等）在构造时给初值；
-//   ② 不写空 catch；存档失败要出声（console.warn）；
+//   ① 累加字段（_spawnAcc/_bob/_wind 等）在构造时给初值；
+//   ② 不写空 catch；存档失败 console.warn；
 //   ③ 只有普通 Mesh 的 visible，不碰 SkinnedMesh；叶子无碰撞体，不影响 trimesh 烘焙；
-//   ④ 卖钱必须校验容量/数量，负数或 NaN 一律拦下，否则学币会被刷成天文数字。
+//   ④ 卖钱校验数量/NaN，防刷钱；
+//   ⑤ 每帧落地检测只改叶子自身 mesh，绝不写 localState（否则玩家被拽走）。
 import * as THREE from 'three';
 import { Config } from '../config.js';
 import { addCoins } from '../player/Shop.js';
 
-const SAVE_KEY = 'fp_leaffarm_v1';
-const MAX_LEAVES = 60;           // 同屏落叶上限（池化，不无限增长）
-const BASE_SPAWN_SEC = 0.9;      // 基础刷新间隔（秒）
-const BASE_PICK_R = 2.4;         // 基础吸取半径（米）
-const BASE_CAP = 12;             // 基础挎包容量（片）
-const SPAWN_R_MIN = 6;           // 刷新环内半径
-const SPAWN_R_MAX = 22;          // 刷新环外半径
-const LEAF_LIFE = 45;            // 落叶未捡存在时长（秒）
+const SAVE_KEY = 'fp_leaffarm_v2';
+const MAX_LEAVES = 80;
+const BASE_SPAWN_SEC = 1.4;
+const BASE_CAP = 16;
+const LEAF_LIFE = 60;
+const GROUND_Y = 0.05;   // 落地高度（贴地一点点，避免 z-fighting）
+const GRAVITY = 3.2;     // 假物理：比真实重力慢，叶子飘着落（m/s²）
+const AIR_DRAG = 0.72;   // 水平空气阻力（每秒保留比例）
+const TERMINAL_V = 1.35; // 终端下落速度（m/s），慢到像叶子
 
-// 4 种落叶：越稀有越值钱，刷新权重越低
+// 4 种叶：轮廓类型 / 颜色 / 中脉色 / 价值 / 刷新权重 / 尺寸
 const KINDS = [
-  { name: '槐叶', color: 0x8fbf5a, value: 3, weight: 50, size: 0.34 },
-  { name: '银杏', color: 0xf2c53d, value: 8, weight: 28, size: 0.30 },
-  { name: '枫叶', color: 0xd45a36, value: 18, weight: 16, size: 0.40 },
-  { name: '金叶', color: 0xffd700, value: 45, weight: 6, size: 0.28 },
+  { name: '槐叶', color: 0x7fb050, vein: 0x4a7a30, shape: 'oval', value: 3, weight: 50, size: 0.30 },
+  { name: '银杏', color: 0xf0c93c, vein: 0xc79a20, shape: 'fan', value: 8, weight: 28, size: 0.30 },
+  { name: '枫叶', color: 0xd1512f, vein: 0x963520, shape: 'maple', value: 18, weight: 16, size: 0.38 },
+  { name: '金叶', color: 0xffd84a, vein: 0xd9a516, shape: 'maple', value: 45, weight: 6, size: 0.28 },
 ];
 
-// 升级表：cost(n) 是买第 n 级的价格（n 从当前等级算起）
 const UPGRADES = [
-  { id: 'cap', name: '挎包容量', desc: '每级 +6 片', max: 12, cost: (n) => 40 + n * 30 },
-  { id: 'radius', name: '吸取范围', desc: '每级 +0.8 米', max: 12, cost: (n) => 55 + n * 40 },
+  { id: 'cap', name: '挎包容量', desc: '每级 +8 片', max: 12, cost: (n) => 40 + n * 30 },
   { id: 'value', name: '叶片品相', desc: '每级售价 +25%', max: 10, cost: (n) => 80 + n * 65 },
   { id: 'spawn', name: '落叶速度', desc: '每级刷新快 12%', max: 10, cost: (n) => 70 + n * 55 },
-  { id: 'auto', name: '自动吸取', desc: '解锁后走进范围自动收', max: 4, cost: (n) => 150 + n * 180 },
+  { id: 'junk', name: '工具熟练', desc: '钉耙/扫把每次多收 1 片', max: 6, cost: (n) => 120 + n * 100 },
 ];
 
 function defaultSave() {
-  return {
-    levels: { cap: 0, radius: 0, value: 0, spawn: 0, auto: 0 },
-    bag: {},          // kind name -> 片数
-    sold: 0,          // 累计卖出的学币
-    totalLeaves: 0,   // 累计捡的片数（纯成就感数字）
-  };
+  return { levels: { cap: 0, value: 0, spawn: 0, junk: 0 }, bag: {}, sold: 0, totalLeaves: 0 };
 }
 
 function loadSave(profile) {
@@ -83,22 +79,83 @@ function saveSave(profile, data) {
   }
 }
 
-// 程序化叶片几何：一片带中脉的椭圆薄片，正反面都看得见
-function makeLeafGeo(size) {
-  const g = new THREE.BufferGeometry();
+// ---- 真实叶形轮廓几何（单位尺寸 1，后面按 size 缩放）----
+function leafShape(kind) {
   const pts = [];
-  const seg = 6;
-  for (let i = 0; i < seg; i++) {
-    const a0 = -Math.PI / 2 + Math.PI * i / seg;
-    const a1 = -Math.PI / 2 + Math.PI * (i + 1) / seg;
-    const r0 = Math.cos(a0) * size, z0 = Math.sin(a0) * size * 1.5;
-    const r1 = Math.cos(a1) * size, z1 = Math.sin(a1) * size * 1.5;
-    pts.push(0, 0, z0, r1, 0, z1, r0, 0, z0);
-    pts.push(0, 0, z0, 0, 0, z1, r1, 0, z1);
+  if (kind.shape === 'fan') {
+    // 银杏：扇形，底部收窄成柄，顶部圆弧带中间缺口
+    pts.push([0, -0.5]);
+    for (let i = 0; i <= 12; i++) {
+      const a = Math.PI * (0.15 + 0.7 * i / 12);
+      pts.push([Math.cos(a) * 0.62, -0.10 + Math.sin(a) * 0.82]);
+    }
+    pts.push([0, -0.5]);
+  } else if (kind.shape === 'maple') {
+    // 枫叶：5 裂掌状，锯齿用多个尖点
+    const lobes = [
+      [-0.05, -0.5], [-0.18, -0.20], [-0.62, -0.08], [-0.42, 0.10],
+      [-0.72, 0.32], [-0.30, 0.34], [-0.34, 0.72], [0, 0.48],
+      [0.34, 0.72], [0.30, 0.34], [0.72, 0.32], [0.42, 0.10],
+      [0.62, -0.08], [0.18, -0.20], [0.05, -0.5],
+    ];
+    pts.push(...lobes);
+  } else {
+    // 椭圆（槐叶）：两端尖，中间宽
+    pts.push([0, -0.5]);
+    for (let i = 0; i <= 10; i++) {
+      const t = i / 10;
+      const a = Math.PI * t;
+      pts.push([Math.cos(a) * 0.42, -0.5 + t]);
+    }
+    pts.push([0, 0.5]);
   }
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  return pts;
+}
+
+function makeLeafMesh(kind) {
+  const g = new THREE.BufferGeometry();
+  const pts = leafShape(kind);
+  // ⚠ 顶点 0 必须是叶子内部中心（扇形剖分的扇形心），轮廓点从 1 开始。
+  //   之前用 pts[0]（柄尖，在边界上）当扇形心 → 三角形覆盖不全、叶片缺角畸形。
+  const pos = [0, 0, 0];
+  for (const p of pts) pos.push(p[0] * kind.size, 0, p[1] * kind.size);
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  const idx = [];
+  const n = pts.length;
+  for (let i = 1; i <= n; i++) idx.push(0, i, i === n ? 1 : i + 1); // 末片闭合回第一个轮廓点
+  g.setIndex(idx);
   g.computeVertexNormals();
-  return g;
+  const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({
+    color: kind.color, roughness: 0.82, metalness: 0, side: THREE.DoubleSide,
+    emissive: kind.color, emissiveIntensity: 0.08,
+  }));
+
+  // 中脉：一根细线，从柄到叶尖（颜色比叶面深）
+  const vg = new THREE.BufferGeometry();
+  const maxY = Math.max(...pts.map((p) => p[1])) * kind.size;
+  const minY = Math.min(...pts.map((p) => p[1])) * kind.size;
+  vg.setAttribute('position', new THREE.Float32BufferAttribute([
+    0, 0.002, minY, 0, 0.002, maxY,
+  ], 3));
+  const vein = new THREE.LineSegments(vg, new THREE.LineBasicMaterial({ color: kind.vein }));
+  mesh.add(vein);
+  return mesh;
+}
+
+// 固定落叶区：按边界比例分布 12 处（树冠位置），不在玩家附近生成
+function makeZones(boundary) {
+  const b = boundary || { minX: -80, maxX: 80, minZ: -155, maxZ: 155 };
+  const spanX = b.maxX - b.minX, spanZ = b.maxZ - b.minZ;
+  const spots = [
+    [0.14, 0.12], [0.30, 0.20], [0.52, 0.10], [0.75, 0.18], [0.88, 0.32],
+    [0.18, 0.45], [0.40, 0.38], [0.62, 0.52], [0.84, 0.60],
+    [0.12, 0.72], [0.35, 0.82], [0.68, 0.88],
+  ];
+  return spots.map(([u, v]) => ({
+    x: b.minX + spanX * u,
+    z: b.minZ + spanZ * v,
+    r: 5.5 + Math.random() * 2.5,
+  }));
 }
 
 export function createLeafFarm(scene, opts = {}) {
@@ -108,64 +165,63 @@ export function createLeafFarm(scene, opts = {}) {
     getProfile = () => null,
     onToast = () => {},
     onCoins = () => {},
+    getTool = () => 'hand',  // 'hand' | 'rake' | 'broom'，由 Game 从技能槽读
   } = opts;
 
   let save = loadSave(getProfile());
-  const leaves = [];        // 池中的落叶 { mesh, kind, life, spin, bob }
-  const geoByKind = KINDS.map((k) => makeLeafGeo(k.size));
-  const matByKind = KINDS.map((k) => new THREE.MeshStandardMaterial({
-    color: k.color, roughness: 0.85, metalness: 0, side: THREE.DoubleSide,
-    emissive: k.color, emissiveIntensity: 0.12,
-  }));
+  const leaves = [];
   const group = new THREE.Group();
-  group.name = '落叶农场';
+  group.name = '落叶';
   scene.add(group);
 
+  let zones = [];
   let _spawnAcc = 0;
-  let _bob = 0;
-  let _hintAt = 0;
+  let _windT = 0;
+  let _windX = 0, _windZ = 0;
+  let _sweepAcc = 0;
 
-  function cap() { return BASE_CAP + save.levels.cap * 6; }
-  function pickRadius() { return BASE_PICK_R + save.levels.radius * 0.8; }
+  function cap() { return BASE_CAP + save.levels.cap * 8; }
   function valueMul() { return 1 + save.levels.value * 0.25; }
   function spawnSec() { return BASE_SPAWN_SEC * Math.pow(0.88, save.levels.spawn); }
-  function autoRadius() { return save.levels.auto > 0 ? 1.2 + save.levels.auto * 0.9 : 0; }
+  function bonus() { return save.levels.junk; }
   function bagCount() { return KINDS.reduce((s, k) => s + (save.bag[k.name] || 0), 0); }
-  function bagValue() {
-    return KINDS.reduce((s, k) => s + (save.bag[k.name] || 0) * k.value, 0) * valueMul();
+  function bagValue() { return KINDS.reduce((s, k) => s + (save.bag[k.name] || 0) * k.value, 0) * valueMul(); }
+
+  function ensureZones() {
+    const b = getBoundary();
+    const key = b ? [b.minX, b.maxX, b.minZ, b.maxZ].join(',') : 'default';
+    if (!zones.length || zones._key !== key) {
+      zones = makeZones(b);
+      zones._key = key;
+    }
   }
 
   function pickKind() {
     const total = KINDS.reduce((s, k) => s + k.weight, 0);
     let r = Math.random() * total;
-    for (let i = 0; i < KINDS.length; i++) {
-      r -= KINDS[i].weight;
-      if (r <= 0) return i;
-    }
+    for (let i = 0; i < KINDS.length; i++) { r -= KINDS[i].weight; if (r <= 0) return i; }
     return 0;
   }
 
   function spawnOne() {
     if (leaves.length >= MAX_LEAVES) return;
-    const p = getPlayer();
-    if (!p) return;
-    const b = getBoundary();
+    ensureZones();
+    const zone = zones[Math.floor(Math.random() * zones.length)];
     const a = Math.random() * Math.PI * 2;
-    const r = SPAWN_R_MIN + Math.random() * (SPAWN_R_MAX - SPAWN_R_MIN);
-    let x = p.x + Math.cos(a) * r;
-    let z = p.z + Math.sin(a) * r;
-    // 不刷出边界（留 2m 余量）：空场地没有边界就照刷
-    if (b) {
-      if (x < b.minX + 2 || x > b.maxX - 2 || z < b.minZ + 2 || z > b.maxZ - 2) return;
-    }
+    const r = Math.sqrt(Math.random()) * zone.r;
     const ki = pickKind();
-    const mesh = new THREE.Mesh(geoByKind[ki], matByKind[ki]);
-    mesh.position.set(x, 0.12 + Math.random() * 0.06, z);
-    mesh.rotation.set(-Math.PI / 2 + (Math.random() - 0.5) * 0.4, Math.random() * Math.PI, 0);
+    const mesh = makeLeafMesh(KINDS[ki]);
+    const startY = 3 + Math.random() * 2;
+    mesh.position.set(zone.x + Math.cos(a) * r, startY, zone.z + Math.sin(a) * r);
+    mesh.rotation.set((Math.random() - 0.5) * 0.6, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.6);
     mesh.castShadow = false;
     mesh.receiveShadow = false;
     group.add(mesh);
-    leaves.push({ mesh, ki, life: LEAF_LIFE, spin: (Math.random() - 0.5) * 0.8, bob: Math.random() * 6.28 });
+    leaves.push({
+      mesh, ki, life: LEAF_LIFE,
+      vy: 0, vx: (Math.random() - 0.5) * 0.5, vz: (Math.random() - 0.5) * 0.5,
+      fall: true, phase: Math.random() * Math.PI * 2, spin: (Math.random() - 0.5) * 1.2,
+    });
   }
 
   function collect(leaf) {
@@ -178,45 +234,35 @@ export function createLeafFarm(scene, opts = {}) {
     saveSave(getProfile(), save);
   }
 
-  function tryCollectNear() {
-    const p = getPlayer();
-    if (!p) return;
-    const r = pickRadius();
-    const auto = autoRadius();
-    let got = null;
-    for (let i = leaves.length - 1; i >= 0; i--) {
-      const leaf = leaves[i];
-      const dx = leaf.mesh.position.x - p.x, dz = leaf.mesh.position.z - p.z;
-      const dy = Math.abs(leaf.mesh.position.y - (p.y - Config.PLAYER_HEIGHT * 0.5));
-      const d = Math.sqrt(dx * dx + dz * dz);
-      // 自动档：范围内直接收；手动档：走近 1.4m 才收（避免站原地自动吸满）
-      const reach = auto > 0 ? Math.max(r, auto) : Math.min(r, 1.4);
-      if (d <= reach && dy < 2.2) { collect(leaf); got = leaf; }
-    }
-    if (got && bagCount() >= cap()) {
-      const now = performance.now();
-      if (now - _hintAt > 3000) {
-        _hintAt = now;
-        onToast('挎包满了（' + cap() + '片），去找小满卖掉');
-      }
-    }
+  // 徒手：准星点一片（由 Game 射线命中后调用），手机点屏幕也是这条
+  function pickupOne(leaf) {
+    if (!leaf) return false;
+    if (bagCount() >= cap()) { onToast('挎包满了（' + cap() + '片），去找小满卖掉'); return false; }
+    const name = KINDS[leaf.ki].name;
+    collect(leaf);
+    onToast('捡到 ' + name + '（挎包 ' + bagCount() + '/' + cap() + '）');
+    return true;
   }
 
-  // 手动拾取键（E）：与现有掉落物共用按键，由 Game 在无掉落物目标时转发过来
-  function pickupByHand() {
+  // 工具：按住攻击键，范围收（不用射线，扫身边一圈）
+  function sweep() {
     const p = getPlayer();
-    if (!p) return false;
-    if (bagCount() >= cap()) { onToast('挎包满了，先卖掉'); return false; }
-    let best = null, bestD = pickRadius();
-    for (const leaf of leaves) {
+    if (!p) return 0;
+    const tool = getTool();
+    if (tool === 'hand') return 0;
+    const range = tool === 'broom' ? 3.4 : 2.2;
+    const want = (tool === 'broom' ? 8 : 3) + bonus();
+    let got = 0;
+    for (let i = leaves.length - 1; i >= 0 && got < want; i--) {
+      const leaf = leaves[i];
       const dx = leaf.mesh.position.x - p.x, dz = leaf.mesh.position.z - p.z;
-      const d = Math.sqrt(dx * dx + dz * dz);
-      if (d < bestD) { best = leaf; bestD = d; }
+      if (dx * dx + dz * dz <= range * range) {
+        if (bagCount() >= cap()) { onToast('挎包满了，先卖掉'); break; }
+        collect(leaf);
+        got++;
+      }
     }
-    if (!best) return false;
-    collect(best);
-    onToast('捡到 ' + KINDS[best.ki].name + '（挎包 ' + bagCount() + '/' + cap() + '）');
-    return true;
+    return got;
   }
 
   function sellAll() {
@@ -238,7 +284,6 @@ export function createLeafFarm(scene, opts = {}) {
     const n = save.levels[id];
     if (n >= u.max) return { ok: false, reason: '已经满级' };
     const price = u.cost(n);
-    // 从钱包读余额、直接扣：复用 Shop 的 addCoins 负值入口（它自己 clamp 到 0）
     const before = addCoins(getProfile(), 0);
     if (before < price) return { ok: false, reason: '学币不够（还差 ' + (price - before) + '）' };
     const coins = addCoins(getProfile(), -price);
@@ -251,32 +296,57 @@ export function createLeafFarm(scene, opts = {}) {
 
   function update(dt) {
     if (!(dt > 0)) return;
-    _bob += dt;
     _spawnAcc += dt;
+    _windT += dt;
+    _windX = Math.sin(_windT * 0.23) * 0.16 + Math.sin(_windT * 0.07) * 0.08;
+    _windZ = Math.cos(_windT * 0.19) * 0.14 + Math.sin(_windT * 0.05) * 0.07;
+
     const sec = spawnSec();
-    while (_spawnAcc >= sec) {
-      _spawnAcc -= sec;
-      spawnOne();
-    }
-    // 已落地的叶子慢慢飘动（视觉），超时消失（防止堆满池）
+    while (_spawnAcc >= sec) { _spawnAcc -= sec; spawnOne(); }
+
     for (let i = leaves.length - 1; i >= 0; i--) {
       const leaf = leaves[i];
       leaf.life -= dt;
-      if (leaf.life <= 0) {
-        group.remove(leaf.mesh);
-        leaves.splice(i, 1);
-        continue;
+      if (leaf.life <= 0) { group.remove(leaf.mesh); leaves.splice(i, 1); continue; }
+      const pos = leaf.mesh.position;
+      if (leaf.fall) {
+        leaf.vy = Math.max(-TERMINAL_V, leaf.vy - GRAVITY * dt);
+        leaf.vx = (leaf.vx + (_windX + Math.sin(_windT * 1.7 + leaf.phase) * 0.5) * dt) * Math.pow(AIR_DRAG, dt);
+        leaf.vz = (leaf.vz + (_windZ + Math.cos(_windT * 1.4 + leaf.phase) * 0.5) * dt) * Math.pow(AIR_DRAG, dt);
+        pos.x += leaf.vx * dt;
+        pos.z += leaf.vz * dt;
+        pos.y += leaf.vy * dt;
+        leaf.mesh.rotation.x += leaf.spin * dt * 1.6;
+        leaf.mesh.rotation.z += leaf.spin * dt;
+        if (pos.y <= GROUND_Y) {
+          pos.y = GROUND_Y;
+          leaf.fall = false;
+          leaf.vy = 0;
+          leaf.mesh.rotation.x = -Math.PI / 2 + (Math.random() - 0.5) * 0.3;
+          leaf.mesh.rotation.z = Math.random() * Math.PI * 2;
+        }
+      } else {
+        pos.x += _windX * dt * 0.6;
+        pos.z += _windZ * dt * 0.6;
+        pos.y = GROUND_Y + Math.sin(_windT * 2 + leaf.phase) * 0.006;
       }
-      leaf.mesh.rotation.z += leaf.spin * dt;
-      leaf.mesh.position.y = 0.12 + Math.sin(_bob * 1.5 + leaf.bob) * 0.04;
     }
-    tryCollectNear();
+  }
+
+  // 持续扫：由 Game 每帧在攻击键按住时调用（限制频率，防止一秒收光）
+  function updateToolHeld(dt, held) {
+    if (!held) { _sweepAcc = 0; return 0; }
+    _sweepAcc += dt;
+    if (_sweepAcc < 0.28) return 0;
+    _sweepAcc = 0;
+    return sweep();
   }
 
   function clear() {
     for (const leaf of leaves) group.remove(leaf.mesh);
     leaves.length = 0;
     _spawnAcc = 0;
+    zones = [];
   }
 
   function getInfo() {
@@ -284,12 +354,17 @@ export function createLeafFarm(scene, opts = {}) {
       save, kinds: KINDS, upgrades: UPGRADES,
       cap: cap(), count: bagCount(), value: Math.floor(bagValue()),
       levels: save.levels, sold: save.sold, totalLeaves: save.totalLeaves,
-      radius: pickRadius(), spawnSec: spawnSec(), auto: autoRadius(),
+      onGround: leaves.filter((l) => !l.fall).length,
+      falling: leaves.filter((l) => l.fall).length,
     };
   }
 
+  // 给 Game 射线用：返回可被点击的叶子 mesh 列表
+  function pickables() { return leaves.map((l) => l.mesh); }
+  function leafFromMesh(mesh) { return leaves.find((l) => l.mesh === mesh) || null; }
+
   return {
-    update, clear, pickupByHand, sellAll, buyUpgrade, getInfo,
-    group,
+    update, updateToolHeld, clear, pickupOne, sellAll, buyUpgrade,
+    getInfo, pickables, leafFromMesh, group,
   };
 }
