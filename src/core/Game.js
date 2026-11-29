@@ -20,6 +20,7 @@ import { createPlayerHUD } from '../ui/PlayerHUD.js';
 import { createChatBox } from '../ui/ChatBox.js';
 import { createVehicle } from '../world/Vehicle.js';
 import { createTeacherBoss } from '../world/TeacherBoss.js';
+import { createPaperGlider } from '../world/PaperGlider.js';
 import { createMerchant } from '../world/Merchant.js';
 import { createShopPanel } from '../ui/ShopPanel.js';
 import { loadWallet, buyItem, addCoins, rewardBossKill, redeemCode, SHOP_ITEMS, setCatalog, furnitureNames, migrateFurnitureToBag, itemByName, isOwned } from '../player/Shop.js';
@@ -423,6 +424,11 @@ export class Game {
     // 布局在 welcome 之后延迟 2s 生成（需要出生点、赛道与碰撞体）；?props=off 可整组关闭。
     this._propsOff = /(?:^|[?&])props=off(?:&|$)/.test(location.search);
     this.props = new PhysicsProps(this.scene, this.colliders, this.network);
+
+    // 纸飞机滑行：空中按跳触发，本地权威驱动（不走 PlayerPhysics / 不占服务端协议）。
+    // boundary 用 getter 注入：编辑器改边界后 _syncBoundary 会换对象，不能缓存旧引用。
+    this.glider = createPaperGlider(this.scene, this.camera, this.localState, this.input);
+    this.glider.getBoundary = () => (this._combat ? null : this.boundary);
     this._propsBuilt = false;
     this._propsTimer = 0;
     this._sceneSyncAcc = 0;   // 运动器姿态上报累加器（必须初始化，否则 NaN ⇒ 整块永不执行）
@@ -1749,6 +1755,7 @@ export class Game {
   // 重生：满血、清速度，回到服务器分配的出生点
   _respawn() {
     const sp = this._spawn || { x: 0, y: 0, z: 0, yaw: 0 };
+    if (this.glider) this.glider.clear(); // 死亡重生：纸飞机状态一并清掉，不留 veh='paper'
     if (this.localState.ride) this._dismountVehicle(); // 死亡时若在车上，先下车
     this.localState.health = Config.HEALTH_MAX;
     this.localState.x = sp.x;
@@ -5813,6 +5820,24 @@ export class Game {
     }
   }
 
+  // 纸飞机滑行：接管视角 + 驱动模块。
+  //   · 触发/退出都走 Input.consumeJump 的一次性队列，按住空格不会反复触发。
+  //   · 相机：第一人称机位在机身上方，朝向跟鼠标；第三人称时也用这个机位（能看到整架飞机）。
+  _updatePaperGlider(dt) {
+    const g = this.glider;
+    const lp = this.localPlayer;
+    // 滑行中再按跳 → 取消（飞机飞走，玩家回常规物理）
+    if (g.isGliding() && lp.input.consumeJump()) g.cancel();
+    // 视角：复用第一人称鼠标逻辑，写 state.yaw/pitch（模块据此转向）
+    lp.updateLook(dt);
+    const took = g.update(dt);
+    if (took) {
+      // 机身在 localState.y - RIDE_HEIGHT 处；视点在机身上方，模块已把 localState.y 抬好
+      this.camera.position.set(this.localState.x, this.localState.y, this.localState.z);
+      this.camera.rotation.set(this.localState.pitch, this.localState.yaw, 0, 'YXZ');
+    }
+  }
+
   // 主循环：计算 dt -> 更新玩家 -> 渲染
   // ============ 对战模式：匹配 + 独立竞技场「躲避陨石混战」 ============
 
@@ -8481,8 +8506,14 @@ export class Game {
     if (!this._soul) {
       // 挂载随动：先由驾驶员权威状态直接算出乘客位置（不依赖本地驾驶员计算顺序）
       this._applyLocalMount();
+      // 纸飞机：空中按跳触发；滑行时跳过常规物理（重力会把飞机拽下来）。
+      //   tryStart 内部消费 jump，成功后 Physics 拿不到它 ⇒ 不会重复起跳。
+      //   对战中/死亡时强制 clear，避免带着 paper 状态进竞技场。
+      if ((this._combat || this._dead) && this.glider && this.glider.isActive()) this.glider.clear();
+      const gliderActive = this.glider && (this.glider.isActive() || this.glider.tryStart());
+      if (gliderActive) this._updatePaperGlider(dt);
       // 挂滑索时跳过常规更新（重力/碰撞会把位置拽走），位置交给 _updateZipline 直接驱动
-      if (this._zip) this._updateZipline(dt);
+      else if (this._zip) this._updateZipline(dt);
       else if (this.props && this.props.ridingBall) this._updateBallRide(dt);
       else this.localPlayer.update(dt);
       this._sanitizeLocalState(); // NaN 防线：坐标坏了会让相机 NaN → 整个场景消失

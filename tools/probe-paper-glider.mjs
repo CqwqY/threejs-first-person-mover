@@ -1,0 +1,57 @@
+// 探针：纸飞机滑行的语义护栏（触发/承载/可控/取消/联机字段/静默失效）。
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8').replace(/\r\n/g, '\n');
+const fails = [];
+const ok = (c, m) => { if (!c) fails.push(m); };
+const src = read('src/world/PaperGlider.js');
+const game = read('src/core/Game.js');
+
+// 触发：仅空中、消费一次性 jump
+ok(/localState\.onGround[\s\S]{0,40}return false/.test(src), '地面按跳不应触发纸飞机');
+ok(/input\.consumeJump\(\)/.test(src), '触发没有消费一次性 jump（会重复起跳）');
+
+// 三阶段状态机
+for (const ph of ['entering', 'gliding', 'exiting']) {
+  ok(src.includes("'" + ph + "'"), '缺阶段 ' + ph);
+}
+ok(/ENTER_DIST/.test(src) && /enterFromX/.test(src), '纸飞机没有从后方飞入');
+ok(/localState\.x\s*=\s*x[\s\S]{0,120}localState\.z\s*=\s*z/.test(src), '承载阶段没有把位置写回玩家状态');
+
+// 可控方向 + 加减速
+ok(/input\.forwarded/.test(src) && /input\.joyY/.test(src), '没有支持 WASD/摇杆加减速');
+ok(/input\.strafeRight/.test(src) && /yaw\s*\+=\s*s\s*\*\s*TURN_RATE/.test(src), '没有支持转向');
+
+// 取消：再按跳 + 恢复常规物理
+ok(/isGliding\(\)[\s\S]{0,60}consumeJump\(\)[\s\S]{0,60}cancel\(\)/.test(game), '滑行中再按跳没有取消');
+ok(/function cancel\(\)/.test(src) && /setState\(''\)/.test(src), '取消没有清 veh 标记');
+ok(/phase\s*=\s*'idle'[\s\S]{0,200}root\.visible\s*=\s*false/.test(src), '退出后没有隐藏飞机');
+
+// 累加字段初值（静默失效第 2 条）
+for (const v of ['t = 0', 'speed = GLIDE_SPEED', 'yaw = 0', 'pitch = 0', 'x = 0, y = 0, z = 0']) {
+  ok(src.includes(v), '累加字段缺初值: ' + v);
+}
+// 不写空 catch
+ok(!/\.catch\(\s*\(\)\s*=>\s*\{\s*\}\)|\.catch\(\s*\{\s*\}\)|\.catch\(\(\)\s*=>\s*\{\}\)/.test(src), '存在空 catch（静默失效第 1 条）');
+
+// 联机：ride 必须保持 0（否则 updateLook 走车辆分支，鼠标转不了视角）
+ok(/setState\('paper'\)/.test(src), '触发时没有设 veh=paper');
+ok(!/setState\('paper',\s*[1-9]/.test(src), '不应把 ride 设成非 0（会破坏视角）');
+ok(/ride 必须保持 0/.test(src), '缺少 ride=0 的约束注释');
+
+// Game 接线
+ok(/import\s*\{\s*createPaperGlider\s*\}/.test(game), 'Game 没有 import');
+ok(/createPaperGlider\(this\.scene,\s*this\.camera,\s*this\.localState,\s*this\.input\)/.test(game), 'Game 没有创建');
+ok(/this\.glider\.tryStart\(\)/.test(game) && /gliderActive/.test(game), '主循环没有接入触发');
+ok(/this\.glider\.update\(dt\)|_updatePaperGlider\(dt\)/.test(game), '主循环没有驱动');
+ok(/this\.glider\.clear\(\)/.test(game), '死亡/对战没有清理');
+ok(/getBoundary\s*=\s*\(\)/.test(game), '边界 getter 没注入（会飞出空气墙）');
+
+if (fails.length) {
+  console.error('✗ probe-paper-glider 失败 ' + fails.length + ' 项:');
+  for (const f of fails) console.error('  - ' + f);
+  process.exit(1);
+}
+console.log('✓ probe-paper-glider 通过：空中触发 / 后方飞入 / 承载 / 可控 / 按跳取消 / 联机字段 / 护栏全部就位');
