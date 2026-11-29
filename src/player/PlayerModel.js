@@ -113,22 +113,30 @@ function buildBody(entry) {
       });
       const sizeY = box.max.y - box.min.y;
       const scale = sizeY > 1e-4 ? MODEL_HEIGHT / sizeY : MODEL_HEIGHT;
-      // ⚠ 学生模型（Gobkit）必须用 precise 包围盒：GLB 根 scale=0.01 + 骨骼 IBM，
-      //   普通 Box3.expandByObject 在 bind pose 只量到 1.3mm 顶点 ⇒ k≈1353，人放成巨人。
-      //   Box3.setFromObject(root, true) 会逐顶点算蒙皮后的真实包围盒，对骨骼模型才准。
+      // ⚠⚠ 学生模型（Gobkit）的 GLB 根节点自带 scale=0.01。
+      //   `root.scale.setScalar(k)` 是**覆盖**这 0.01，不是相乘 —— 任何基于"含 0.01 的测量值"
+      //   算出的 k 都会放大 100 倍：k=1353 → 实际 180m（截图里的巨人）、k=26 → 3.4m、
+      //   precise 版 k=1800 → 240m（越改越大）。这是"大到离谱"的真正机制。
+      //   正确：k = MODEL_HEIGHT × 原scale / 测量高度（测量值含原 scale，要乘回去抵消覆盖）。
       //   ?playerScale=N 可临时覆盖，确认后回填常量。
+      const rootScale0 = root.scale.x || 1;
       let playerScale = NaN;
       try { playerScale = parseFloat(new URLSearchParams(window.location.search).get('playerScale')); } catch (e) { /* ignore */ }
       let finalScale = scale;
+      let minY = box.min.y;
       if (Number.isFinite(playerScale) && playerScale > 0) finalScale = playerScale;
       else {
         const precise = new THREE.Box3().setFromObject(root, true);
         const py = precise.max.y - precise.min.y;
-        if (py > 1e-4) finalScale = MODEL_HEIGHT / py;
+        if (py > 1e-6) {
+          finalScale = (MODEL_HEIGHT * rootScale0) / py;
+          minY = precise.min.y;
+        }
       }
       root.scale.setScalar(finalScale);
-      root.position.y = 0;
-      if (window.__fpStudentScaleDebug) console.log('[PlayerModel] student scale', finalScale, 'bbox-scale-was', scale);
+      // 脚底压到 y=0：测量值 minY 含原 scale，覆盖后要按 finalScale/rootScale0 换算。
+      root.position.y = -minY * (finalScale / rootScale0);
+      if (window.__fpStudentScaleDebug) console.log('[PlayerModel] student scale', finalScale, 'rootScale0', rootScale0, 'bbox-scale-was', scale);
 
       const holder = new THREE.Group();
       holder.add(root);
@@ -160,18 +168,20 @@ function buildStaticBody(entry) {
         box.expandByObject(o);
       }
     });
-    // 与学生骨骼路径同因：根 scale=0.01，普通包围盒量到 1.3mm，用 precise 逐顶点算。
+    // 与学生骨骼路径同因：根 scale=0.01 被 setScalar 覆盖，k 必须乘回原 scale。
+    const rootScale0 = model.scale.x || 1;
     let sScale = NaN;
     try { sScale = parseFloat(new URLSearchParams(window.location.search).get('playerScale')); } catch (e) { /* ignore */ }
     let sf = scale;
+    let sMinY = box.min.y;
     if (Number.isFinite(sScale) && sScale > 0) sf = sScale;
     else {
       const precise = new THREE.Box3().setFromObject(model, true);
       const py = precise.max.y - precise.min.y;
-      if (py > 1e-4) sf = MODEL_HEIGHT / py;
+      if (py > 1e-6) { sf = (MODEL_HEIGHT * rootScale0) / py; sMinY = precise.min.y; }
     }
     model.scale.setScalar(sf);
-    model.position.y = 0;
+    model.position.y = -sMinY * (sf / rootScale0);
       const holder = new THREE.Group();
       holder.add(model);
       holder.receiveShadow = true;
