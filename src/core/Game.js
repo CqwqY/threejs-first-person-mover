@@ -429,6 +429,8 @@ export class Game {
     // boundary 用 getter 注入：编辑器改边界后 _syncBoundary 会换对象，不能缓存旧引用。
     this.glider = createPaperGlider(this.scene, this.camera, this.localState, this.input);
     this.glider.getBoundary = () => (this._combat ? null : this.boundary);
+    this.glider.resetJumps = () => { this.localPlayer.physics._jumpsUsed = 0; };
+    this.glider.getColliders = () => (this._combat ? [] : this.colliders);
     this._propsBuilt = false;
     this._propsTimer = 0;
     this._sceneSyncAcc = 0;   // 运动器姿态上报累加器（必须初始化，否则 NaN ⇒ 整块永不执行）
@@ -8510,8 +8512,13 @@ export class Game {
       //   tryStart 内部消费 jump，成功后 Physics 拿不到它 ⇒ 不会重复起跳。
       //   对战中/死亡时强制 clear，避免带着 paper 状态进竞技场。
       if ((this._combat || this._dead) && this.glider && this.glider.isActive()) this.glider.clear();
-      const gliderActive = this.glider && (this.glider.isActive() || this.glider.tryStart());
-      if (gliderActive) this._updatePaperGlider(dt);
+      // exiting（飞机飞走演出）期间玩家已恢复常规物理：只驱动动画，不能跳过 localPlayer.update，
+      // 否则人会卡在空中、且 exit 动画播不完 → phase 永远卡 exiting → 再也飞不起来。
+      const gliderPhase = this.glider ? this.glider.getPhase() : 'idle';
+      const gliderRiding = this.glider && (gliderPhase === 'entering' || gliderPhase === 'gliding'
+        || (gliderPhase === 'idle' && this.glider.tryStart()));
+      if (gliderRiding) this._updatePaperGlider(dt);
+      else if (gliderPhase === 'exiting') this.glider.update(dt); // 只推进飞走动画，物理照常
       // 挂滑索时跳过常规更新（重力/碰撞会把位置拽走），位置交给 _updateZipline 直接驱动
       else if (this._zip) this._updateZipline(dt);
       else if (this.props && this.props.ridingBall) this._updateBallRide(dt);

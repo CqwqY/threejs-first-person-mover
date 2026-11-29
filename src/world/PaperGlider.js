@@ -15,7 +15,7 @@
 //   ③ 不碰 SkinnedMesh 的背面剔除（纸飞机是普通 Mesh，玩家身体是 SkinnedMesh，互不干扰）；
 //   ④ visible 只用于纸飞机自身（无碰撞体，不影响 trimesh 烘焙）。
 import * as THREE from 'three';
-import { Config } from '../config.js';
+import { sphereWorldMTV } from './collision/worldQuery.js';
 
 const ENTER_SEC = 0.55;   // 纸飞机从后方飞入并承载的时长（秒）
 const EXIT_SEC = 0.35;    // 取消后飞机飞走的时长（秒）
@@ -27,7 +27,7 @@ const TURN_RATE = 1.5;    // A/D 转向（弧度/秒）
 const PITCH_RATE = 0.9;   // 鼠标俯仰写入State（由 updateLook 负责），这里是按键微调
 const SINK = 0.35;        // 松手时缓降速度（米/秒），不会瞬间掉下来
 const ENTER_DIST = 6;     // 飞入起点在身后多少米
-const RIDE_HEIGHT = 1.0;  // 玩家视点相对机身的抬高（米）
+const RIDE_HEIGHT = 0.35; // 玩家视点相对机身的抬高（米）—— 0.35 让机身出现在下方，不在腰部
 const BOUND_PAD = 3;      // 出界提前量：靠近空气墙就自动退出
 
 // 程序化纸飞机：一张折起来的三角翼，纯几何无贴图（省一次请求）。
@@ -92,6 +92,8 @@ export function createPaperGlider(scene, camera, localState, input) {
   let enterFromX = 0, enterFromZ = 0;
   let cinematic = false;     // 是否接管相机（第三人称时也用第一人称机位）
   let getBoundary = () => null; // 由 Game 注入：编辑器边界会换对象，不能缓存
+  let resetJumps = () => {};     // 由 Game 注入：取消滑行时清 _jumpsUsed，否则空中跳不起来
+  let getColliders = () => null; // 由 Game 注入：滑行时自己查碰撞，防止穿墙
 
   function setState(veh) {
     localState.veh = veh;
@@ -130,6 +132,9 @@ export function createPaperGlider(scene, camera, localState, input) {
     t = 0;
     setState('');
     localState.onGround = false;
+    // 重置跳跃计数：滑行期间没跑 PlayerPhysics，_jumpsUsed 还停在触发前那次跳，
+    // 取消后玩家在空中想普通跳会被它挡住（"跳不起来"）。
+    resetJumps();
     // 给一点向下初速，退出后不会卡在空中（PlayerPhysics 会接管后续重力）
     localState.y = Math.max(0.5, localState.y - 0.2);
   }
@@ -172,15 +177,33 @@ export function createPaperGlider(scene, camera, localState, input) {
       // A/D 转向：滑行时左右键直接改朝向（不是平移），越接近地面越灵活
       const s = (input.strafeRight && input.strafeRight() ? 1 : 0)
         - (input.strafeLeft && input.strafeLeft() ? 1 : 0) + (input.joyX || 0);
-      yaw += s * TURN_RATE * dt;
+      // ⚠ yaw 减小 = 右转（与 updateLook 一致）：按 D 必须减 yaw，写 += 会变成"按右转左"。
+      yaw -= s * TURN_RATE * dt;
       localState.yaw = yaw;
 
-      // 前进：水平速度按 yaw，俯仰影响一点升降（抬头爬升、低头俯冲）
+      // 前进：水平速度按 yaw，俯仰影响升降。
+      // ⚠ pitch 正 = 抬头（updateLook：鼠标上移 → pitch 增）；抬头要上升 ⇒ sin(pitch)，
+      //   写 sin(-pitch) 会变成"抬头俯冲、低头爬升"，操作全反。
       const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+      let ny = y + (Math.sin(pitch) * speed * 0.45 - SINK) * dt;
+      ny = Math.max(0.8, Math.min(60, ny));
+
+      // 碰撞：纸飞机滑行跳过 PlayerPhysics，必须自己查世界碰撞体，否则直接穿墙。
+      // 用机身中心 + 玩家视点两处探测；撞到就取消滑行，交回 PlayerPhysics 正常落地。
+      const cs = getColliders();
+      const probeY = ny + RIDE_HEIGHT * 0.5;
+      if (cs && (sphereWorldMTV(cs, x + fx * speed * dt, probeY, z + fz * speed * dt, 0.55) ||
+                 sphereWorldMTV(cs, x + fx * speed * dt, ny + RIDE_HEIGHT, z + fz * speed * dt, 0.55))) {
+        x += fx * speed * dt * 0.25;
+        z += fz * speed * dt * 0.25;
+        y = ny;
+        root.position.set(x, y, z);
+        cancel(); // 撞墙：退出滑行，玩家恢复物理（不再无视碰撞）
+        return true;
+      }
       x += fx * speed * dt;
       z += fz * speed * dt;
-      y += (Math.sin(-pitch) * speed * 0.45 - SINK) * dt;
-      y = Math.max(0.8, Math.min(60, y)); // 地面以上、合理高度上限
+      y = ny;
 
       root.position.set(x, y, z);
       root.rotation.set(pitch * 0.6, yaw, s * -0.18); // 转向时机身微微倾斜
@@ -219,7 +242,10 @@ export function createPaperGlider(scene, camera, localState, input) {
     return false;
   }
 
-  function isActive() { return phase === 'entering' || phase === 'gliding'; }
+  // exiting 也算 active：主循环靠它继续调 update() 推进飞走动画。
+  // 若把 exiting 排除，update() 永不执行 → phase 永远卡在 exiting → tryStart() 永远失败
+  // （"取消后再也飞不起来"的根因）。exiting 期间 update() 返回 false，玩家照常跑物理。
+  function isActive() { return phase === 'entering' || phase === 'gliding' || phase === 'exiting'; }
   function isGliding() { return phase === 'gliding'; }
   function getPhase() { return phase; }
 
@@ -237,5 +263,7 @@ export function createPaperGlider(scene, camera, localState, input) {
     tryStart, update, cancel, clear,
     isActive, isGliding, getPhase,
     set getBoundary(fn) { getBoundary = typeof fn === 'function' ? fn : () => null; },
+    set resetJumps(fn) { resetJumps = typeof fn === 'function' ? fn : () => {}; },
+    set getColliders(fn) { getColliders = typeof fn === 'function' ? fn : () => null; },
   };
 }

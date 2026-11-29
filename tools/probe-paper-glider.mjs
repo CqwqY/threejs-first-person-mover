@@ -22,12 +22,28 @@ ok(/localState\.x\s*=\s*x[\s\S]{0,120}localState\.z\s*=\s*z/.test(src), '承载�
 
 // 可控方向 + 加减速
 ok(/input\.forwarded/.test(src) && /input\.joyY/.test(src), '没有支持 WASD/摇杆加减速');
-ok(/input\.strafeRight/.test(src) && /yaw\s*\+=\s*s\s*\*\s*TURN_RATE/.test(src), '没有支持转向');
+ok(/input\.strafeRight/.test(src) && /yaw\s*[-+]=\s*s\s*\*\s*TURN_RATE/.test(src), '没有支持转向');
+// 操作方向回归：yaw 减小=右转、pitch 正=抬头=上升（写反就是"所有操作反了"）
+ok(/yaw\s*-=\s*s\s*\*\s*TURN_RATE/.test(src), '按 D 转向反了（yaw 必须 -=，减小=右转）');
+ok(/Math\.sin\(pitch\)\s*\*\s*speed/.test(src) && !/Math\.sin\(-pitch\)/.test(src),
+  '俯仰反了（抬头应上升：sin(pitch)，不是 sin(-pitch)）');
+// 碰撞回归：滑行跳过 PlayerPhysics，必须自己查碰撞体，否则穿墙
+ok(/sphereWorldMTV/.test(src) && /getColliders\(\)/.test(src), '滑行没有碰撞检测（会穿墙/无视物理）');
+ok(/cancel\(\);\s*\/\/ 撞墙/.test(src), '撞墙没有退出滑行');
+ok(/this\.glider\.getColliders\s*=/.test(game), 'Game 没有注入 colliders');
 
 // 取消：再按跳 + 恢复常规物理
 ok(/isGliding\(\)[\s\S]{0,60}consumeJump\(\)[\s\S]{0,60}cancel\(\)/.test(game), '滑行中再按跳没有取消');
 ok(/function cancel\(\)/.test(src) && /setState\(''\)/.test(src), '取消没有清 veh 标记');
 ok(/phase\s*=\s*'idle'[\s\S]{0,200}root\.visible\s*=\s*false/.test(src), '退出后没有隐藏飞机');
+// exiting 卡死回归：必须算 active，且 Game 里 exit 期间只驱动动画、不跳过物理
+ok(/phase === 'exiting'/.test(src) && /isActive\(\)[\s\S]{0,200}phase === 'exiting'/.test(src),
+  'exiting 不算 active → update 永不执行 → phase 永久卡死 → 再也飞不起来');
+ok(/gliderPhase === 'exiting'[\s\S]{0,80}this\.glider\.update\(dt\)/.test(game),
+  'exiting 期间没有推进飞走动画');
+ok(/resetJumps\(\)/.test(src) && /this\.glider\.resetJumps\s*=/.test(game),
+  '取消时没重置 _jumpsUsed → 空中跳不起来');
+ok(/RIDE_HEIGHT = 0\.35/.test(src), '机身高度没抬到视点下方（还在腰部）');
 
 // 累加字段初值（静默失效第 2 条）
 for (const v of ['t = 0', 'speed = GLIDE_SPEED', 'yaw = 0', 'pitch = 0', 'x = 0, y = 0, z = 0']) {
@@ -44,7 +60,7 @@ ok(/ride 必须保持 0/.test(src), '缺少 ride=0 的约束注释');
 // Game 接线
 ok(/import\s*\{\s*createPaperGlider\s*\}/.test(game), 'Game 没有 import');
 ok(/createPaperGlider\(this\.scene,\s*this\.camera,\s*this\.localState,\s*this\.input\)/.test(game), 'Game 没有创建');
-ok(/this\.glider\.tryStart\(\)/.test(game) && /gliderActive/.test(game), '主循环没有接入触发');
+ok(/this\.glider\.tryStart\(\)/.test(game) && /gliderRiding/.test(game), '主循环没有接入触发');
 ok(/this\.glider\.update\(dt\)|_updatePaperGlider\(dt\)/.test(game), '主循环没有驱动');
 ok(/this\.glider\.clear\(\)/.test(game), '死亡/对战没有清理');
 ok(/getBoundary\s*=\s*\(\)/.test(game), '边界 getter 没注入（会飞出空气墙）');
