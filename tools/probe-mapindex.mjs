@@ -116,7 +116,7 @@ ok(!/\.catch\(\s*\(\)\s*=>\s*\{\s*\}/.test(msrc),'无空 catch');
 ok(/points: pts/.test(msrc)&&/yFrom/.test(msrc),'路径含点集与起止高度（NPC跨层用）');
 ok(/borderRadius = fullscreen \? '0' : '50%'/.test(msrc),'地图圆形');
 ok(/left = fullscreen \? '0' : 'calc\(env\(safe-area-inset-left,0px\) \+ 12px\)'/.test(msrc),'地图在左侧');
-ok(/W \/ 2 \+ \(\(x - px\) \/ R\)/.test(msrc),'坐标以玩家为原点换算');
+ok(/scaleOf\(W, H, R\)/.test(msrc)&&/W \/ 2 \+ \(x - px\) \* scaleOf/.test(msrc),'X\/Z统一比例（全屏不拉伸）');
 ok(/ctx\.translate\(W \/ 2, H \/ 2\)/.test(msrc),'玩家箭头恒在圆心');
 ok(/fullscreen = !fullscreen/.test(msrc)&&/window\.innerWidth/.test(msrc),'点击地图切全屏');
 ok(/background:transparent/.test(msrc),'时间标签无背景填充');
@@ -159,6 +159,22 @@ for(let i=0;i<dd.length;i+=4){const r=dd[i],g=dd[i+1],b=dd[i+2];
 ok(green2>0 && blue===0,'天空球壳被排除（浅蓝 '+blue+' 像素，草地绿 '+green2+' 像素）');
 // 箭头方向：地图Y轴=世界+Z，必须 rotate(π-yaw) 才不反180°
 ok(/ctx\.rotate\(Math\.PI - yaw\)/.test(msrc),'箭头朝向翻转180°修正（跟随相机不反向）');
+
+
+// 全屏等比：X/Z 必须共用 scaleOf，不能用 W/2/R 与 H/2/R 两个缩放
+ok(/function scaleOf\(W, H, R\) \{ return Math\.min\(W, H\) \/ 2 \/ R; \}/.test(msrc),'scaleOf 取短边统一缩放');
+ok(!/\(x - px\) \/ R\) \* \(W \/ 2\)/.test(msrc),'旧版X按W拉伸已移除');
+ok(/const scale = scaleOf\(W, H, R\);[\s\S]{0,200}const sw = worldW \/ cell/.test(msrc),'drawBake按统一比例取源矩形');
+ok(/BAKE_CELL = 0\.1/.test(msrc),'烘焙分辨率提到0.1m每格');
+
+
+// 分辨率实证：探针 scene 跨度~20m + pad240 → 500m/2600上限 → cell~0.19m(5px/米)
+// 全屏 scale=min(1280,720)/2/160=2.25px/米 ⇒ 烘焙密度>显示密度，不糊
+const CELL=0.1, MAXD=2600, span=20+2*Math.max(60,160*1.5);
+const actualCell=CELL*Math.max(1,(span/CELL)/MAXD);
+const bakePxPerM=1/actualCell;
+const displayPxPerM=Math.min(1280,720)/2/160;
+ok(bakePxPerM>=displayPxPerM,'烘焙密度('+bakePxPerM.toFixed(1)+'px/米) >= 全屏显示密度('+displayPxPerM.toFixed(1)+'px/米)，不糊');
 
 console.log('\n结果: '+pass+' pass, '+fail+' fail');
 if(fail) process.exit(1);

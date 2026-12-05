@@ -22,8 +22,11 @@ const VIEW_R = 45;              // 小态视野半径（米）：玩家在圆心
 const VIEW_R_FULL = 160;        // 全屏态视野半径（米）
 // ⚠ 俯瞰图必须预烘焙：每帧重扫几万三角形 + 逐格 fillRect 会卡死渲染线程。
 //   一次性把世界 XZ 栅格成高度图（离屏 canvas），每帧只 drawImage 一次。
-const BAKE_CELL = 0.35;         // 高度图分辨率（米/格）；越小越精细
-const MAX_BAKE_DIM = 1600;      // 高度图单边最大格数（防极端场景爆内存）
+// ⚠ 分辨率：全屏 1280px 显示 320m ⇒ 需 ~4px/米才不糊。0.35m/格(2.8px/米)比显示还低 →
+//   用户报"分辨率太低"。改 0.1m/格(10px/米)，高分辨放大也不糊。
+const BAKE_CELL = 0.1;          // 高度图分辨率（米/格）；越小越精细（10px/米）
+const MAX_BAKE_DIM = 2600;      // 高度图单边最大格数（防极端场景爆内存；2600²×8B≈54MB 峰值）
+const BAKE_PAD = 60;            // 世界包围盒外扩（米）：玩家不会跑出场景，60m 足够铺满视野边缘
 
 export function createMapIndex(scene, opts = {}) {
   ensureTheme();
@@ -113,9 +116,11 @@ export function createMapIndex(scene, opts = {}) {
     window.addEventListener('resize', () => { if (open) { applySize(); draw(); } });
   }
 
-  // 玩家恒在画布中心：以玩家为原点，(x-px)/R 映射到 [-1,1] 再乘半宽/半高
-  function pxOf(x, px, W, R) { return W / 2 + ((x - px) / R) * (W / 2); }
-  function pyOf(z, pz, H, R) { return H / 2 + ((z - pz) / R) * (H / 2); }
+  // 玩家恒在画布中心。⚠ X/Z 必须用**同一个**比例（取短边），否则宽屏全屏时地图横向拉伸变形。
+  // 短边对应视野半径 R；长边方向自然显示更多世界范围（等比、不拉伸）。
+  function scaleOf(W, H, R) { return Math.min(W, H) / 2 / R; }
+  function pxOf(x, px, W, H, R) { return W / 2 + (x - px) * scaleOf(W, H, R); }
+  function pyOf(z, pz, W, H, R) { return H / 2 + (z - pz) * scaleOf(W, H, R); }
 
   // ---------- 校园俯瞰图：一次性预烘焙，每帧只 drawImage ----------
   // ⚠ 绝不每帧重扫场景三角形（几万面 × 采样 = 卡死渲染线程）。
@@ -210,7 +215,7 @@ export function createMapIndex(scene, opts = {}) {
     if (!tris.length || !Number.isFinite(minX + maxX + minZ + maxZ)) return;
 
     // 向外扩一圈（玩家跑到边缘时仍能铺满视野）+ 限制最大格数
-    const pad = VIEW_R_FULL;
+    const pad = Math.max(BAKE_PAD, VIEW_R_FULL * 1.5); // 覆盖全屏长边视野，避免边缘露白
     minX -= pad; maxX += pad; minZ -= pad; maxZ += pad;
     let cell = BAKE_CELL;
     let cols = Math.ceil((maxX - minX) / cell), rows = Math.ceil((maxZ - minZ) / cell);
@@ -281,10 +286,14 @@ export function createMapIndex(scene, opts = {}) {
 
   function drawBake(px, pz, W, H, R) {
     if (!bakeCanvas || !bakeMeta) return;
-    const { minX, minZ, cell, cols, rows } = bakeMeta;
-    // 世界窗口：px±R / pz±R 映射到画布 W×H；源像素按 cell 换算
-    const sx = (px - R - minX) / cell, sy = (pz - R - minZ) / cell;
-    const sw = (2 * R) / cell, sh = (2 * R) / cell;
+    const { minX, minZ, cell } = bakeMeta;
+    // ⚠ X/Z 统一比例（短边为准）：可见世界范围 = 画布尺寸 / scale。
+    //   长边方向看到更多世界（等比），不再像旧版那样把世界强行拉伸铺满 W×H。
+    const scale = scaleOf(W, H, R);          // 像素/米
+    const worldW = W / scale, worldH = H / scale;
+    const sx = (px - worldW / 2 - minX) / cell;
+    const sy = (pz - worldH / 2 - minZ) / cell;
+    const sw = worldW / cell, sh = worldH / cell;
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(bakeCanvas, sx, sy, sw, sh, 0, 0, W, H);
   }
@@ -338,14 +347,14 @@ export function createMapIndex(scene, opts = {}) {
       ctx.strokeStyle = recording ? 'rgba(92,230,138,.5)' : '#5ce68a';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(pxOf(pts[0].x, px, W, R), pyOf(pts[0].z, pz, H, R));
-      for (let i = 1; i < pts.length; i++) ctx.lineTo(pxOf(pts[i].x, px, W, R), pyOf(pts[i].z, pz, H, R));
+      ctx.moveTo(pxOf(pts[0].x, px, W, H, R), pyOf(pts[0].z, pz, W, H, R));
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pxOf(pts[i].x, px, W, H, R), pyOf(pts[i].z, pz, W, H, R));
       ctx.stroke();
       const a = pts[0], b = pts[pts.length - 1];
       ctx.fillStyle = '#7ee6a8';
-      ctx.beginPath(); ctx.arc(pxOf(a.x, px, W, R), pyOf(a.z, pz, H, R), 3, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(pxOf(a.x, px, W, H, R), pyOf(a.z, pz, W, H, R), 3, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = '#ff7a7a';
-      ctx.beginPath(); ctx.arc(pxOf(b.x, px, W, R), pyOf(b.z, pz, H, R), 3, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(pxOf(b.x, px, W, H, R), pyOf(b.z, pz, W, H, R), 3, 0, Math.PI * 2); ctx.fill();
     }
 
     // 正在录：黄色虚线
@@ -354,8 +363,8 @@ export function createMapIndex(scene, opts = {}) {
       ctx.lineWidth = 2.5;
       ctx.setLineDash([5, 3]);
       ctx.beginPath();
-      ctx.moveTo(pxOf(current[0].x, px, W, R), pyOf(current[0].z, pz, H, R));
-      for (let i = 1; i < current.length; i++) ctx.lineTo(pxOf(current[i].x, px, W, R), pyOf(current[i].z, pz, H, R));
+      ctx.moveTo(pxOf(current[0].x, px, W, H, R), pyOf(current[0].z, pz, W, H, R));
+      for (let i = 1; i < current.length; i++) ctx.lineTo(pxOf(current[i].x, px, W, H, R), pyOf(current[i].z, pz, W, H, R));
       ctx.stroke();
       ctx.setLineDash([]);
     }
