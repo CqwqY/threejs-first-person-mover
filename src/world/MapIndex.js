@@ -177,14 +177,18 @@ export function createMapIndex(scene, opts = {}) {
     let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
     scene.traverseVisible((o) => {
       if (!o.isMesh || !o.geometry) return;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      const m0 = mats[0];
+      // ⚠ 排除天空球壳：BackSide / renderOrder<0 / depthWrite=false 的巨大球，
+      //   否则它的浅蓝贴图投影覆盖整个世界 → 俯瞰图整屏浅蓝（用户实际报的 bug）。
+      if (m0 && (m0.side === THREE.BackSide || m0.depthWrite === false || o.renderOrder < 0)) return;
       const g = o.geometry;
       const pos = g.attributes && g.attributes.position;
       if (!pos) return;
       const idx = g.index;
       const n = idx ? idx.count : pos.count;
       if (n < 3) return;
-      const mats = Array.isArray(o.material) ? o.material : [o.material];
-      const col = materialColor(mats[0]);
+      const col = materialColor(m0);
       const mw = o.matrixWorld.elements;
       // 世界坐标变换（含旋转/缩放/平移），避免为每顶点 new Vector3
       const wx = (i) => mw[0] * pos.getX(i) + mw[4] * pos.getY(i) + mw[8] * pos.getZ(i) + mw[12];
@@ -365,7 +369,9 @@ export function createMapIndex(scene, opts = {}) {
     }
     ctx.save();
     ctx.translate(W / 2, H / 2);
-    ctx.rotate(-yaw);
+    // 地图 Y 轴 = 世界 +Z（pyOf 中 z 增大→屏幕下），与 three 相机 yaw 的符号约定相反 →
+    // 必须 +π 翻转，否则玩家看 +Z 时箭头却指向屏幕上方（差 180°，用户实测确认）。
+    ctx.rotate(Math.PI - yaw);
     ctx.fillStyle = '#fff';
     ctx.strokeStyle = '#1a1a1a';
     ctx.lineWidth = 1.5;

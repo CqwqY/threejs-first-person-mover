@@ -126,7 +126,7 @@ ok(/const w = fullscreen \? \(window\.innerWidth \|\| 1280\) : MAP_SIZE/.test(ms
 ok(/if \(!fullscreen\) \{[\s\S]{0,80}clip\(\)/.test(msrc),'只小态圆形裁剪');
 ok(/BAKE_CELL/.test(msrc)&&/MAX_BAKE_DIM/.test(msrc),'预烘焙分辨率与上限常量');
 ok(/scene\.traverseVisible\(\(o\) =>/.test(msrc)&&/o\.isMesh/.test(msrc),'烘焙遍历可见网格取材质色');
-ok(/materialColor\(mats\[0\]\)/.test(msrc),'颜色来自材质（保留底色）');
+ok(/materialColor\(m0\)/.test(msrc),'颜色来自材质（保留底色）');
 ok(/ctx\.drawImage\(bakeCanvas, sx, sy, sw, sh, 0, 0, W, H\)/.test(msrc),'每帧 drawImage 贴俯瞰图');
 ok(!/function drawTerrain/.test(msrc),'旧的每帧重扫 drawTerrain 已移除');
 ok(/opts\.onFullscreen\(fullscreen\)/.test(msrc),'点击回调通知全屏态');
@@ -141,6 +141,24 @@ ok(/onFullscreen: \(on\) =>/.test(gsrc)&&/playerHUD\.setVisible\(on\)/.test(gsrc
 ok(/playerHUD\.setVisible\(false\)/.test(gsrc),'启动时隐藏个人信息');
 ok(/function setVisible\(v\)/.test(hsrc),'HUD提供显隐接口');
 ok(/z-index:11000/.test(gsrc),'FPS badge置顶');
+
+
+// 天空球排除：BackSide 球壳不能被烘焙（否则浅蓝覆盖整个世界）
+const skyScene=new THREE.Scene();
+const sky=new THREE.Mesh(new THREE.SphereGeometry(1,48,32),new THREE.MeshBasicMaterial({color:0x87ceeb,side:THREE.BackSide,depthWrite:false}));
+sky.renderOrder=-1; skyScene.add(sky);
+const grass2=new THREE.Mesh(new THREE.PlaneGeometry(10,10),new THREE.MeshBasicMaterial({color:0x3a7d3a}));
+grass2.rotation.x=-Math.PI/2; grass2.position.y=0; skyScene.add(grass2);
+const idxSky=createMapIndex(skyScene,{getPlayer:()=>({x:0,y:0,z:0})});
+idxSky.show();
+let blue=0,green2=0; const dd=lastImageData.data;
+for(let i=0;i<dd.length;i+=4){const r=dd[i],g=dd[i+1],b=dd[i+2];
+  if(b>170 && b>r+30 && g>150) blue++;
+  if(g>90 && r<90 && b<90) green2++;
+}
+ok(green2>0 && blue===0,'天空球壳被排除（浅蓝 '+blue+' 像素，草地绿 '+green2+' 像素）');
+// 箭头方向：地图Y轴=世界+Z，必须 rotate(π-yaw) 才不反180°
+ok(/ctx\.rotate\(Math\.PI - yaw\)/.test(msrc),'箭头朝向翻转180°修正（跟随相机不反向）');
 
 console.log('\n结果: '+pass+' pass, '+fail+' fail');
 if(fail) process.exit(1);
