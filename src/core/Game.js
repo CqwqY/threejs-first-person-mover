@@ -373,6 +373,7 @@ export class Game {
         return optimizeEditorScene(this.scene);
       })
       .then(() => this._precompileShaders())   // 预编译材质变体，灭掉首帧重编译冻结（在加载屏期间执行）
+      .then(() => { if (this.mapIndex && this.mapIndex.invalidateBake) this.mapIndex.invalidateBake(); }) // GLB 异步加载完 → 重烘焙俯瞰图（只一次）
       .catch((e) => { console.warn('[Game] 场景优化失败（保持原样）:', e); });
 
     // ---- 输入 ----

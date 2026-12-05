@@ -20,6 +20,10 @@ const SAMPLE_Y = 0.25;          // 或高度变化超过这个值也记点
 const MAX_POINTS = 4000;
 const VIEW_R = 45;              // 小态视野半径（米）：玩家在圆心，显示周围 45m
 const VIEW_R_FULL = 160;        // 全屏态视野半径（米）
+// ⚠ 俯瞰图必须预烘焙：每帧重扫几万三角形 + 逐格 fillRect 会卡死渲染线程。
+//   一次性把世界 XZ 栅格成高度图（离屏 canvas），每帧只 drawImage 一次。
+const BAKE_CELL = 0.35;         // 高度图分辨率（米/格）；越小越精细
+const MAX_BAKE_DIM = 1600;      // 高度图单边最大格数（防极端场景爆内存）
 
 export function createMapIndex(scene, opts = {}) {
   ensureTheme();
@@ -34,6 +38,10 @@ export function createMapIndex(scene, opts = {}) {
   let ctx = null;
   let fullscreen = false;
   let timeText = '--:--';
+  let bakeCanvas = null;        // 预烘焙的校园俯瞰图（离屏 canvas）
+  let bakeMeta = null;          // { minX, minZ, cell, cols, rows }
+  let bakeKey = '';             // 碰撞体变化检测：长度 + 首末三角数
+  let bakeDirty = true;
 
   // ---------- 持久化 ----------
   function loadPaths() {
@@ -109,69 +117,172 @@ export function createMapIndex(scene, opts = {}) {
   function pxOf(x, px, W, R) { return W / 2 + ((x - px) / R) * (W / 2); }
   function pyOf(z, pz, H, R) { return H / 2 + ((z - pz) / R) * (H / 2); }
 
-  // ---------- 校园像素俯瞰图：从碰撞体几何取建筑轮廓 ----------
-  // 把世界 XZ 划分成 PIXEL 米一格的网格，遍历碰撞体的三角形/凸包占据的格子，
-  // 按高度着色 → 得到以玩家为中心的像素风格俯瞰图（不是路径线）。
-  function drawTerrain(px, pz, W, H, R) {
-    // 以短边为准定网格密度，长边补格（保持像素是方的）
-    const n = Math.ceil(Math.min(W, H) / 4);
-    const cellPx = Math.min(W, H) / n;
-    const cols = Math.ceil(W / cellPx), rows = Math.ceil(H / cellPx);
-    // height grid: -1=空, 否则归一化高度 0..1
-    const grid = new Float32Array(cols * rows).fill(-1);
+  // ---------- 校园俯瞰图：一次性预烘焙，每帧只 drawImage ----------
+  // ⚠ 绝不每帧重扫场景三角形（几万面 × 采样 = 卡死渲染线程）。
+  //   烘焙：场景可见网格的世界 XZ 三角形 → 栅格化到世界高度图（每格存高度 + 材质色）。
+  //   颜色直接取材质（草地绿/道路灰/建筑色），不自己发明灰白 → 保留底色。
+  //   分辨率由 BAKE_CELL 控制（0.35m/格），比旧的 4px 网格精细一个量级。
+  const _texColorCache = new WeakMap(); // 贴图 → 平均色（烘焙时采样一次，避免真实场景 material.color=白 导致俯瞰图全白）
+  function materialColor(mat) {
+    if (!mat) return [120, 128, 132];
+    const c = mat.color;
+    const h = c && c.getHex ? c.getHex() : 0x808080;
+    let r = (h >> 16) & 255, g = (h >> 8) & 255, b = h & 255;
+    // 贴图材质（草地/道路 GLB 多为白色 color + 贴图）→ 取贴图平均色作为底色
+    const tex = mat.map && mat.map.image;
+    if (tex && r > 225 && g > 225 && b > 225) {
+      let avg = _texColorCache.get(tex);
+      if (!avg) {
+        try {
+          const cw = document.createElement('canvas');
+          cw.width = 8; cw.height = 8;
+          const cc = cw.getContext('2d');
+          cc.drawImage(tex, 0, 0, 8, 8);
+          const px = cc.getImageData(0, 0, 8, 8).data;
+          let tr = 0, tg = 0, tb = 0, n = 0;
+          for (let i = 0; i < px.length; i += 4) {
+            if (px[i + 3] < 16) continue; // 透明像素不计
+            tr += px[i]; tg += px[i + 1]; tb += px[i + 2]; n++;
+          }
+          avg = n ? [Math.round(tr / n), Math.round(tg / n), Math.round(tb / n)] : [r, g, b];
+        } catch (e) {
+          avg = [r, g, b]; // 跨域贴图取色失败 → 退回材质色，不影响烘焙
+        }
+        _texColorCache.set(tex, avg);
+      }
+      r = avg[0]; g = avg[1]; b = avg[2];
+    }
+    return [r, g, b];
+  }
 
-    const mark = (x, z, y) => {
-      const gx = Math.floor((x - px) / R * (cols / 2) + cols / 2);
-      const gz = Math.floor((z - pz) / R * (rows / 2) + rows / 2);
+  function invalidateBake() { bakeDirty = true; }
+
+  function currentBakeKey() {
+    const cs = getColliders() || [];
+    if (!cs.length) return '';
+    const first = cs[0], last = cs[cs.length - 1];
+    return cs.length + '|' + (first && first.triCount) + '|' + (last && last.maxY);
+  }
+
+  function buildBake() {
+    bakeDirty = false;
+    bakeKey = currentBakeKey();
+    bakeCanvas = null;
+    bakeMeta = null;
+    if (!scene || typeof scene.traverseVisible !== 'function') return;
+
+    scene.updateMatrixWorld(true);
+    // 世界网格：以 BAKE_CELL 米为格，收集所有可见 mesh 的世界三角形
+    const tris = [];
+    let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+    scene.traverseVisible((o) => {
+      if (!o.isMesh || !o.geometry) return;
+      const g = o.geometry;
+      const pos = g.attributes && g.attributes.position;
+      if (!pos) return;
+      const idx = g.index;
+      const n = idx ? idx.count : pos.count;
+      if (n < 3) return;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      const col = materialColor(mats[0]);
+      const mw = o.matrixWorld.elements;
+      // 世界坐标变换（含旋转/缩放/平移），避免为每顶点 new Vector3
+      const wx = (i) => mw[0] * pos.getX(i) + mw[4] * pos.getY(i) + mw[8] * pos.getZ(i) + mw[12];
+      const wy = (i) => mw[1] * pos.getX(i) + mw[5] * pos.getY(i) + mw[9] * pos.getZ(i) + mw[13];
+      const wz = (i) => mw[2] * pos.getX(i) + mw[6] * pos.getY(i) + mw[10] * pos.getZ(i) + mw[14];
+      for (let i = 0; i + 2 < n; i += 3) {
+        const a = idx ? idx.getX(i) : i, b = idx ? idx.getX(i + 1) : i + 1, c = idx ? idx.getX(i + 2) : i + 2;
+        const ax = wx(a), ay = wy(a), az = wz(a);
+        const bx = wx(b), by = wy(b), bz = wz(b);
+        const cx = wx(c), cy = wy(c), cz = wz(c);
+        if (!Number.isFinite(ax + ay + az + bx + by + bz + cx + cy + cz)) continue;
+        tris.push(ax, ay, az, bx, by, bz, cx, cy, cz, col[0], col[1], col[2]);
+        if (ax < minX) minX = ax; if (bx < minX) minX = bx; if (cx < minX) minX = cx;
+        if (ax > maxX) maxX = ax; if (bx > maxX) maxX = bx; if (cx > maxX) maxX = cx;
+        if (az < minZ) minZ = az; if (bz < minZ) minZ = bz; if (cz < minZ) minZ = cz;
+        if (az > maxZ) maxZ = az; if (bz > maxZ) maxZ = bz; if (cz > maxZ) maxZ = cz;
+      }
+    });
+    if (!tris.length || !Number.isFinite(minX + maxX + minZ + maxZ)) return;
+
+    // 向外扩一圈（玩家跑到边缘时仍能铺满视野）+ 限制最大格数
+    const pad = VIEW_R_FULL;
+    minX -= pad; maxX += pad; minZ -= pad; maxZ += pad;
+    let cell = BAKE_CELL;
+    let cols = Math.ceil((maxX - minX) / cell), rows = Math.ceil((maxZ - minZ) / cell);
+    const over = Math.max(cols, rows) / MAX_BAKE_DIM;
+    if (over > 1) { cell *= over; cols = Math.ceil((maxX - minX) / cell); rows = Math.ceil((maxZ - minZ) / cell); }
+    cols = Math.max(1, cols); rows = Math.max(1, rows);
+
+    const cv = document.createElement('canvas');
+    cv.width = cols; cv.height = rows;
+    const cx2 = cv.getContext('2d');
+    const img = cx2.createImageData(cols, rows);
+    const data = img.data;
+    const depth = new Float32Array(cols * rows).fill(-Infinity);
+    // 背景：深色（未覆盖区域，如场景外的虚空）
+    for (let i = 0; i < data.length; i += 4) { data[i] = 22; data[i + 1] = 32; data[i + 2] = 46; data[i + 3] = 255; }
+
+    const paint = (gx, gz, y, r, g, b) => {
       if (gx < 0 || gz < 0 || gx >= cols || gz >= rows) return;
-      const hv = Math.min(1, Math.max(0, (y + 1) / 30));
       const i = gz * cols + gx;
-      if (hv > grid[i]) grid[i] = hv;
+      if (y <= depth[i]) return;
+      depth[i] = y;
+      // 高度做轻微提亮（高楼层更亮），底色仍是材质色
+      const lift = Math.max(0, Math.min(40, y * 2.2));
+      const o = i * 4;
+      data[o] = Math.min(255, r + lift); data[o + 1] = Math.min(255, g + lift); data[o + 2] = Math.min(255, b + lift);
     };
-    // 填充三角形投影（采样三顶点 + 重心，粗但够画轮廓）
-    const triSample = (ax, ay, az, bx, by, bz, cx2, cy2, cz2) => {
-      const steps = 6;
-      for (let i = 0; i <= steps; i++) {
-        for (let j = 0; j <= steps - i; j++) {
-          const u = i / steps, v = j / steps;
-          const x = ax + (bx - ax) * u + (cx2 - ax) * v;
-          const z = az + (bz - az) * u + (cz2 - az) * v;
-          const y = ay + (by - ay) * u + (cy2 - ay) * v;
-          if (Number.isFinite(x + y + z)) mark(x, z, y);
-        }
-      }
-    };
-
-    for (const c of getColliders()) {
-      if (!c) continue;
-      if (c.type === 'trimesh' && c.positions) {
-        const pos = c.positions, ct = c.triCount || Math.floor(pos.length / 9);
-        for (let t = 0; t < ct; t++) {
-          const o = t * 9;
-          triSample(pos[o], pos[o+1], pos[o+2], pos[o+3], pos[o+4], pos[o+5], pos[o+6], pos[o+7], pos[o+8]);
-        }
-      } else if (c.type === 'convex' && c.vertices && Number.isFinite(c.maxY)) {
-        const v = c.vertices;
-        for (let i = 0; i + 8 < v.length; i += 9) {
-          triSample(v[i], v[i+1], v[i+2], v[i+3], v[i+4], v[i+5], v[i+6], v[i+7], v[i+8]);
+    // 三角形栅格化：扫描线（每行只遍历三角形覆盖的 x 区间，避免大平面包围盒空扫）
+    for (let t = 0; t < tris.length; t += 12) {
+      const ax = tris[t], ay = tris[t + 1], az = tris[t + 2];
+      const bx = tris[t + 3], by = tris[t + 4], bz = tris[t + 5];
+      const cx = tris[t + 6], cy = tris[t + 7], cz = tris[t + 8];
+      const r = tris[t + 9], g = tris[t + 10], b = tris[t + 11];
+      const zMin = Math.min(az, bz, cz), zMax = Math.max(az, bz, cz);
+      if (zMax - zMin < 1e-9) continue; // 退化/水平面（俯视投影无面积）
+      const g0z = Math.max(0, Math.floor((zMin - minZ) / cell));
+      const g1z = Math.min(rows - 1, Math.ceil((zMax - minZ) / cell));
+      const den = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+      if (Math.abs(den) < 1e-9) continue;
+      for (let gz = g0z; gz <= g1z; gz++) {
+        const wz2 = minZ + (gz + 0.5) * cell;
+        // 三条边与扫描线求交 → 覆盖的 x 区间
+        let xLo = Infinity, xHi = -Infinity;
+        const edge = (x0, z0, x1, z1) => {
+          if (z0 === z1) return;
+          if (wz2 < Math.min(z0, z1) || wz2 >= Math.max(z0, z1)) return;
+          const xi = x0 + (x1 - x0) * ((wz2 - z0) / (z1 - z0));
+          if (xi < xLo) xLo = xi;
+          if (xi > xHi) xHi = xi;
+        };
+        edge(ax, az, bx, bz); edge(bx, bz, cx, cz); edge(cx, cz, ax, az);
+        if (xLo === Infinity) continue;
+        const gx0 = Math.max(0, Math.floor((xLo - minX) / cell));
+        const gx1 = Math.min(cols - 1, Math.ceil((xHi - minX) / cell));
+        for (let gx = gx0; gx <= gx1; gx++) {
+          const wx2 = minX + (gx + 0.5) * cell;
+          const u = ((bz - cz) * (wx2 - cx) + (cx - bx) * (wz2 - cz)) / den;
+          const v = ((cz - az) * (wx2 - cx) + (ax - cx) * (wz2 - cz)) / den;
+          const w = 1 - u - v;
+          if (u < -1e-6 || v < -1e-6 || w < -1e-6) continue;
+          paint(gx, gz, u * ay + v * by + w * cy, r, g, b);
         }
       }
     }
+    cx2.putImageData(img, 0, 0);
+    bakeCanvas = cv;
+    bakeMeta = { minX, minZ, cell, cols, rows };
+  }
 
-    // 画格子：空=草地绿，占用=灰白按高度提亮
-    for (let gz = 0; gz < rows; gz++) {
-      for (let gx = 0; gx < cols; gx++) {
-        const h = grid[gz * cols + gx];
-        const x0 = gx * cellPx, y0 = gz * cellPx;
-        if (h < 0) {
-          ctx.fillStyle = 'rgba(46,92,58,.55)';
-        } else {
-          const v = Math.round(90 + h * 150);
-          ctx.fillStyle = 'rgb(' + v + ',' + (v + 6) + ',' + (v + 2) + ')';
-        }
-        ctx.fillRect(x0, y0, cellPx + 0.5, cellPx + 0.5);
-      }
-    }
+  function drawBake(px, pz, W, H, R) {
+    if (!bakeCanvas || !bakeMeta) return;
+    const { minX, minZ, cell, cols, rows } = bakeMeta;
+    // 世界窗口：px±R / pz±R 映射到画布 W×H；源像素按 cell 换算
+    const sx = (px - R - minX) / cell, sy = (pz - R - minZ) / cell;
+    const sw = (2 * R) / cell, sh = (2 * R) / cell;
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(bakeCanvas, sx, sy, sw, sh, 0, 0, W, H);
   }
 
   // ---------- 采样 ----------
@@ -211,8 +322,10 @@ export function createMapIndex(scene, opts = {}) {
     }
     ctx.fillStyle = 'rgba(16,26,40,.94)';
     ctx.fillRect(0, 0, W, H);
-    // 校园像素俯瞰图（建筑轮廓按高度着色）
-    drawTerrain(px, pz, W, H, R);
+    // 校园俯瞰：碰撞体变化才重烘焙；平时每帧只 drawImage 一次（不重扫场景）
+    const key = currentBakeKey();
+    if (bakeDirty || key !== bakeKey) buildBake();
+    drawBake(px, pz, W, H, R);
 
     // 已保存路径：绿色折线
     for (const path of paths) {
@@ -346,5 +459,5 @@ export function createMapIndex(scene, opts = {}) {
   }
   function clear() { open = false; recording = false; current = null; if (mapCanvas) { mapCanvas.style.display = 'none'; } if (timeLabel) timeLabel.style.display = 'none'; }
 
-  return { toggle, update, setTime, getPaths, clearPaths, isOpen, isRecording, show, clear, STORE_KEY };
+  return { toggle, update, setTime, getPaths, clearPaths, isOpen, isRecording, show, clear, invalidateBake, STORE_KEY };
 }
