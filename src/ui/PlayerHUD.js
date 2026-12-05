@@ -274,5 +274,8 @@ export function createPlayerHUD(profile, hasToken) {
     if (cells.coins) cells.coins.textContent = v;
   }
 
-  return { root, setProfile, setTime, setCoins };
+  // 全屏地图时才显示个人信息：小地图态隐藏
+  function setVisible(v) { root.style.display = v ? '' : 'none'; }
+
+  return { root, setProfile, setTime, setCoins, setVisible };
 }

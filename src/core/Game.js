@@ -410,6 +410,10 @@ export class Game {
     this.mapIndex = createMapIndex(this.scene, {
       getPlayer: () => this.localState,
       getCamera: () => this.camera,
+      // 校园像素俯瞰图的数据源：碰撞体（世界坐标三角形/凸包）
+      getColliders: () => this.colliders,
+      // 全屏地图才显示个人信息卡；小地图态隐藏
+      onFullscreen: (on) => { if (this.playerHUD && this.playerHUD.setVisible) this.playerHUD.setVisible(on); },
       onToggle: (d) => {
         if (!d) return this._toast('上楼路径录制已关闭');
         if (d.type === 'start') return this._toast('开始录制上楼路径 · 走一遍楼梯后按 I 结束');
@@ -658,9 +662,10 @@ export class Game {
     this._ensureRideViewBtn();
     // 设置入口统一在顶部校卡右侧的「设置」按钮，不再额外挂悬浮齿轮（旧按钮定位与顶部重复）
 
-    // 顶部校卡：显示当前账号名字，点击展开查看详情，并可在卡内退出登录
+    // 个人信息校卡：默认隐藏（只有点开全屏地图才显示，见 mapIndex 的 onFullscreen）
     this.playerHUD = createPlayerHUD(this._profile, !!this._token);
-    // 顶部校卡两侧：左侧「背包」、右侧「设置」
+    if (this.playerHUD.setVisible) this.playerHUD.setVisible(false);
+    // 顶部按钮行：排在左上圆形地图右侧
     this._createTopButtons();
 
     // ---- 电动车：双人载具，停在出生点旁的 (-7, 144) ----
@@ -1042,7 +1047,7 @@ export class Game {
     // 另加 max-width 防止长数字换行，max-height 防止横屏超出屏幕。
     el.style.cssText =
       'position:fixed;left:calc(env(safe-area-inset-left, 0px) + 8px);top:50%;' +
-      'transform:translateY(-50%);z-index:9900;pointer-events:none;' +
+      'transform:translateY(-50%);z-index:11000;pointer-events:none;' +
       'font:11px/1.55 ui-monospace,Menlo,Consolas,monospace;white-space:pre;' +
       'max-width:min(78vw,340px);max-height:calc(var(--app-vh,100vh) - 24px);overflow:hidden;' +
       'background:rgba(0,0,0,.72);color:#7CFFB0;padding:6px 8px;border-radius:6px;' +
@@ -1653,8 +1658,9 @@ export class Game {
     //   右上角放帧数对战时必被挡住。改贴左上角、校卡下方（校卡居中 50%、高约 44px，
     //   顶部按钮行从 left:184px 起，左边缘整片空着）。pointer-events:none 保证不挡触控。
     el.style.cssText =
+      // z-index 11000：必须盖过左上圆形地图(10500)和全屏地图，否则地图一开帧数就被挡
       'position:fixed;top:calc(env(safe-area-inset-top, 0px) + 6px);' +
-      'left:calc(env(safe-area-inset-left, 0px) + 8px);z-index:9400;' +
+      'left:calc(env(safe-area-inset-left, 0px) + 8px);z-index:11000;' +
       'pointer-events:none;font:600 12px/1.2 ui-monospace,Menlo,Consolas,monospace;' +
       'padding:3px 7px;border-radius:6px;color:#9df5bd;background:rgba(0,0,0,.55);' +
       'border:1px solid rgba(157,245,189,.3);text-shadow:0 1px 2px rgba(0,0,0,.8);' +
@@ -8028,7 +8034,7 @@ export class Game {
     this._dbgAcc = 0;
     if (!this._dbgEl) {
       const el = document.createElement('div');
-      el.style.cssText = 'position:fixed;left:8px;top:8px;z-index:9999;pointer-events:none;'
+      el.style.cssText = 'position:fixed;left:8px;top:8px;z-index:11000;pointer-events:none;'
         + 'font:12px/1.5 ui-monospace,monospace;color:#0f0;background:rgba(0,0,0,.6);'
         + 'padding:6px 8px;border-radius:4px;white-space:pre;';
       document.body.appendChild(el);

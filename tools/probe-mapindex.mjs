@@ -10,7 +10,7 @@ globalThis.localStorage={getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)
 const fakeCtx=new Proxy({},{get:(t,k)=>k==='canvas'?{}:(()=>{}),set:()=>true});
 const mkEl=()=>({style:{},getContext:()=>fakeCtx,width:0,height:0,textContent:'',addEventListener:()=>{}});
 globalThis.document={createElement:mkEl,body:{appendChild:()=>{}},head:{appendChild:()=>{}}};
-globalThis.window={devicePixelRatio:1};
+globalThis.window={devicePixelRatio:1,innerWidth:1280,innerHeight:720,addEventListener:()=>{}};
 const { createMapIndex } = await import('../src/world/MapIndex.js');
 
 let player={x:0,y:0,z:0};
@@ -75,11 +75,11 @@ ok(/points: pts/.test(src)&&/yFrom/.test(src),'路径含点集与起止高度（
 
 console.log('\n== 圆形地图 UI ==');
 const msrc=fs.readFileSync('src/world/MapIndex.js','utf8');
-ok(/border-radius:50%/.test(msrc),'地图圆形');
-ok(/left:calc\(env\(safe-area-inset-left,0px\) \+ 12px\)/.test(msrc),'地图在左侧');
-ok(/const px = p && Number\.isFinite\(p\.x\) \? p\.x : 0/.test(msrc)&&/S \/ 2 \+ \(\(x - px\) \/ R\)/.test(msrc),'坐标以玩家为原点换算');
-ok(/ctx\.translate\(S \/ 2, S \/ 2\)/.test(msrc),'玩家箭头恒在圆心');
-ok(/fullscreen = !fullscreen/.test(msrc)&&/FULL_SIZE/.test(msrc),'点击地图切全屏');
+ok(/borderRadius = fullscreen \? '0' : '50%'/.test(msrc),'地图圆形');
+ok(/left = fullscreen \? '0' : 'calc\(env\(safe-area-inset-left,0px\) \+ 12px\)'/.test(msrc),'地图在左侧');
+ok(/W \/ 2 \+ \(\(x - px\) \/ R\)/.test(msrc),'坐标以玩家为原点换算');
+ok(/ctx\.translate\(W \/ 2, H \/ 2\)/.test(msrc),'玩家箭头恒在圆心');
+ok(/fullscreen = !fullscreen/.test(msrc)&&/window\.innerWidth/.test(msrc),'点击地图切全屏');
 ok(/background:transparent/.test(msrc),'时间标签无背景填充');
 ok(/setTime\(text\)/.test(msrc)&&/timeLabel\.textContent/.test(msrc),'时间可更新');
 ok(/function show\(\)/.test(msrc),'地图常显接口');
@@ -94,6 +94,28 @@ const idx4=createMapIndex(null,{getPlayer:()=>({x:0,y:0,z:0}),getCamera:()=>null
 ok(idx4.isOpen()===false,'初始未显示');
 idx4.show(); ok(idx4.isOpen()===true,'show() 常显地图');
 idx4.setTime('14:30'); ok(true,'setTime 不抛错');
+
+
+console.log('\n== 全屏UI + 像素俯瞰 ==');
+const m2=fs.readFileSync('src/world/MapIndex.js','utf8');
+ok(/const w = fullscreen \? \(window\.innerWidth \|\| 1280\) : MAP_SIZE/.test(m2),'全屏铺满视口宽');
+ok(/borderRadius = fullscreen \? '0' : '50%'/.test(m2),'小态圆形/全屏矩形');
+ok(/if \(!fullscreen\) \{[\s\S]{0,80}clip\(\)/.test(m2),'只小态圆形裁剪');
+ok(/drawTerrain\(px, pz, W, H, R\)/.test(m2),'绘制校园像素俯瞰图');
+ok(/Float32Array\(cols \* rows\)/.test(m2),'像素高度网格');
+ok(/c\.type === 'trimesh'/.test(m2)&&/c\.type === 'convex'/.test(m2),'像素图取全部碰撞体（含convex）');
+ok(/opts\.onFullscreen\(fullscreen\)/.test(m2),'点击回调通知全屏态');
+const g2=fs.readFileSync('src/core/Game.js','utf8');
+ok(/getColliders: \(\) => this\.colliders/.test(g2),'注入碰撞体给地图');
+ok(/onFullscreen: \(on\) =>/.test(g2)&&/playerHUD\.setVisible\(on\)/.test(g2),'全屏才显示个人信息');
+ok(/playerHUD\.setVisible\(false\)/.test(g2),'启动时隐藏个人信息');
+const h2=fs.readFileSync('src/ui/PlayerHUD.js','utf8');
+ok(/function setVisible\(v\)/.test(h2),'HUD提供显隐接口');
+ok(/z-index:11000/.test(g2),'FPS badge置顶');
+// 运行时：drawTerrain 真实碰撞体不抛错
+const cv={type:'convex',vertices:[0,0,0, 4,0,0, 4,3,4, 0,0,0, 4,3,4, 0,3,4],maxY:3};
+const idx5=createMapIndex(null,{getPlayer:()=>({x:0,y:0,z:0}),getColliders:()=>[cv]});
+idx5.show(); idx5.update(); ok(true,'带碰撞体绘制俯瞰图不抛错');
 
 console.log('\n结果: '+pass+' pass, '+fail+' fail');
 if(fail) process.exit(1);
