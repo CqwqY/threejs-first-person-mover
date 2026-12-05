@@ -311,7 +311,8 @@ export function ensureTheme() {
     .kui-toprow {
       display: flex;
       gap: 8px;
-      justify-content: flex-end;
+      /* 校卡移左下后，按钮行紧邻左上圆形地图右侧起排 → 靠左，不再靠右 */
+      justify-content: flex-start;
       align-items: flex-start;
       flex-wrap: nowrap;
     }

@@ -4658,8 +4658,6 @@ export class Game {
   // 为什么文字还要留：光看交叉的剑认不出「对战匹配」。但塞进按钮里会让键面变宽、挤掉顶部空间，
   // 所以文字移到按钮外侧 —— 图标负责点得准，文字负责看得懂。
   _createTopButtons() {
-    const coarse = !!this._coarsePointer;
-
     // 建「图标键 + 外置标签」这一组，返回 { wrap, btn, label }
     // btn 上挂 _label 供 _setCombatBtnText 改文案（外置标签不是按钮的子节点，改它不会动按钮）
     // 外观全在 theme.js 的 .kui-topbtn 里，这里只补动态部分（定位、图标反色、事件）
@@ -4686,63 +4684,28 @@ export class Game {
       return { wrap, btn, label };
     };
 
-    if (coarse) {
-      // 校卡（见 PlayerHUD 的 pointer:coarse 媒体查询）占左侧 12+168px，这里从它右边 4px 开始，靠右对齐。
-      // 三处基础值都要加上安全区：横屏时刘海在左右两侧，不减掉 inset 的话校卡会被切、
-      // 最右边的「对战匹配」会被顶出屏幕。基础值 184 = 12 + 168 + 4，与校卡宽度是一对，ui-check 有对拍。
-      // （168 是校卡**收起态**小牌的宽度，见 PlayerHUD 的 pointer:coarse 媒体查询；
-      //   学币并进校卡后小牌从 156 放宽到 168，改那边必须同步改这里，否则按钮会压在校卡上。）
-      // ⚠ 排布（flex / gap）交给 theme.js 的 .kui-toprow：极窄屏要把 gap 收紧，
-      //   行内样式压不过媒体查询；这里只写定位。
-      const row = document.createElement('div');
-      row.className = 'kui-toprow';
-      row.style.cssText =
-        'position:fixed;z-index:9500;' +
-        'left:calc(env(safe-area-inset-left, 0px) + 184px);' +
-        'right:calc(env(safe-area-inset-right, 0px) + 8px);' +
-        'top:calc(env(safe-area-inset-top, 0px) + 12px);';
-      document.body.appendChild(row);
-      const mk = (text, ic, onClick) => {
-        const g = mkIconLabel(text, ic, onClick);
-        row.appendChild(g.wrap);
-        return g.btn;
-      };
-      this._topRow = row;
-      this._btnBag = mk('背包', 'bag', () => this._toggleBag());
-      this._btnSettings = mk('设置', 'settings', () => this.settingsPanel.toggle());
-      this._btnCombat = mk('对战匹配', 'combat', () => this._toggleCombat());
-      this._btnFullscreen = mk('全屏', 'fullscreen', () => this._toggleFullscreen());
-      this._buildBag();
-      this._initFullscreenBtn();
-      return;
-    }
-
-    // PC：每个是「图标键 + 文字」一组，整组按 posCss 固定定位
-    // ⚠ 别写 `wrap.style.cssText += posCss` —— cssText 一旦被赋值就会**整条替换**，
-    //   把 .kui-topbtn 里的 display/flex/gap 全冲掉。这里只逐个设定位属性。
-    const mkBtn = (text, ic, posCss, onClick) => {
+    // 校卡已移到左下角，顶部中间让给圆形地图（左上 12 + 180px 直径）。
+    // 四个按钮统一排在地图右侧：起点 = 12 + 180 + 12 = 204px。
+    // PC / 手机都用同一条 .kui-toprow（flex + gap 交给 theme.js 的媒体查询），
+    // 这样两端定位一致，不再依赖"校卡宽度"这对易碎常量。
+    const row = document.createElement('div');
+    row.className = 'kui-toprow';
+    row.style.cssText =
+      'position:fixed;z-index:9500;' +
+      'left:calc(env(safe-area-inset-left, 0px) + 204px);' +
+      'right:calc(env(safe-area-inset-right, 0px) + 8px);' +
+      'top:calc(env(safe-area-inset-top, 0px) + 12px);';
+    document.body.appendChild(row);
+    const mk = (text, ic, onClick) => {
       const g = mkIconLabel(text, ic, onClick);
-      // posCss 形如 'right:calc(50% + 208px);top:14px;'
-      for (const decl of posCss.split(';')) {
-        const i = decl.indexOf(':');
-        if (i < 0) continue;
-        g.wrap.style.setProperty(decl.slice(0, i).trim(), decl.slice(i + 1).trim());
-      }
-      g.wrap.style.position = 'fixed';
-      g.wrap.style.zIndex = '9500';
-      document.body.appendChild(g.wrap);
+      row.appendChild(g.wrap);
       return g.btn;
     };
-    // 校卡展开时最宽 268px（居中 → 右边缘在 50% + 134）。
-    // 文字在图标**下方**（垂直排列）后，横向占位只由最宽的标签决定：
-    // 最长是「对战匹配」4 字 ≈ 4×11 = 44px，比 36px 的图标键略宽 → 组宽取 48。
-    // 锚点 = 134（卡半宽）+ 48（组宽）+ 10（间距）= 192。
-    this._btnBag = mkBtn('背包', 'bag', 'right:calc(50% + 192px);top:10px;', () => this._toggleBag());
-    this._btnSettings = mkBtn('设置', 'settings', 'left:calc(50% + 192px);top:10px;', () => this.settingsPanel.toggle());
-    // 对战匹配：右上角独立按钮，点开匹配/退出对战（文案随状态变化 → 两字/四字宽度不同）
-    this._btnCombat = mkBtn('对战匹配', 'combat', 'right:12px;top:10px;', () => this._toggleCombat());
-    // 全屏：排在「设置」右边（192 + 组宽 48 + 间距 10 = 250）
-    this._btnFullscreen = mkBtn('全屏', 'fullscreen', 'left:calc(50% + 250px);top:10px;', () => this._toggleFullscreen());
+    this._topRow = row;
+    this._btnBag = mk('背包', 'bag', () => this._toggleBag());
+    this._btnSettings = mk('设置', 'settings', () => this.settingsPanel.toggle());
+    this._btnCombat = mk('对战匹配', 'combat', () => this._toggleCombat());
+    this._btnFullscreen = mk('全屏', 'fullscreen', () => this._toggleFullscreen());
     this._buildBag();
     this._initFullscreenBtn();
   }
