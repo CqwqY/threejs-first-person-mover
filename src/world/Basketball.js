@@ -4,22 +4,30 @@
 //   - 按住跳键（PC 空格 / 手机「跳」按钮）：起跳并把下落重力临时调小，判定条出现；
 //   - 条分红黄绿三段：绿色段位置随机、黄色包在绿色外侧、红色占两端；
 //   - 游标在条上往复滑动；松手那一刻读游标所在段 → 命中率 绿90% / 黄50% / 红10%；
-//   - 球从玩家面前飞向篮筐，命中穿网、未命中弹开；2 秒后球自动回到球场中心。
+//   - 球从**手中**飞向篮筐（不是从球场原点），命中穿网、未命中用真实物理弹到地上滚动；
+//   - 每颗球拖一根朝下的光柱，远处也能一眼找到球。
 //
 // 静默失效护栏：
 //   - 所有累加/状态字段在构造时给初值，不靠隐式初始化；
 //   - 起跳与出手走 Input.consumeJump / isDown('Space')，PC 与手机共用一套；
 //   - 重力倍率改动必须成对保存/恢复，异常路径（对战/死亡/离开球场）也要恢复；
+//   - 物理球用 worldQuery.moveSphereWorld（项目已有的球体积分器），不自己造轮子；
 //   - 不写空 catch；UI 节点挂 body，不进场景树，不影响阴影/碰撞。
 import * as THREE from 'three';
-import { getHoops, pointInHoopCourtLocal } from './builtins.js';
+import { getHoops, pointInCourtWorld } from './builtins.js';
+import { moveSphereWorld } from './collision/worldQuery.js';
 import { ensureTheme } from '../ui/theme.js';
 
 const HIT_RATE = { green: 90, yellow: 50, red: 10 };
 const SLOW_FALL = 0.34;          // 蓄力期间重力倍率（正常 1，越小滞空越久）
 const CURSOR_SPEED = 1.15;       // 游标往返速度（0..1 每秒）
-const SHOT_TIME = 0.85;          // 球飞行时长（秒）
-const RESET_DELAY = 1.8;         // 出手后多久把球送回中心
+const SHOT_TIME = 0.62;          // 出手后球在手前方"飞行意象"时长（随后交给物理）
+const BALL_R = 0.12;             // 球半径（与 makeBall 一致）
+const BALL_GRAVITY = -22;
+const BALL_REST = 0.62;          // 篮球弹性：落地弹几下再停
+const BALL_FRIC = 0.55;          // 落地摩擦
+const PHYS_LIFE = 12;            // 物理球最长存活（秒），超时回位防丢球
+const RESET_DELAY = 2.0;         // 球停稳后多久送回中心
 
 export function createBasketball(scene, opts = {}) {
   ensureTheme();
@@ -31,7 +39,14 @@ export function createBasketball(scene, opts = {}) {
     isEnabled = () => true,
   } = opts;
 
-  const balls = [];   // [{ hoop, mesh, flight:null|{t,from,to,apex,hit}, resetT }]
+  const balls = [];   // [{ hoop, mesh, beam, phys:{x,y,z,vx,vy,vz}|null, flight, settleT, resetT, life }]
+  let colliders = []; // 世界碰撞体（由 Game 注入，与玩家共用同一份）
+  // ⚠ 这些状态字段必须在这里显式给初值：否则严格模式下赋值即隐式全局，
+  //   且 spaceWasDown 变成 undefined → 递增/比较恒 false → 蓄力/出手整块静默失效。
+  let shot = null;
+  let spaceWasDown = false;
+  let made = 0;
+  let attempted = 0;
   const bar = document.createElement('div');
   bar.style.cssText =
     'position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom, 0px) + 21%);transform:translateX(-50%);' +
@@ -50,28 +65,98 @@ export function createBasketball(scene, opts = {}) {
   const zonesEl = bar.querySelector('.bb-zones');
   const cursorEl = bar.querySelector('.bb-cursor');
 
-  // 蓄力状态：{ ball, dir, green0, green1, yellow0, yellow1, t, savedGravity, savedJetpack }
-  let shot = null;
-  let spaceWasDown = false;
-  let made = 0;
-  let attempted = 0;
-
-  function makeBall() {
-    const g = new THREE.Group();
-    const m = new THREE.Mesh(
-      new THREE.SphereGeometry(0.12, 14, 10),
+  // 第一人称手持篮球：挂在相机下（和 clubRig 一样），进球场就握在手里，出手瞬间收起
+  let handRig = null;
+  function ensureHandRig() {
+    const cam = getCamera();
+    if (!cam || handRig) return;
+    handRig = new THREE.Group();
+    const ball = new THREE.Mesh(
+      new THREE.SphereGeometry(0.17, 16, 12),
       new THREE.MeshStandardMaterial({ color: 0xe0632a, roughness: 0.78, metalness: 0.02 }),
     );
-    m.castShadow = false; // 小球不投阴影：省像素着色开销
-    g.add(m);
-    // 黑色条纹（三条经线 + 一条赤道），让滚动看得出来
+    handRig.add(ball);
     const lineMat = new THREE.LineBasicMaterial({ color: 0x201410 });
     for (let k = 0; k < 3; k++) {
       const pts = [];
       for (let i = 0; i <= 24; i++) {
         const a = i / 24 * Math.PI * 2;
-        const r = 0.121;
-        pts.push(new THREE.Vector3(Math.cos(a) * r, Math.sin(a) * r, 0));
+        pts.push(new THREE.Vector3(Math.cos(a) * 0.171, Math.sin(a) * 0.171, 0));
+      }
+      const ring = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), lineMat);
+      ring.rotation.y = k * Math.PI / 3;
+      handRig.add(ring);
+    }
+    handRig.position.set(0.28, -0.30, -0.46); // 右下、略前，和棍子/加特林一致
+    handRig.visible = false;
+    cam.add(handRig);
+  }
+
+  // 球下方的光柱：半透明圆柱 + 底部光斑，随球走（用 Basic 材质，不吃光照）
+  function makeBeam() {
+    const g = new THREE.Group();
+    const shaft = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.06, 0.06, 1, 8, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0xffd070, transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide }),
+    );
+    shaft.name = 'shaft';
+    const spot = new THREE.Mesh(
+      new THREE.CircleGeometry(0.26, 16),
+      new THREE.MeshBasicMaterial({ color: 0xffd070, transparent: true, opacity: 0.30, depthWrite: false, side: THREE.DoubleSide }),
+    );
+    spot.rotation.x = -Math.PI / 2;
+    spot.name = 'spot';
+    g.add(shaft, spot);
+    scene.add(g);
+    return g;
+  }
+  function placeBeam(beam, x, y, z) {
+    // 柱顶贴球、柱底贴地（y=0.02）；高度 = 球高 - 0.02
+    const h = Math.max(0.1, y - 0.02);
+    const shaft = beam.getObjectByName('shaft');
+    shaft.scale.set(1, h, 1);
+    shaft.position.set(0, -h / 2, 0);
+    const spot = beam.getObjectByName('spot');
+    spot.position.set(0, -h - 0.01, 0);
+    beam.position.set(x, y, z);
+  }
+
+  // 球场选区可视化：矩形地板 + 四边描边（跟编辑器里两点选出的框一致）
+  function makeCourtViz(court) {
+    const g = new THREE.Group();
+    const w = court.maxX - court.minX, d = court.maxZ - court.minZ;
+    const cx = (court.minX + court.maxX) / 2, cz = (court.minZ + court.maxZ) / 2;
+    const fill = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshBasicMaterial({
+      color: 0x2f6b5f, transparent: true, opacity: 0.10, depthWrite: false, side: THREE.DoubleSide,
+    }));
+    fill.rotation.x = -Math.PI / 2;
+    fill.position.y = 0.02;
+    const pts = [
+      new THREE.Vector3(court.minX, 0.03, court.minZ), new THREE.Vector3(court.maxX, 0.03, court.minZ),
+      new THREE.Vector3(court.maxX, 0.03, court.maxZ), new THREE.Vector3(court.minX, 0.03, court.maxZ),
+    ];
+    const edge = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts),
+      new THREE.LineBasicMaterial({ color: 0x8fd8b0, transparent: true, opacity: 0.7 }));
+    g.add(fill, edge);
+    g.position.set(0, 0, 0); // 顶点已是世界坐标
+    scene.add(g);
+    return g;
+  }
+
+  function makeBall() {
+    const g = new THREE.Group();
+    const m = new THREE.Mesh(
+      new THREE.SphereGeometry(BALL_R, 14, 10),
+      new THREE.MeshStandardMaterial({ color: 0xe0632a, roughness: 0.78, metalness: 0.02 }),
+    );
+    m.castShadow = false; // 小球不投阴影：省像素着色开销
+    g.add(m);
+    const lineMat = new THREE.LineBasicMaterial({ color: 0x201410 });
+    for (let k = 0; k < 3; k++) {
+      const pts = [];
+      for (let i = 0; i <= 24; i++) {
+        const a = i / 24 * Math.PI * 2;
+        pts.push(new THREE.Vector3(Math.cos(a) * 0.121, Math.sin(a) * 0.121, 0));
       }
       const ring = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), lineMat);
       ring.rotation.y = k * Math.PI / 3;
@@ -90,41 +175,53 @@ export function createBasketball(scene, opts = {}) {
 
   function syncBalls() {
     const hoops = getHoops();
-    // 移除已失效的球
     for (let i = balls.length - 1; i >= 0; i--) {
       if (!hoops.includes(balls[i].hoop)) {
         if (shot && shot.ball === balls[i]) cancel();
         scene.remove(balls[i].mesh);
+        scene.remove(balls[i].beam);
+        if (balls[i].courtViz) scene.remove(balls[i].courtViz);
         balls.splice(i, 1);
       }
     }
-    // 给新篮球架补球
     for (const hoop of hoops) {
-      if (balls.some((b) => b.hoop === hoop)) continue;
+      const court = hoop.userData.__hoop && hoop.userData.__hoop.court;
+      if (!court) continue; // 没画球场的篮球架不生成球（纯装饰）
+      const existing = balls.find((b) => b.hoop === hoop);
+      if (existing) {
+        // 编辑器改了选区 → 重建可视化框
+        const sig = [court.minX, court.maxX, court.minZ, court.maxZ].join(',');
+        if (existing.courtSig !== sig) {
+          if (existing.courtViz) scene.remove(existing.courtViz);
+          existing.courtViz = makeCourtViz(court);
+          existing.courtSig = sig;
+        }
+        continue;
+      }
       const mesh = makeBall();
-      mesh.position.copy(hoopPoint(hoop, 'ballStart'));
-      balls.push({ hoop, mesh, flight: null, resetT: 0 });
+      const beam = makeBeam();
+      const courtViz = makeCourtViz(court);
+      const start = hoopPoint(hoop, 'ballStart');
+      mesh.position.copy(start);
+      placeBeam(beam, start.x, start.y, start.z);
+      balls.push({ hoop, mesh, beam, courtViz,
+        courtSig: [court.minX, court.maxX, court.minZ, court.maxZ].join(','),
+        phys: null, flight: null, settleT: 0, resetT: 0, life: 0 });
     }
   }
 
-  function ballAtHoop(hoop) { return balls.find((b) => b.hoop === hoop) || null; }
-
-  // 找玩家所在球场：把玩家世界坐标转进球场 holder 的局部系，跟矩形选区盒比大小
-  // （跟三维区域 pointInZoneLocal 同构；holder 有 scale，worldToLocal 会自动抵消）
+  // 找玩家所在球场：世界坐标跟两点圈出的矩形比大小
   function findCourt() {
     const p = getPlayer();
     if (!p) return null;
-    const wp = new THREE.Vector3(p.x, p.y != null ? p.y : 0, p.z);
     for (const b of balls) {
-      b.hoop.updateMatrixWorld(true);
-      const local = b.hoop.worldToLocal(wp.clone());
-      if (pointInHoopCourtLocal(local.x, local.z)) return b;
+      const court = b.hoop.userData.__hoop && b.hoop.userData.__hoop.court;
+      if (pointInCourtWorld(p.x, p.z, court)) return b;
     }
     return null;
   }
 
   function buildZones() {
-    // 绿段中心随机 0.28~0.72，宽度 0.12~0.20；黄段各外扩 0.14；剩下两端红
     const gc = 0.28 + Math.random() * 0.44;
     const gw = 0.12 + Math.random() * 0.08;
     const green0 = gc - gw / 2, green1 = gc + gw / 2;
@@ -140,24 +237,22 @@ export function createBasketball(scene, opts = {}) {
   }
 
   function saveGravity(phys) {
-    // ⚠ 不能写 `if (shot) return`：beginCharge 是先赋值 shot 再调这里，
-    //   那样守卫会恒成立 → 重力永远调不小 → 蓄力滞空没效果（零报错静默失效）。
+    // ⚠ 不能写 `if (shot) return`：beginCharge 是先赋值 shot 再调这里。
     if (!phys || !shot) return;
     shot.savedGravity = phys.gravityMult;
     shot.savedJetpack = phys.jetpack;
     phys.gravityMult = SLOW_FALL;
-    phys.jetpack = false; // 蓄力投篮期间喷气背包让位，避免一直往上飘
+    phys.jetpack = false;
   }
 
   function thisPlayerPhysics() {
-    // 由 opts 注入或运行时从 Game 拿；统一走一个函数，避免散落引用
     return (opts.getPhysics && opts.getPhysics()) || null;
   }
 
   function beginCharge() {
     const b = findCourt();
     if (!b) return false;
-    if (b.flight || b.resetT > 0) return false;
+    if (b.flight || b.phys || b.resetT > 0) return false;
     const z = buildZones();
     shot = {
       ball: b, dir: 1, t: 0,
@@ -168,6 +263,18 @@ export function createBasketball(scene, opts = {}) {
     bar.style.display = 'block';
     cursorEl.style.left = '0%';
     return true;
+  }
+
+  // 球出手起点：玩家视线前方 0.45m（手里那颗球的位置），不是球场原点
+  function launchPoint() {
+    const cam = getCamera();
+    if (cam) {
+      const p = cam.getWorldPosition(new THREE.Vector3());
+      const dir = cam.getWorldDirection(new THREE.Vector3());
+      return p.addScaledVector(dir, 0.55).add(new THREE.Vector3(0, -0.18, 0));
+    }
+    const pl = getPlayer();
+    return new THREE.Vector3(pl ? pl.x : 0, (pl ? pl.y : 1.6) || 1.6, pl ? pl.z : 0);
   }
 
   function release() {
@@ -186,20 +293,21 @@ export function createBasketball(scene, opts = {}) {
     attempted++;
     if (hit) made++;
 
-    const hoop = s.ball.hoop;
-    const rim = hoopPoint(hoop, 'rim');
-    const from = s.ball.mesh.position.clone();
-    // 未命中：落点在篮筐旁边偏一点
+    // 从手中出发，先走一小段抛物线意象（飞向篮筐方向），结束后交给物理自由落地
+    const from = launchPoint();
+    const rim = hoopPoint(s.ball.hoop, 'rim');
     const to = rim.clone();
-    if (!hit) { to.x += (Math.random() - 0.5) * 1.1; to.z += 0.45 + Math.random() * 0.5; }
-    const apex = Math.max(from.y, to.y) + 1.6 + Math.random() * 0.6;
-    s.ball.flight = { t: 0, from, to, apex, hit, zone, rate };
+    if (!hit) { to.x += (Math.random() - 0.5) * 1.4; to.z += 0.5 + Math.random() * 0.6; }
+    const dir = to.clone().sub(from).normalize();
+    s.ball.flight = {
+      t: 0, from, to, dir, hit, zone, rate,
+    };
     s.ball.resetT = 0;
+    s.ball.life = 0;
     onToast((hit ? '命中！' : '没进…') + ' ' + (zone === 'green' ? '绿' : zone === 'yellow' ? '黄' : '红') +
       '区 ' + rate + '% 命中率（' + made + '/' + attempted + '）');
   }
 
-  // 与 restoreGravity 分开：出手时 shot 已置空，这里用保存的值直接还原
   function restoreGravityFor(s) {
     const phys = thisPlayerPhysics();
     if (phys) {
@@ -219,6 +327,7 @@ export function createBasketball(scene, opts = {}) {
   function update(dt) {
     if (!(dt > 0)) return;
     syncBalls();
+    ensureHandRig();
     const enabled = !!isEnabled();
     const spaceDown = !!(input && input.isDown && input.isDown('Space'));
 
@@ -229,9 +338,24 @@ export function createBasketball(scene, opts = {}) {
 
     if (shot) {
       shot.t += CURSOR_SPEED * dt;
-      if (shot.t > 1) { shot.t = 2 - shot.t; shot.dir *= -1; } // 往复
+      if (shot.t > 1) { shot.t = 2 - shot.t; shot.dir *= -1; }
       if (shot.t < 0) shot.t = -shot.t;
       cursorEl.style.left = (shot.t * 100).toFixed(2) + '%';
+    }
+
+    // 手持篮球：站在球场里、球不在飞/不在物理/不在回位冷却时握在手上；出手瞬间收起
+    const court = findCourt();
+    const inHand = !!court && !shot && !court.flight && !court.phys && court.resetT <= 0;
+    if (handRig) {
+      handRig.visible = inHand && enabled;
+      // 蓄力时球往后拉一点、微微上抬，出手前有个"举球"的感觉
+      if (inHand) {
+        const pull = shot ? 0.08 : 0;
+        handRig.position.set(0.28, -0.30 + pull * 0.5, -0.46 + pull);
+        handRig.rotation.x = shot ? -0.18 : 0;
+      } else {
+        handRig.rotation.x = 0;
+      }
     }
 
     for (const b of balls) {
@@ -239,13 +363,35 @@ export function createBasketball(scene, opts = {}) {
         const f = b.flight;
         f.t += dt / SHOT_TIME;
         if (f.t >= 1) {
+          // 飞行结束：把球放到落点上方，交给真实物理继续弹跳滚动
           b.mesh.position.copy(f.to);
           b.flight = null;
-          b.resetT = RESET_DELAY;
+          b.life = 0;
+          // 命中：给球一个向下的速度穿网；不中：带一点前向速度弹开
+          b.phys = {
+            x: f.to.x, y: Math.max(f.to.y, BALL_R + 0.05), z: f.to.z,
+            vx: f.dir.x * (f.hit ? 0.8 : 1.8), vy: f.hit ? -1.5 : 0.4, vz: f.dir.z * (f.hit ? 0.8 : 1.8),
+          };
         } else {
           const t = f.t;
           b.mesh.position.lerpVectors(f.from, f.to, t);
-          b.mesh.position.y += Math.sin(Math.PI * t) * (f.apex - Math.max(f.from.y, f.to.y));
+          b.mesh.position.y += Math.sin(Math.PI * t) * 1.2;
+        }
+      } else if (b.phys) {
+        b.life += dt;
+        const before = b.phys.y;
+        const grounded = moveSphereWorld(colliders, b.phys, dt, BALL_R, {
+          gravity: BALL_GRAVITY, restitution: BALL_REST, friction: BALL_FRIC, floorY: 0,
+        });
+        b.mesh.position.set(b.phys.x, b.phys.y, b.phys.z);
+        // 滚动：按水平速度转球（视觉）
+        b.mesh.rotation.x += b.phys.vz * dt / BALL_R * 0.4;
+        b.mesh.rotation.z -= b.phys.vx * dt / BALL_R * 0.4;
+        // 停稳判定：贴地且三轴速度都很小
+        const speed = Math.hypot(b.phys.vx, b.phys.vy, b.phys.vz);
+        if ((grounded && speed < 0.35 && Math.abs(before - b.phys.y) < 0.05) || b.life > PHYS_LIFE) {
+          b.phys = null;
+          b.resetT = RESET_DELAY;
         }
       } else if (b.resetT > 0) {
         b.resetT -= dt;
@@ -254,21 +400,31 @@ export function createBasketball(scene, opts = {}) {
           b.mesh.position.copy(hoopPoint(b.hoop, 'ballStart'));
         }
       } else {
-        // 球静置在起点（无物理，避免多球滚动互相干扰）
         b.mesh.position.copy(hoopPoint(b.hoop, 'ballStart'));
       }
+      // 光柱跟着球（只有球不在手上时才显示，手上那颗不需要指）
+      const held = inHand && b === court;
+      b.beam.visible = !held;
+      if (b.beam.visible) placeBeam(b.beam, b.mesh.position.x, b.mesh.position.y, b.mesh.position.z);
     }
   }
 
   function clear() {
     cancel();
-    for (const b of balls) scene.remove(b.mesh);
+    for (const b of balls) {
+      scene.remove(b.mesh); scene.remove(b.beam);
+      if (b.courtViz) scene.remove(b.courtViz);
+    }
     balls.length = 0;
+    if (handRig) handRig.visible = false;
     bar.style.display = 'none';
     spaceWasDown = false;
   }
 
   function getInfo() { return { made, attempted, charging: !!shot, courts: balls.length }; }
+  function isCharging() { return !!shot; }
+  function setColliders(c) { colliders = c || []; }
+  function activeCount() { return balls.filter((b) => b.flight || b.phys).length; }
 
-  return { update, clear, getInfo, beginCharge, cancel };
+  return { update, clear, getInfo, setColliders, activeCount, isCharging, beginCharge, cancel };
 }

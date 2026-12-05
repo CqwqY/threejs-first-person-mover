@@ -11,7 +11,7 @@ import { RectAreaLightHelper } from 'three/addons/helpers/RectAreaLightHelper.js
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { ConvexMeshDecomposition } from 'vhacd-js';
 import { instantiate } from '../world/AssetLoader.js';
-import { syncHoopStructure } from '../world/builtins.js';
+import { courtFromPoints } from '../world/builtins.js';
 import { baseScaleOf } from '../util/furnScale.js';
 import { generateSimple } from '../world/collision/simpleGen.js';
 import { API_BASE, Config } from '../config.js';
@@ -280,6 +280,10 @@ export function createEditor() {
     trackSel: -1,       // 当前选中的门（右侧列表与 3D 高亮共用；-1 = 没选）
     trackDragPx: 0,     // 拖门起始的屏幕 y 像素（按 Shift 调高度时的基准）
     trackDragY0: 0,     // 拖门起始时这个门的高度（同上）
+    // 球场选区：在「球场」模式里俯瞰 + 点两下定矩形，写到选中篮球架的 court 字段
+    courtPts: [],       // 已点的角点 [{x,z}]，最多 2 个
+    courtSel: null,     // 正在编辑的 placed 记录（篮球架）
+    courtFocus: true,   // 球场模式：只显示篮球架（看得清）
     // 组合家具：进入「空白场景」拼装（主场景临时隐藏、placed/lights/scenery 换成空草稿），存成商店商品
     comboMode: false,
     comboBackup: null,  // { placed, lights, scenery } 主场景的备份
@@ -388,6 +392,12 @@ export function createEditor() {
     bFrame: document.getElementById('bFrame'),
     bFit: document.getElementById('bFit'),
     bShrink: document.getElementById('bShrink'),
+    btnCourt: document.getElementById('tCourt'),
+    courtPanel: document.getElementById('courtPanel'),
+    courtInfo: document.getElementById('courtInfo'),
+    courtHint: document.getElementById('courtHint'),
+    courtFrame: document.getElementById('courtFrame'),
+    courtReset: document.getElementById('courtReset'),
     btnTrack: document.getElementById('tTrack'),
     trackPanel: document.getElementById('trackPanel'),
     tkInfo: document.getElementById('tkInfo'),
@@ -552,11 +562,6 @@ export function createEditor() {
       rec.rotY = rec.obj.rotation.y;
     }
     rec.scale = { x: rec.obj.scale.x, y: rec.obj.scale.y, z: rec.obj.scale.z };
-    // 篮球架：缩放轴拖动后立刻补偿架体子组，保持篮球架不变形、只有选区变大
-    if (rec.url === HOOP_URL) {
-      const hoop = rec.obj.children.find((c) => c.userData && c.userData.__hoop);
-      if (hoop) syncHoopStructure(hoop);
-    }
     StepUI.stX.textContent = rec.x.toFixed(1);
     StepUI.stZ.textContent = rec.z.toFixed(1);
     if (state.selected === rec) syncPropsUI();
@@ -974,6 +979,100 @@ export function createEditor() {
     controls.update();
   }
 
+  // ---------- 球场选区：俯瞰 + 两点定矩形（跟边界一样的操作）----------
+  let courtCamBackup = null;
+  let courtViz = null;   // 选中的篮球架 + 已点角点 + 预览矩形
+  function courtSelectedHoop() {
+    const rec = state.selected;
+    return rec && rec.url === HOOP_URL ? rec : null;
+  }
+  function frameCourtTop() {
+    const rec = courtSelectedHoop();
+    const cx = rec ? (rec.x ?? rec.obj.position.x) : 0;
+    const cz = rec ? (rec.z ?? rec.obj.position.z) : 0;
+    const span = rec ? 48 : 80; // 篮球场一般几十米，俯瞰高度固定够用
+    camera.position.set(cx, span, cz + 0.001);
+    controls.target.set(cx, 0, cz);
+    controls.update();
+  }
+  function refreshCourtViz() {
+    if (courtViz) { scene.remove(courtViz); courtViz = null; }
+    const rec = state.courtSel || courtSelectedHoop();
+    if (!rec) return;
+    const pts = state.courtPts;
+    if (!pts.length) return;
+    courtViz = new THREE.Group();
+    // 点标记
+    for (const p of pts) {
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.5, 10, 8),
+        new THREE.MeshBasicMaterial({ color: 0xffe066, depthTest: false }));
+      dot.position.set(p.x, 0.3, p.z);
+      courtViz.add(dot);
+    }
+    // 矩形预览（第一点 + 鼠标跟随，或两点定死）
+    const c = rec.court;
+    if (pts.length === 2 && c) {
+      const w = c.maxX - c.minX, d = c.maxZ - c.minZ;
+      const fill = new THREE.Mesh(new THREE.PlaneGeometry(w, d),
+        new THREE.MeshBasicMaterial({ color: 0x2f6b5f, transparent: true, opacity: 0.18, depthWrite: false, side: THREE.DoubleSide }));
+      fill.rotation.x = -Math.PI / 2;
+      fill.position.set((c.minX + c.maxX) / 2, 0.04, (c.minZ + c.maxZ) / 2);
+      courtViz.add(fill);
+      const edge = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(c.minX, 0.06, c.minZ), new THREE.Vector3(c.maxX, 0.06, c.minZ),
+        new THREE.Vector3(c.maxX, 0.06, c.maxZ), new THREE.Vector3(c.minX, 0.06, c.maxZ),
+      ]), new THREE.LineBasicMaterial({ color: 0x8fe0b0, depthTest: false }));
+      courtViz.add(edge);
+    }
+    courtViz.renderOrder = 999;
+    scene.add(courtViz);
+  }
+  function applyCourtFocus(on) {
+    // 球场模式只显示篮球架：把其他 placed/景物/光源藏起来（跟边界/赛道一致）
+    const vis = !on;
+    for (const rec of state.placed) if (rec.obj) rec.obj.visible = vis || rec.url === HOOP_URL;
+    for (const rec of state.scenery) if (rec.obj) rec.obj.visible = vis;
+    for (const rec of state.lights) {
+      if (rec.obj) rec.obj.visible = vis;
+      if (rec.helper) rec.helper.visible = vis;
+    }
+  }
+  function onCourtDown(e) {
+    if (e.button !== 0) return;
+    const rec = courtSelectedHoop();
+    if (!rec) {
+      if (StepUI.courtHint) StepUI.courtHint.textContent = '请先选中一个篮球架（在「选择」模式点它）';
+      return;
+    }
+    const p = groundPos(e.clientX, e.clientY, hit);
+    if (!p) return;
+    state.courtSel = rec;
+    state.courtPts.push({ x: snapVal(p.x), z: snapVal(p.z) });
+    if (state.courtPts.length > 2) state.courtPts = [state.courtPts[state.courtPts.length - 1]];
+    if (state.courtPts.length === 2) {
+      const [a, b] = state.courtPts;
+      rec.court = courtFromPoints(a.x, a.z, b.x, b.z);
+      markDirty();
+      refreshCourtViz();
+      syncCourtPanel();
+      if (StepUI.courtHint) StepUI.courtHint.textContent = '球场范围已定，点「重新选两点」可重来';
+    } else {
+      refreshCourtViz();
+      if (StepUI.courtHint) StepUI.courtHint.textContent = '已点第 1 点，再点一下地面定对角';
+    }
+  }
+  function syncCourtPanel() {
+    const rec = state.courtSel || courtSelectedHoop();
+    if (StepUI.courtInfo) {
+      StepUI.courtInfo.textContent = rec
+        ? (rec.court
+          ? '当前球场：X ' + rec.court.minX.toFixed(1) + '～' + rec.court.maxX.toFixed(1) +
+            ' / Z ' + rec.court.minZ.toFixed(1) + '～' + rec.court.maxZ.toFixed(1)
+          : '这个篮球架还没画球场，点两下地面定矩形')
+        : '先选中一个篮球架，再点两下地面定球场范围';
+    }
+  }
+
   function pickBoundaryHandle(clientX, clientY) {
     controlOffset(clientX, clientY);
     raycaster.setFromCamera(ndc, camera);
@@ -1101,8 +1200,6 @@ export function createEditor() {
     instantiate(state.currentUrl).then((m) => {
       obj.add(m);
       optimizeLoaded(m);
-      // 篮球架：初始 scale=1 → 选区 ±4m；用户之后用缩放轴拖拽调大小
-      if (item.url === HOOP_URL) syncHoopStructure(m);
       // 滑索/三维区域/篮球架：不做 autoFit（它会强制把碰撞体打开），只需同步一下窗户洞
       if (item.url === ZIPLINE_URL || item.url === ZONE_URL || item.url === HOOP_URL) { syncHoles(); return; }
       autoFitCollider(item);
@@ -1769,6 +1866,8 @@ export function createEditor() {
     if (state.mode === 'bound') { onBoundaryDown(e); return; }
     // 赛道模式：点地面加门 / 拖门由自己处理
     if (state.mode === 'track') { onTrackDown(e); return; }
+    // 球场模式：俯瞰图点两下定矩形
+    if (state.mode === 'court') { onCourtDown(e); return; }
     downPt = { x: e.clientX, y: e.clientY };
     dragged = false;
     if (tCtl.axis) return; // 正在拖 3D 轴，交给 TransformControls
@@ -1867,11 +1966,6 @@ export function createEditor() {
     rec.obj.scale.set(s.x, s.y, s.z);
     rec.obj.position.set(rec.x ?? 0, rec.y ?? 0, rec.z ?? 0);
     rec.obj.rotation.y = (rec.rotY ?? 0);
-    // 篮球架：缩放即球场选区大小 → 架体子组反向补偿保持原尺寸
-    if (rec.url === HOOP_URL) {
-      const hoop = rec.obj.children.find((c) => c.userData && c.userData.__hoop);
-      if (hoop) syncHoopStructure(hoop);
-    }
     // 位置/缩放/朝向变了 → 挖洞空间筛选用的包围盒缓存作废（下次 syncHoles 会重算）
     invalidateHoleBox(rec.obj);
   }
@@ -2851,6 +2945,13 @@ export function createEditor() {
         if (rec.tab && ((rec.tab.text || '').trim() || (rec.tab.event || '').trim())) out.tab = { ...rec.tab };
         if ((rec.enter || '').trim()) out.enter = rec.enter.trim();
         if ((rec.leave || '').trim()) out.leave = rec.leave.trim();
+        // 篮球架的两点球场选区（世界矩形）
+        if (rec.url === HOOP_URL && rec.court) {
+          out.court = {
+            minX: rec.court.minX, maxX: rec.court.maxX,
+            minZ: rec.court.minZ, maxZ: rec.court.maxZ,
+          };
+        }
         // 兼容旧的内嵌 data URL 记录
         if (!out.url && rec.data) out.data = rec.data;
         return out;
@@ -2968,13 +3069,14 @@ export function createEditor() {
         tab: it.tab ? { ...it.tab } : null,
         enter: (typeof it.enter === 'string' && it.enter.trim()) || null,
         leave: (typeof it.leave === 'string' && it.leave.trim()) || null,
+        court: (it.court && Number.isFinite(it.court.minX) && Number.isFinite(it.court.maxX)
+          && Number.isFinite(it.court.minZ) && Number.isFinite(it.court.maxZ)) ? { ...it.court } : null,
         obj,
       };
       obj.name = nm;
       if (it.url) {
         instantiate(it.url).then((m) => {
           obj.add(m); optimizeLoaded(m); syncHoles();
-          if (it.url === HOOP_URL) syncHoopStructure(m);
           // 默认开第 1 层（受太阳实时照）；下面若带烘焙结果，markBakedLayers 会把烘焙体关掉第 1 层。
           enableDynamicLighting(rec.obj);
           // 存档里带了烘焙结果 → 编辑器内也回放预览（静态体改走 lightMap，太阳只照动态层）
@@ -3634,6 +3736,14 @@ export function createEditor() {
     if (Number.isFinite(v)) setTrack({ laps: v });
   });
   if (StepUI.tkFocus) StepUI.tkFocus.addEventListener('change', () => applyTrackFocus(StepUI.tkFocus.checked));
+  // 球场选区面板按钮
+  if (StepUI.courtFrame) StepUI.courtFrame.onclick = () => frameCourtTop();
+  if (StepUI.courtReset) StepUI.courtReset.onclick = () => {
+    state.courtPts = [];
+    refreshCourtViz();
+    syncCourtPanel();
+    if (StepUI.courtHint) StepUI.courtHint.textContent = '已清空，点两下地面重新定球场';
+  };
   // 选中门的高度：直接填数字（立体赛道的精确做法；粗略升降用「按住 Shift 拖门」更快）
   if (StepUI.tkY) StepUI.tkY.addEventListener('input', () => {
     const v = parseFloat(StepUI.tkY.value);
@@ -3743,6 +3853,7 @@ export function createEditor() {
     // 边界 / 赛道 / 商店 / 家具 / 兑换码 / 窗户模式：显示各自面板；离开时全部还原
     const isBound = m === 'bound';
     const isTrack = m === 'track';
+    const isCourt = m === 'court';
     const isShop = m === 'shop';
     const isFurn = m === 'furn';
     const isCodes = m === 'codes';
@@ -3752,6 +3863,7 @@ export function createEditor() {
     trackGroup.visible = isTrack;
     if (StepUI.boundaryPanel) StepUI.boundaryPanel.style.display = isBound ? 'block' : 'none';
     if (StepUI.trackPanel) StepUI.trackPanel.style.display = isTrack ? 'block' : 'none';
+    if (StepUI.courtPanel) StepUI.courtPanel.style.display = isCourt ? 'block' : 'none';
     if (StepUI.shopPanel) StepUI.shopPanel.style.display = isShop ? 'block' : 'none';
     if (StepUI.furnPanel) StepUI.furnPanel.style.display = isFurn ? 'block' : 'none';
     if (StepUI.codesPanel) StepUI.codesPanel.style.display = isCodes ? 'block' : 'none';
@@ -3777,6 +3889,14 @@ export function createEditor() {
       refreshTrackViz();
       if (!trackCamBackup) trackCamBackup = { pos: camera.position.clone(), target: controls.target.clone() };
       frameTrackTop();
+    } else if (isCourt) {
+      state.courtSel = courtSelectedHoop();
+      state.courtPts = [];
+      applyCourtFocus(StepUI.courtFocus !== false);
+      refreshCourtViz();
+      syncCourtPanel();
+      if (!courtCamBackup) courtCamBackup = { pos: camera.position.clone(), target: controls.target.clone() };
+      frameCourtTop();
     } else {
       if (boundaryCamBackup) {
         camera.position.copy(boundaryCamBackup.pos);
@@ -3790,6 +3910,13 @@ export function createEditor() {
         controls.update();
         trackCamBackup = null;
       }
+      if (courtCamBackup) {
+        camera.position.copy(courtCamBackup.pos);
+        controls.target.copy(courtCamBackup.target);
+        controls.update();
+        courtCamBackup = null;
+      }
+      if (courtViz) { scene.remove(courtViz); courtViz = null; }
       restoreAllVisible();
     }
 
@@ -3832,6 +3959,7 @@ export function createEditor() {
   StepUI.btnRuler.onclick = () => setMode('ruler');
   if (StepUI.btnBound) StepUI.btnBound.onclick = () => setMode('bound'); // 边界编辑模式（空气墙）
   if (StepUI.btnTrack) StepUI.btnTrack.onclick = () => setMode('track'); // 赛道编辑模式（校园狂飙）
+  if (StepUI.btnCourt) StepUI.btnCourt.onclick = () => setMode('court'); // 球场选区模式（俯瞰 + 两点）
   // ⚠ 编辑器工具按钮**不是遍历自动绑**的，必须手写这一行，漏了就是「点都点不了」
   if (StepUI.btnWindow) StepUI.btnWindow.onclick = () => setMode('window'); // 障眼法窗户
   if (StepUI.btnRig) StepUI.btnRig.onclick = () => setMode('rig'); // 骨骼校准（boy/girl 分套）

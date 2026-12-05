@@ -45,16 +45,30 @@ ok(/getPhysics:\s*\(\)\s*=>\s*this\.localPlayer\s*&&\s*this\.localPlayer\.physic
 console.log('== 篮球架摆件 ==');
 ok(/export const HOOP_URL\s*=\s*'builtin:hoop'/.test(builtins), 'builtin:hoop 注册');
 ok(/kind === 'hoop'/.test(builtins), 'createBuiltin 识别 hoop');
-ok(/HOOP_COURT_HALF\s*=\s*4/.test(builtins), '矩形选区半尺寸 4m');
-ok(/pointInHoopCourtLocal\(px,\s*pz\)/.test(builtins), '矩形选区判定函数（跟三维区域同构）');
-ok(/syncHoopStructure\(model\)/.test(builtins), '架体反向 scale 补偿函数');
-ok(/h\.structure\.scale\.set\(1 \/ hx/.test(builtins), '反向 scale 用 1/holder.scale');
+ok(/pointInCourtWorld\(px,\s*pz,\s*court\)/.test(builtins), '世界矩形判定函数');
+ok(/courtFromPoints\(x1,\s*z1,\s*x2,\s*z2/.test(builtins), '两点规整成矩形函数');
+ok(/let minX = Math\.min/.test(builtins), 'courtFromPoints 用 let（可钳制最小边长）');
 ok(/\{ label: '篮球架', url: 'builtin:hoop' \}/.test(editor), '编辑器素材库含篮球架');
-ok(!/mvCourtR|mvCourtRow/.test(html), '编辑器已移除球场半径输入框（改用缩放轴）');
-ok(!/courtR/.test(editor) && !/courtR/.test(builtins) && !/courtR/.test(read('src/world/EditorBuildings.js')), 'radius 参数已全清');
-ok(/syncHoopStructure\(m\)/.test(read('src/world/EditorBuildings.js')), '游戏端读档补偿架体');
-ok(/readTransformFromObject[\s\S]{0,900}syncHoopStructure/.test(editor), '编辑器缩放轴拖动后补偿架体');
+ok(/id="tCourt"/.test(html) && /id="courtPanel"/.test(html), '编辑器有「球场」模式按钮与面板');
+ok(/setMode\('court'\)/.test(editor), '球场模式可切换');
+ok(/onCourtDown\(e\)/.test(editor) && /groundPos\(e\.clientX, e\.clientY, hit\)/.test(editor), '球场模式点地面取点');
+ok(/frameCourtTop\(\)/.test(editor), '球场模式俯瞰取景');
+ok(/state\.courtPts\.length === 2/.test(editor), '两点定矩形');
+ok(/out\.court = \{/.test(editor) && /court:\s*\(it\.court/.test(editor), '球场矩形随场景序列化/反序列化');
+ok(/m\.userData\.__hoop\.court = courtFromPoints/.test(read('src/world/EditorBuildings.js')), '游戏端读档写入球场矩形');
+ok(/pointInCourtWorld\(p\.x, p\.z, court\)/.test(bb), 'Basketball.js 用世界矩形判定');
+ok(/makeCourtViz\(court\)/.test(bb), '篮球场选区可视化框');
 ok(/HOOP_URL/.test(editor) && /item\.url === HOOP_URL/.test(editor), '篮球架不占碰撞');
+
+console.log('== 手持球 / 纸飞机互斥 / 物理 / 光柱 ==');
+ok(/ensureHandRig\(\)/.test(bb) && /cam\.add\(handRig\)/.test(bb), '第一人称手持篮球挂在相机下');
+ok(/handRig\.visible = inHand/.test(bb), '进球场才显示手中球');
+ok(/basketBusy/.test(game) && /!basketBusy && this\.glider\.tryStart\(\)/.test(game), '投篮期间不触发纸飞机');
+ok(/launchPoint\(\)/.test(bb) && /cam\.getWorldDirection/.test(bb), '球从视线前方（手中）飞出');
+ok(/moveSphereWorld\(colliders, b\.phys, dt, BALL_R/.test(bb), '球用真实物理积分器');
+ok(/setColliders\(c\)/.test(bb) && /basketball\.setColliders\(this\.colliders\)/.test(game), 'Game 注入碰撞体给球');
+ok(/b\.phys = null;\s*b\.resetT = RESET_DELAY/.test(bb), '球停稳后才回位');
+ok(/makeBeam\(\)/.test(bb) && /placeBeam\(/.test(bb), '球下方光柱');
 
 console.log('== 落叶玩法移除 ==');
 for (const file of ['Game.js', 'Shop.js', 'KeyHints.js']) {

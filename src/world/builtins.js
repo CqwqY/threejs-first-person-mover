@@ -8,8 +8,8 @@
 // 运行时用 localToWorld 换算成世界坐标；玩家可在索上任意上下移动（见 Game._updateZipline）。
 //
 // 篮球架的几何约定（局部空间）：原点在地面；立柱沿 +Y，篮板在 (0,3.4,-0.55)，
-// 篮筐在 (0,3.05,-0.9)；球场范围是 ±HOOP_COURT_HALF 的矩形选区（靠 holder.scale 拖拽），
-// 篮球初始点在 structure 局部 (0,0.13,-2.2)。参数存在 userData.__hoop 里。
+// 篮筐在 (0,3.05,-0.9)；篮球初始点在 structure 局部 (0,0.13,-2.2)。
+// 球场范围是世界矩形 {minX,maxX,minZ,maxZ}，存 placed 记录 court 字段 + userData.__hoop.court。
 import * as THREE from 'three';
 
 export const ZIPLINE_URL = 'builtin:zipline';
@@ -160,13 +160,12 @@ export function pointInZoneLocal(px, py, pz) {
 }
 
 // ---------------------------------------------------------------------------
-// 篮球架（builtin:hoop）：程序化立柱 + 篮板 + 篮筐 + 网 + 矩形球场范围选区。
-// ⚠ 球场范围改成「跟三维区域一样」的矩形盒：编辑器用缩放轴拖拽整个摆件调大小，
-//   判定走 holder.worldToLocal + 固定局部盒（与 pointInZoneLocal 同构）。
-//   ⚠ 架体不能跟着 scale 变形 → structure 子组做反向 scale 补偿（见 syncHoopStructure）。
-// 篮球实体与投篮判定条由 Basketball.js 负责，不在这里建（这里只管静态架体）。
+// 篮球架（builtin:hoop）：程序化立柱 + 篮板 + 篮筐 + 网。
+// ⚠ 球场范围是**世界坐标矩形** {minX,maxX,minZ,maxZ}（跟「边界」一样俯瞰图 + 两点选出来），
+//   存在 placed 记录的 court 字段；判定走 pointInCourtWorld，可视化由 Basketball.js 画。
+//   两点可以圈出任意位置/大小的球场，篮球架本身不需要跟着缩放。
+// 篮球实体、判定条、选区框、光柱都由 Basketball.js 负责，这里只管静态架体。
 // ---------------------------------------------------------------------------
-export const HOOP_COURT_HALF = 4;       // 球场范围局部盒半尺寸（米），世界范围 = 它 × holder.scale
 const HOOP_RIM_Y = 3.05;                // 篮筐高度（标准 3.05m）
 const HOOP_RIM_Z = -0.9;                // 篮筐相对 structure 的 Z（朝 -Z 伸出）
 const HOOP_BALL_Z = -2.2;               // 篮球起点相对 structure 的 Z（球场内）
@@ -231,53 +230,30 @@ function buildHoop() {
   ng.setAttribute('position', new THREE.Float32BufferAttribute(netPts, 3));
   structure.add(new THREE.LineSegments(ng, netMat));
 
-  // 球场范围：矩形选区（跟三维区域同构）——单位盒 ±HOOP_COURT_HALF，靠 holder.scale 拖拽调大小。
-  // 半透明地面 + 描边，只做视觉提示；判定在 Basketball.js 用 worldToLocal + pointInHoopCourtLocal。
-  const court = new THREE.Group();
-  court.name = '篮球场选区';
-  const H = HOOP_COURT_HALF;
-  const fill = new THREE.Mesh(new THREE.PlaneGeometry(H * 2, H * 2), new THREE.MeshBasicMaterial({
-    color: 0x2f6b5f, transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide,
-  }));
-  fill.rotation.x = -Math.PI / 2;
-  fill.position.y = 0.02;
-  const edge = new THREE.LineLoop(
-    new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(-H, 0.03, -H), new THREE.Vector3(H, 0.03, -H),
-      new THREE.Vector3(H, 0.03, H), new THREE.Vector3(-H, 0.03, H),
-    ]),
-    new THREE.LineBasicMaterial({ color: 0x8fd8b0, transparent: true, opacity: 0.7 }),
-  );
-  court.add(fill, edge);
-  g.add(court);
-
   structure.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
 
-  // rim / ballStart 存在 structure 局部坐标：因为 structure 有反向 scale，
-  // 运行时 localToWorld 换算出的世界点不受选区缩放影响。
+  // rim / ballStart 存在 structure 局部坐标（structure 恒 1 缩放，不随任何东西变）
   g.userData.__hoop = {
-    structure, court,
+    structure,
     rim: new THREE.Vector3(0, HOOP_RIM_Y, HOOP_RIM_Z),
     ballStart: new THREE.Vector3(0, 0.13, HOOP_BALL_Z),
+    court: null,   // 世界矩形 {minX,maxX,minZ,maxZ}，由 EditorBuildings 从 placed 记录写入
   };
   _hoops.push(g);
   return g;
 }
 
-// 点是否在球场选区的局部盒内（p 为 holder.worldToLocal 之后的局部坐标；纯函数供探针单测）。
-// 与 pointInZoneLocal 同构：X/Z 比大小，Y 不设下限（玩家可能在地面或跳起）。
-export function pointInHoopCourtLocal(px, pz) {
-  return Math.abs(px) <= HOOP_COURT_HALF && Math.abs(pz) <= HOOP_COURT_HALF;
+// 世界坐标矩形判定（纯函数供探针单测）：玩家 (px,pz) 是否在球场选区内。
+export function pointInCourtWorld(px, pz, court) {
+  if (!court) return false;
+  return px >= court.minX && px <= court.maxX && pz >= court.minZ && pz <= court.maxZ;
 }
 
-// 反向 scale 补偿：holder 缩放选区时，架体子组反向缩放保持原尺寸。
-// 编辑器拖动后（objectChange / readTransformFromObject）与游戏端 setupModel 都要调。
-export function syncHoopStructure(model) {
-  if (!model || !model.userData || !model.userData.__hoop) return;
-  const h = model.userData.__hoop;
-  if (!h.structure || !model.parent) return;
-  // model 自身没有缩放（缩放都在父级 holder 上）——从 holder 读实际 scale
-  const holder = model.parent;
-  const hx = holder.scale.x || 1, hy = holder.scale.y || 1, hz = holder.scale.z || 1;
-  h.structure.scale.set(1 / hx, 1 / hy, 1 / hz);
+// 把两点（对角）规整成矩形并钳制最小边长（米）。
+export function courtFromPoints(x1, z1, x2, z2, minSide = 4) {
+  let minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
+  let minZ = Math.min(z1, z2), maxZ = Math.max(z1, z2);
+  if (maxX - minX < minSide) { const c = (minX + maxX) / 2; minX = c - minSide / 2; maxX = c + minSide / 2; }
+  if (maxZ - minZ < minSide) { const c = (minZ + maxZ) / 2; minZ = c - minSide / 2; maxZ = c + minSide / 2; }
+  return { minX, maxX, minZ, maxZ };
 }

@@ -401,6 +401,8 @@ export class Game {
       isEnabled: () => !this._combat && !this._dead && !this._soul && !this._zip
         && !(this.props && this.props.ridingBall) && !this._isBuildActive() && !!this.localState,
     });
+    // 物理球与玩家共用同一条碰撞体数组（原地改写引用，不能整体替换）
+    if (this.basketball.setColliders) this.basketball.setColliders(this.colliders);
 
     // ---- 场地边界（空气墙）----
     // boundary 由编辑器「边界」模式调、随场景 JSON 一起保存；这里默认用地面范围，
@@ -8559,8 +8561,10 @@ export class Game {
       // exiting（飞机飞走演出）期间玩家已恢复常规物理：只驱动动画，不能跳过 localPlayer.update，
       // 否则人会卡在空中、且 exit 动画播不完 → phase 永远卡 exiting → 再也飞不起来。
       const gliderPhase = this.glider ? this.glider.getPhase() : 'idle';
+      // 投篮蓄力/持球时空格归投篮，不触发纸飞机（同一次按键不能既投篮又起飞）
+      const basketBusy = this.basketball && (this.basketball.isCharging() || this.basketball.activeCount() > 0);
       const gliderRiding = this.glider && (gliderPhase === 'entering' || gliderPhase === 'gliding'
-        || (gliderPhase === 'idle' && this.glider.tryStart()));
+        || (gliderPhase === 'idle' && !basketBusy && this.glider.tryStart()));
       if (gliderRiding) this._updatePaperGlider(dt);
       else {
         // ⚠ 飞机飞走动画与玩家物理必须**并行**：写成 else-if 会跳过 localPlayer.update，

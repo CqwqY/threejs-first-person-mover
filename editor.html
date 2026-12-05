@@ -222,6 +222,7 @@
         <hr />
         <button class="tool" id="tBound"><span class="ico">⛶</span><span class="lbl">边界</span></button>
         <button class="tool" id="tTrack"><span class="ico">⚑</span><span class="lbl">赛道</span></button>
+        <button class="tool" id="tCourt"><span class="ico">◫</span><span class="lbl">球场</span></button>
         <button class="tool" id="tShop"><span class="ico">🛒</span><span class="lbl">道具</span></button>
         <button class="tool" id="tCombo"><span class="ico">▦</span><span class="lbl">组合</span></button>
         <button class="tool" id="tFurn"><span class="ico">⌂</span><span class="lbl">家具</span></button>
@@ -320,6 +321,15 @@
           <button id="tkDel" class="import-btn" type="button">删除选中的门</button>
           <button id="tkClear" class="import-btn" type="button">清空赛道</button>
           <div id="tkHint" style="color:#9fe0a8;font-size:11px;line-height:1.6;margin-top:4px"></div>
+        </div>
+        <div id="courtPanel" style="display:none">
+          <div class="panel-title">球场选区（篮球架）</div>
+          <div id="courtInfo" style="color:#9aa4b1;font-size:11px;line-height:1.6;margin-bottom:6px">
+            先选中一个篮球架，再切到「球场」模式：相机自动俯瞰，点地面两下定出矩形球场范围（第 1 点 = 一角，第 2 点 = 对角）。
+          </div>
+          <button id="courtFrame" class="import-btn" type="button">俯瞰选中球架</button>
+          <button id="courtReset" class="import-btn" type="button">重新选两点</button>
+          <div id="courtHint" style="color:#9fe0a8;font-size:11px;line-height:1.6;margin-top:4px"></div>
         </div>
         <div id="shopPanel" style="display:none">
           <div class="panel-title">道具管理（在线）</div>
