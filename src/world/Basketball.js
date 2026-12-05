@@ -127,8 +127,12 @@ export function createBasketball(scene, opts = {}) {
     const w = court.maxX - court.minX, d = court.maxZ - court.minZ;
     const cx = (court.minX + court.maxX) / 2, cz = (court.minZ + court.maxZ) / 2;
     const fill = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshBasicMaterial({
-      color: 0x2f6b5f, transparent: true, opacity: 0.10, depthWrite: false, depthTest: false, side: THREE.DoubleSide,
+      // ⚠ 不能用 depthTest:false：那样填充面会永远压在模型上面，看起来像把建筑/球场盖住了。
+      //   只让边框 depthTest:false 置顶；填充面走正常深度测试，被模型挡住才自然。
+      color: 0x2f6b5f, transparent: true, opacity: 0.10, depthWrite: false, side: THREE.DoubleSide,
     }));
+    fill.position.x = cx;
+    fill.position.z = cz;
     fill.rotation.x = -Math.PI / 2;
     fill.position.y = 0.02;
     const pts = [

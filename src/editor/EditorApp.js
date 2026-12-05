@@ -997,33 +997,36 @@ export function createEditor() {
   }
   function refreshCourtViz() {
     if (courtViz) { scene.remove(courtViz); courtViz = null; }
-    const rec = state.courtSel || courtSelectedHoop();
-    if (!rec) return;
-    const pts = state.courtPts;
-    if (!pts.length) return;
+    // ⚠ 每个篮球架都有自己的框，不能只画当前选中的那一个（用户要一眼看到全场的球场范围）。
     courtViz = new THREE.Group();
-    // 点标记
-    for (const p of pts) {
-      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.5, 10, 8),
-        new THREE.MeshBasicMaterial({ color: 0xffe066, depthTest: false }));
-      dot.position.set(p.x, 0.3, p.z);
-      courtViz.add(dot);
-    }
-    // 矩形预览（第一点 + 鼠标跟随，或两点定死）
-    const c = rec.court;
-    if (pts.length === 2 && c) {
+    const hoops = state.placed.filter((r) => r.url === HOOP_URL && r.court);
+    for (const hr of hoops) {
+      const c = hr.court;
       const w = c.maxX - c.minX, d = c.maxZ - c.minZ;
+      // 填充面走正常深度测试：只淡淡铺地，不盖住建筑/球场模型
       const fill = new THREE.Mesh(new THREE.PlaneGeometry(w, d),
-        new THREE.MeshBasicMaterial({ color: 0x2f6b5f, transparent: true, opacity: 0.18,
-          depthWrite: false, depthTest: false, side: THREE.DoubleSide }));
+        new THREE.MeshBasicMaterial({ color: 0x2f6b5f, transparent: true, opacity: 0.14,
+          depthWrite: false, side: THREE.DoubleSide }));
       fill.rotation.x = -Math.PI / 2;
       fill.position.set((c.minX + c.maxX) / 2, 0.04, (c.minZ + c.maxZ) / 2);
       courtViz.add(fill);
+      // 边线置顶（depthTest:false），选中那个用更亮的色
+      const hot = hr === (state.courtSel || courtSelectedHoop());
       const edge = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([
         new THREE.Vector3(c.minX, 0.06, c.minZ), new THREE.Vector3(c.maxX, 0.06, c.minZ),
         new THREE.Vector3(c.maxX, 0.06, c.maxZ), new THREE.Vector3(c.minX, 0.06, c.maxZ),
-      ]), new THREE.LineBasicMaterial({ color: 0x8fe0b0, depthTest: false }));
+      ]), new THREE.LineBasicMaterial({ color: hot ? 0xffd070 : 0x8fe0b0, depthTest: false }));
       courtViz.add(edge);
+    }
+    // 正在点的两个角点标记（只属于当前选中的那个篮架）
+    const sel = state.courtSel || courtSelectedHoop();
+    if (sel) {
+      for (const p of state.courtPts) {
+        const dot = new THREE.Mesh(new THREE.SphereGeometry(0.5, 10, 8),
+          new THREE.MeshBasicMaterial({ color: 0xffe066, depthTest: false }));
+        dot.position.set(p.x, 0.3, p.z);
+        courtViz.add(dot);
+      }
     }
     courtViz.renderOrder = 999;
     scene.add(courtViz);
@@ -3893,7 +3896,11 @@ export function createEditor() {
       frameTrackTop();
     } else if (isCourt) {
       state.courtSel = courtSelectedHoop();
-      state.courtPts = [];
+      // 已有选区的篮架：把两角回填，俯瞰时能直接看到原来的框
+      state.courtPts = state.courtSel && state.courtSel.court
+        ? [{ x: state.courtSel.court.minX, z: state.courtSel.court.minZ },
+           { x: state.courtSel.court.maxX, z: state.courtSel.court.maxZ }]
+        : [];
       applyCourtFocus(true);
       refreshCourtViz();
       syncCourtPanel();
