@@ -96,8 +96,9 @@ ok(/vec4 clip = vec4\(vUv \* 2\.0 - 1\.0, centerD \* 2\.0 - 1\.0, 1\.0\)/.test(t
 ok(!/vec4 clip = vec4\(centerUv/.test(tsr), 'clip.xy 不再误用低分辨率像素中心');
 ok(/uInvVP/.test(tsr) && /uPrevVP/.test(tsr) && /不含 jitter|消掉 jitter/.test(tsr),
   '重投影用消掉 jitter 的 VP，静止画面原地累积');
-ok(/variance clipping/.test(tsr) && /depthConf/.test(tsr) && /colorConf/.test(tsr),
-  'YCoCg 方差裁剪 + 深度/颜色双重置信度压鬼影');
+ok(/vec3 loY = mix\(mnY/.test(tsr) && /vec3 hiY = mix\(mxY/.test(tsr)
+  && /depthConf/.test(tsr) && /colorConf/.test(tsr) && /bgFade/.test(tsr),
+  'YCoCg 邻域AABB裁剪 + 深度/颜色/背景三重置信度压虚影');
 ok(/isFar/.test(tsr), '天空/背景（深度 1）强制原地累积，避免假视差拖影');
 ok(/texture2D\(tLut/.test(tsr) && !/Math\.sin/.test(tsr.split('const FRAG')[1] || ''),
   'Lanczos 权重查表，片元里不跑 sin');

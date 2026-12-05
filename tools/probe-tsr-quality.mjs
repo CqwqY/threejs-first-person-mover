@@ -73,20 +73,24 @@ ok(/TSR_AUTO_TARGET: 0\.67/.test(cfg), '起点确为 0.67×');
 // ---------------------------------------------------------------- ② shader 静态闸门
 console.log('\n[2] resolve shader：过度裁剪 / 降权 / 收敛 三处修复');
 const frag = tsr.slice(tsr.indexOf('const FRAG'), tsr.indexOf('export class TemporalUpscale'));
-ok(/loY = min\(mnY, mu - uVarGamma \* sigma\)/.test(frag)
-  && /hiY = max\(mxY, mu \+ uVarGamma \* sigma\)/.test(frag),
-  '方差裁剪与邻域 min/max 取「并集」（不再双重限幅）');
-ok(!/max\(toYCoCg\(mn\)/.test(frag) && !/min\(toYCoCg\(mx\)/.test(frag),
-  '旧的 AABB ∩ min/max 交集写法已移除');
+ok(/vec3 loY = mix\(mnY, max\(mnY, mu - uVarGamma \* sigma\), 0\.35\)/.test(frag)
+  && /vec3 hiY = mix\(mxY, min\(mxY, mu \+ uVarGamma \* sigma\), 0\.35\)/.test(frag),
+  '邻域AABB为主 + σ轻微收紧（并集放宽已移除，压虚影）');
+ok(!/loY = min\(mnY/.test(frag) && !/hiY = max\(mxY/.test(frag),
+  '旧的并集放宽写法已移除');
 ok(/uFeedback/.test(frag) && /clamp\(uFeedback, uHistoryMin, uHistoryMax\)/.test(frag),
   '反馈权重由 JS 传入并夹在护栏内');
-ok(/length\(hY - cY\) \* 1\.5/.test(frag), '颜色置信度不再用 *3.0 猛砍历史');
-ok(/clamp\(1\.0 - length\(hY - cY\) \* 1\.5, 0\.0, 1\.0\)/.test(frag),
-  'colorConf 本身不再设 0.08 的硬下限');
-ok(/smoothstep\(0\.035, 0\.16, abs\(curA - h\.a\)\)/.test(frag),
-  '深度置信度阈值放宽到 0.035~0.16');
-ok(/max\(colorConf, 0\.35\) \* max\(depthConf, 0\.4\)/.test(frag),
-  '最坏情况仍保留 0.14 的历史权重，不退化成单帧');
+ok(/clipDist = length\(hY - cY\)/.test(frag) && /clipDist \* 5\.0/.test(frag),
+  '颜色置信按裁剪距离算（不匹配时归零，压虚影）');
+ok(!/max\(colorConf/.test(frag), 'colorConf 无地板，可归零');
+ok(/linPrev = \(uNear \* uFar\)/.test(frag) && /h\.a \* h\.a/.test(frag)
+  && /smoothstep\(0\.02, 0\.12, depthDiff\)/.test(frag),
+  '深度用线性视深相对差（不再用 sqrt 编码 alpha 直接比）');
+ok(/bgFade/.test(frag) && /fb \* colorConf \* depthConf \* bgFade/.test(frag),
+  '三置信度相乘无地板：最坏情况历史权重归零，虚影立刻消失');
+ok(/TSR_FEEDBACK_MIN: 0\.12/.test(read('src/config.js'))
+  && /TSR_MOTION_FEEDBACK: 0\.45/.test(read('src/config.js')),
+  'JS 侧运动反馈也降到 0.12~0.45（旧 0.30~0.62 是虚影帮凶）');
 ok(/Config\.TSR_HDR_RT\) type = THREE\.HalfFloatType/.test(tsr),
   'ensure 里强制 HalfFloat（sceneRT + 两张历史图）');
 ok(/this\._accum = Math\.min\(64, this\._accum \+ 1\)/.test(tsr)

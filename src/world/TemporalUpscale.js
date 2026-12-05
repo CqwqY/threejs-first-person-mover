@@ -154,26 +154,45 @@ const FRAG = [
   '  vec4 h = texture2D(tHistory, puv);',
   '  vec3 mu = sumY / 9.0;',
   '  vec3 sigma = sqrt(max(sumY2 / 9.0 - mu * mu, vec3(0.0)));',
-  // ⚠⚠ 这里曾把「sigma AABB」与「当前帧 3x3 min/max」取**交集**，等于双重限幅：
-  //   平坦区 sigma≈0 → AABB 塌成一个点 → 上一帧里由别的 jitter 相位采到的亚像素细节
-  //   全部被裁掉，历史等于没存进新信息，TSR 退化成「单帧 Lanczos + 锐化」。
-  //   标准 TSR/FSR2 的 variance clipping 只用 mu±γσ（或只用 neighborhood min/max），
-  //   不能两者取交集。这里改取**并集**：至少不比当前帧邻域范围更窄。
+  // ⚠⚠ 虚影三宗罪（2026-12-05 实测修复）：
+  //   ① 旧版把 mu±γσ 与邻域 min/max 取**并集** → 裁剪范围被放宽，历史里的旧物体颜色
+  //      一直能通过 → 动态物体拖尾。FSR2 标准是先 clamp 到当前邻域 AABB，再轻微 σ 收紧。
+  //   ② 旧版 colorConf/depthConf 有 0.35/0.4 地板 → 即使完全不匹配仍有 ~13% 历史混入，
+  //      这是虚影的直接来源。置信度必须能到 0。
+  //   ③ 深度用 sqrt 编码 alpha 比较，远处 curA≈1 → 差异被压扁，远处动态体虚影。
+  //      改用线性视深差归一化。
+  // 邻域 AABB（YCoCg）：历史颜色先夹进当前 3x3 范围，超出的视为旧帧残影。
   '  vec3 mnY = toYCoCg(mn) - 0.02;',
   '  vec3 mxY = toYCoCg(mx) + 0.02;',
-  '  vec3 loY = min(mnY, mu - uVarGamma * sigma);',
-  '  vec3 hiY = max(mxY, mu + uVarGamma * sigma);',
+  // variance 收紧：只在方差明确非零时把 AABB 往 mu 收一点，平坦区不收（保留亚像素细节）。
+  '  vec3 loY = mix(mnY, max(mnY, mu - uVarGamma * sigma), 0.35);',
+  '  vec3 hiY = mix(mxY, min(mxY, mu + uVarGamma * sigma), 0.35);',
   '  vec3 hY = toYCoCg(h.rgb);',
-  '  vec3 cY = clamp(hY, loY, hiY); // variance clipping：只压明显脱离邻域的鬼影',
+  '  vec3 cY = clamp(hY, loY, hiY); // 历史裁到当前邻域，杜绝跨物体残影',
   '  vec3 histClipped = toRGB(cY);',
-  // 置信度过严也会把历史整体丢弃：旧版 length*3 + 下限 0.08、深度 0.018~0.09，
-  // 相机一动（重投影双线性 + 8bit alpha）大量像素 a<0.1 → 又变回单帧上采样。
-  '  float colorConf = clamp(1.0 - length(hY - cY) * 1.5, 0.0, 1.0);',
-  '  float depthConf = 1.0 - smoothstep(0.035, 0.16, abs(curA - h.a));',
+  // 颜色置信 = 裁剪掉多少。裁得多 = 历史与当前邻域差很远 = 动态物体/遮挡变化。
+  // ⚠ 无地板：完全不匹配时 colorConf→0，历史权重归零，虚影立刻消失。
+  // ⚠ 斜率必须够陡：YCoCg 色度分量范围只有 ±0.5，蓝球 vs 灰墙的 clipDist≈0.4，
+  //   斜率 2.2 时仍残留 13% 权重 → 虚影可见。5.0 时 clipDist>0.2 直接归零。
+  '  float clipDist = length(hY - cY);',
+  '  float colorConf = clamp(1.0 - clipDist * 5.0, 0.0, 1.0);',
+  // 深度置信：h.a 是 sqrt 编码 → 平方还原线性 fraction，再换成线性视深做相对差。
+  // 近处阈值小（精确），远处按比例放宽，但绝不因编码压扁而误判为「同一深度」。
+  '  float linPrev = (uNear * uFar) / max(uFar - (uFar - uNear) * h.a * h.a, 1e-4);',
+  '  float depthDiff = abs(linZ - linPrev) / max(linZ, 1.0);',
+  '  float depthConf = 1.0 - smoothstep(0.02, 0.12, depthDiff);',
   // uFeedback 由 JS 按累积帧数与相机运动算好（静止几帧就拉到 HISTORY_MAX，
   // 运动时降到 MOTION_FEEDBACK），这里只夹到 [HistoryMin, HistoryMax] 护栏内。
   '  float fb = clamp(uFeedback, uHistoryMin, uHistoryMax);',
-  '  float a = fb * max(colorConf, 0.35) * max(depthConf, 0.4);',
+  // ⚠ 不要加「邻域方差大就降权」：静止的细线/边缘 sigma 本来就高，
+  //   会把需要多帧收敛的细节永久压成单帧 → 反而更糊（和旧版 AABB 取交集同错）。
+  //   颜色突变交给 colorConf、几何变化交给 depthConf，两者足够。
+  // 天空/背景（depth=1）不累积：它跟随相机旋转，原地累积会把上一帧天空色留在屏幕边缘 → 转头虚影。
+  // 天空本身是纯贴图/渐变，没有亚像素细节需要多帧重建，单帧就够清晰。
+  '  float bgFade = 1.0 - isFar;',
+  // 无置信度地板：任一维度明显不匹配 → 该项归零 → 历史立刻丢弃（虚影根治）。
+  // 静止且颜色/深度都一致时 colorConf≈1、depthConf≈1 → 反馈完整保留，超分收益不变。
+  '  float a = fb * colorConf * depthConf * bgFade;',
   '  gl_FragColor = vec4(mix(cur, histClipped, a), curA);',
   '}',
 ].join('\n');
