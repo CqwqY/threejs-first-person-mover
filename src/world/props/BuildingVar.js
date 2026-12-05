@@ -16,6 +16,8 @@ export function createBuildingVar({ x, z }, options = {}) {
   const group = new THREE.Group();
   group.position.set(x, 0, z);
   group.rotation.y = rotationY ?? Math.PI / 4; // 建筑朝向统一转 45°，让立面正对街口
+  // 地图索引(为 NPC 寻路准备)：标记这是有立体高度的楼房，区别于地面/树/灌木。
+  group.userData.navBlock = { kind: 'building' };
 
   const holder = new THREE.Group();
   loadAndAttach(holder, `/assets/${url}`, {

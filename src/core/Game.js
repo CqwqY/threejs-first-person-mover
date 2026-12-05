@@ -23,6 +23,7 @@ import { createTeacherBoss } from '../world/TeacherBoss.js';
 import { createPaperGlider } from '../world/PaperGlider.js';
 import { createMerchant } from '../world/Merchant.js';
 import { createBasketball } from '../world/Basketball.js';
+import { createMapIndex } from '../world/MapIndex.js';
 import { createShopPanel } from '../ui/ShopPanel.js';
 import { loadWallet, buyItem, addCoins, rewardBossKill, redeemCode, SHOP_ITEMS, setCatalog, furnitureNames, migrateFurnitureToBag, itemByName, isOwned } from '../player/Shop.js';
 import { buildEditorBuildings, buildEditorLights, fetchRemoteScene, setEditorSceneVisible, optimizeEditorScene, syncFakeWindowEnvs, getEditorSceneRoots } from '../world/EditorBuildings.js';
@@ -403,6 +404,14 @@ export class Game {
     });
     // 物理球与玩家共用同一条碰撞体数组（原地改写引用，不能整体替换）
     if (this.basketball.setColliders) this.basketball.setColliders(this.colliders);
+
+    // ---- 地图索引追踪（I 键）：索引非平地楼房 + 俯视平面地图，为 NPC 寻路留数据 ----
+    this.mapIndex = createMapIndex(this.scene, {
+      getPlayer: () => this.localState,
+      getCamera: () => this.camera,
+    });
+    // 暴露给控制台/未来 NPC 模块：mapIndex.getIndex() 取楼房索引、getNavGrid() 取 2D 可走性网格
+    window.__MAP_INDEX__ = this.mapIndex;
 
     // ---- 场地边界（空气墙）----
     // boundary 由编辑器「边界」模式调、随场景 JSON 一起保存；这里默认用地面范围，
@@ -887,6 +896,14 @@ export class Game {
       if (e.code !== Config.SOUL_KEY) return;
       if (isEditableTarget(document.activeElement)) return;
       this._toggleSoul();
+    });
+
+    // 地图索引追踪：I 键切换俯视平面地图（索引非平地楼房，为 NPC 寻路准备）
+    window.addEventListener('keydown', (e) => {
+      if (e.code !== Config.MAP_KEY) return;
+      if (isEditableTarget(document.activeElement)) return;
+      if (e.repeat) return;
+      this.mapIndex.toggle();
     });
 
     // 大足球 / 滑索：电脑端都已并入统一互动键 Config.INTERACT_KEY（见 _interactKey 分派），
@@ -8592,6 +8609,8 @@ export class Game {
       this._updatePickups(dt);
       // 投篮：球场内按住跳键蓄力（减慢下落）/ 松手出手 + 判定条游标
       if (this.basketball) this.basketball.update(dt);
+      // 地图索引：I 键打开时绘制俯视平面地图（追踪玩家/楼房）
+      if (this.mapIndex) this.mapIndex.update(dt);
       // 商人小满：靠近显隐「找小满买东西」按钮
       this._updateMerchant(dt);
       // 传送门 / 老师 Boss：倒计时、追击、弹幕与 UI
