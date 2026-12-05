@@ -20,9 +20,9 @@ import { ensureTheme } from '../ui/theme.js';
 
 const HIT_RATE = { green: 90, yellow: 50, red: 10 };
 const SLOW_FALL = 0.34;          // 蓄力期间重力倍率（正常 1，越小滞空越久）
-const CURSOR_SPEED = 1.15;       // 游标往返速度（0..1 每秒）
+const CURSOR_SPEED = 2.2;        // 游标往返速度（0..1 每秒）—— 1.15→2.2，快一倍，判准窗口更窄
 const SHOT_TIME = 0.62;          // 出手后球在手前方"飞行意象"时长（随后交给物理）
-const BALL_R = 0.12;             // 球半径（与 makeBall 一致）
+const BALL_R = 0.25;             // 球半径（直径 0.5m，比真实篮球大一圈，场上/手里看得清）
 const BALL_GRAVITY = -22;
 const BALL_REST = 0.62;          // 篮球弹性：落地弹几下再停
 const BALL_FRIC = 0.55;          // 落地摩擦
@@ -72,7 +72,7 @@ export function createBasketball(scene, opts = {}) {
     if (!cam || handRig) return;
     handRig = new THREE.Group();
     const ball = new THREE.Mesh(
-      new THREE.SphereGeometry(0.17, 16, 12),
+      new THREE.SphereGeometry(0.28, 16, 12),
       new THREE.MeshStandardMaterial({ color: 0xe0632a, roughness: 0.78, metalness: 0.02 }),
     );
     handRig.add(ball);
@@ -81,7 +81,7 @@ export function createBasketball(scene, opts = {}) {
       const pts = [];
       for (let i = 0; i <= 24; i++) {
         const a = i / 24 * Math.PI * 2;
-        pts.push(new THREE.Vector3(Math.cos(a) * 0.171, Math.sin(a) * 0.171, 0));
+        pts.push(new THREE.Vector3(Math.cos(a) * 0.281, Math.sin(a) * 0.281, 0));
       }
       const ring = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), lineMat);
       ring.rotation.y = k * Math.PI / 3;
@@ -101,7 +101,7 @@ export function createBasketball(scene, opts = {}) {
     );
     shaft.name = 'shaft';
     const spot = new THREE.Mesh(
-      new THREE.CircleGeometry(0.26, 16),
+      new THREE.CircleGeometry(0.42, 16),
       new THREE.MeshBasicMaterial({ color: 0xffd070, transparent: true, opacity: 0.30, depthWrite: false, side: THREE.DoubleSide }),
     );
     spot.rotation.x = -Math.PI / 2;
@@ -160,7 +160,7 @@ export function createBasketball(scene, opts = {}) {
       const pts = [];
       for (let i = 0; i <= 24; i++) {
         const a = i / 24 * Math.PI * 2;
-        pts.push(new THREE.Vector3(Math.cos(a) * 0.121, Math.sin(a) * 0.121, 0));
+        pts.push(new THREE.Vector3(Math.cos(a) * (BALL_R + 0.001), Math.sin(a) * (BALL_R + 0.001), 0));
       }
       const ring = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), lineMat);
       ring.rotation.y = k * Math.PI / 3;
@@ -226,10 +226,10 @@ export function createBasketball(scene, opts = {}) {
   }
 
   function buildZones() {
-    const gc = 0.28 + Math.random() * 0.44;
-    const gw = 0.12 + Math.random() * 0.08;
+    const gc = 0.25 + Math.random() * 0.5;
+    const gw = 0.07 + Math.random() * 0.05;          // 绿区 0.12~0.20 → 0.07~0.12
     const green0 = gc - gw / 2, green1 = gc + gw / 2;
-    const yellow0 = Math.max(0, green0 - 0.14), yellow1 = Math.min(1, green1 + 0.14);
+    const yellow0 = Math.max(0, green0 - 0.09), yellow1 = Math.min(1, green1 + 0.09); // 黄 0.14→0.09
     const seg = (left, right, color) =>
       '<div style="position:absolute;left:' + (left * 100).toFixed(2) + '%;width:' +
       ((right - left) * 100).toFixed(2) + '%;top:0;bottom:0;background:' + color + ';"></div>';

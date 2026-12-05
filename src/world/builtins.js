@@ -208,22 +208,23 @@ function buildHoop() {
   board.position.set(0, HOOP_RIM_Y + 0.4, -0.55);
   structure.add(board);
   const inner = [
-    -0.3, HOOP_RIM_Y + 0.6, -0.585, 0.3, HOOP_RIM_Y + 0.6, -0.585,
-    -0.3, HOOP_RIM_Y + 0.6, -0.585, -0.3, HOOP_RIM_Y + 0.05, -0.585,
-    0.3, HOOP_RIM_Y + 0.6, -0.585, 0.3, HOOP_RIM_Y + 0.05, -0.585,
-    -0.3, HOOP_RIM_Y + 0.05, -0.585, 0.3, HOOP_RIM_Y + 0.05, -0.585,
+    -0.5, HOOP_RIM_Y + 0.7, -0.585, 0.5, HOOP_RIM_Y + 0.7, -0.585,
+    -0.5, HOOP_RIM_Y + 0.7, -0.585, -0.5, HOOP_RIM_Y + 0.05, -0.585,
+    0.5, HOOP_RIM_Y + 0.7, -0.585, 0.5, HOOP_RIM_Y + 0.05, -0.585,
+    -0.5, HOOP_RIM_Y + 0.05, -0.585, 0.5, HOOP_RIM_Y + 0.05, -0.585,
   ];
   const ig = new THREE.BufferGeometry();
   ig.setAttribute('position', new THREE.Float32BufferAttribute(inner, 3));
   structure.add(new THREE.LineSegments(ig, new THREE.LineBasicMaterial({ color: 0xe0632a })));
-  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.23, 0.022, 6, 20), rimMat);
+  // 篮筐口径放大到直径 ~0.92m（半径 0.46），与放大后的篮球（半径 0.25）相称
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.03, 6, 24), rimMat);
   rim.position.set(0, HOOP_RIM_Y, HOOP_RIM_Z);
   rim.rotation.x = Math.PI / 2;
   structure.add(rim);
   const netPts = [];
   for (let i = 0; i < 8; i++) {
     const a = i / 8 * Math.PI * 2;
-    const x = Math.cos(a) * 0.225, z = Math.sin(a) * 0.225;
+    const x = Math.cos(a) * 0.455, z = Math.sin(a) * 0.455;
     netPts.push(x, HOOP_RIM_Y, HOOP_RIM_Z + z, x * 0.55, HOOP_RIM_Y - 0.38, HOOP_RIM_Z + z * 0.55);
   }
   const ng = new THREE.BufferGeometry();
