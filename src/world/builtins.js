@@ -1,4 +1,4 @@
-// 内置（非 GLB）摆件的程序化构建：滑索 + 三维区域。
+// 内置（非 GLB）摆件的程序化构建：滑索 + 三维区域 + 篮球架。
 //
 // 为什么走 builtin: URL：编辑器与游戏端都通过 AssetLoader.instantiate(url) 取模型，
 // 在这里加一个 builtin 分支，编辑器放置/存档/读档、游戏端重建**全部零改动**复用。
@@ -6,9 +6,14 @@
 // 滑索的几何约定（局部空间）：近端高柱在原点、向 +Z 方向 15m 处一根矮柱，
 // 钢索从 (0,9,0) 斜降到 (0,3.6,15)。端点存在 userData.__zipline 里（局部坐标），
 // 运行时用 localToWorld 换算成世界坐标；玩家可在索上任意上下移动（见 Game._updateZipline）。
+//
+// 篮球架的几何约定（局部空间）：原点在地面；立柱沿 +Y，篮板在 (0,3.4,-0.55)，
+// 篮筐在 (0,3.05,-0.9)；球场范围是以原点为心的单位圆盘（半径由 courtR 缩放），
+// 篮球初始点在 (0,0.13,-2.6)。参数存在 userData.__hoop 里（courtR 米数）。
 import * as THREE from 'three';
 
 export const ZIPLINE_URL = 'builtin:zipline';
+export const HOOP_URL = 'builtin:hoop';
 
 const ZIP_LEN = 15;    // 水平跨距（米）
 const ZIP_HI = 9;      // 近端柱高
@@ -23,7 +28,7 @@ export function getZiplines() {
   }
   return _zips;
 }
-export function clearBuiltinInstances() { _zips.length = 0; _zones.length = 0; }
+export function clearBuiltinInstances() { _zips.length = 0; _zones.length = 0; _hoops.length = 0; }
 
 // 两条线段间最近点投影（纯函数，供运行时定位 + 探针单测）。
 // 返回 { t: 0..1, x,y,z 投影点, dist: 玩家到线段距离 }
@@ -96,10 +101,11 @@ function buildZipline() {
   return g;
 }
 
-// 统一入口：kind ∈ {'zipline','zone'}
+// 统一入口：kind ∈ {'zipline','zone','hoop'}
 export function createBuiltin(kind) {
   if (kind === 'zipline') return buildZipline();
   if (kind === 'zone') return buildZone();
+  if (kind === 'hoop') return buildHoop();
   return new THREE.Group();
 }
 
@@ -151,4 +157,112 @@ function buildZone() {
 export function pointInZoneLocal(px, py, pz) {
   return Math.abs(px) <= ZONE_HALF.x && Math.abs(pz) <= ZONE_HALF.z
     && py >= ZONE_HALF.yMin && py <= ZONE_HALF.yMax;
+}
+
+// ---------------------------------------------------------------------------
+// 篮球架（builtin:hoop）：程序化立柱 + 篮板 + 篮筐 + 网 + 半透明球场范围圆盘。
+// 编辑器用属性面板的「球场半径」调 __hoop.courtR；圆盘运行时按 courtR 缩放。
+// 篮球实体与投篮判定条由 Basketball.js 负责，不在这里建（这里只管静态架体）。
+// ---------------------------------------------------------------------------
+export const HOOP_DEFAULT_R = 8;        // 默认球场半径（米）
+const HOOP_RIM_Y = 3.05;                // 篮筐高度（标准 3.05m）
+const HOOP_RIM_Z = -0.9;                // 篮筐相对原点的 Z（朝 -Z 伸出）
+
+const _hoops = [];
+export function getHoops() {
+  for (let i = _hoops.length - 1; i >= 0; i--) {
+    if (!_hoops[i] || !_hoops[i].parent) _hoops.splice(i, 1);
+  }
+  return _hoops;
+}
+
+function buildHoop() {
+  const g = new THREE.Group();
+  g.name = '篮球架';
+
+  const steel = new THREE.MeshStandardMaterial({ color: 0x9aa3ad, roughness: 0.5, metalness: 0.6 });
+  const boardMat = new THREE.MeshStandardMaterial({ color: 0xeef2f6, roughness: 0.5, metalness: 0.05,
+    transparent: true, opacity: 0.85, side: THREE.DoubleSide });
+  const rimMat = new THREE.MeshStandardMaterial({ color: 0xe0632a, roughness: 0.4, metalness: 0.5 });
+  const netMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8 });
+
+  // 底座（贴地圆盘）
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.65, 0.18, 12), steel);
+  base.position.y = 0.09;
+  g.add(base);
+  // 立柱
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, HOOP_RIM_Y + 0.5, 10), steel);
+  pole.position.y = (HOOP_RIM_Y + 0.5) / 2;
+  g.add(pole);
+  // 横臂：从立柱顶端伸向 -Z
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 1.05), steel);
+  arm.position.set(0, HOOP_RIM_Y + 0.42, -0.47);
+  g.add(arm);
+  // 篮板
+  const board = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.05, 0.06), boardMat);
+  board.position.set(0, HOOP_RIM_Y + 0.4, -0.55);
+  g.add(board);
+  // 篮板内框（三条线，底边与篮筐对齐）
+  const inner = [
+    -0.3, HOOP_RIM_Y + 0.6, -0.585, 0.3, HOOP_RIM_Y + 0.6, -0.585,
+    -0.3, HOOP_RIM_Y + 0.6, -0.585, -0.3, HOOP_RIM_Y + 0.05, -0.585,
+    0.3, HOOP_RIM_Y + 0.6, -0.585, 0.3, HOOP_RIM_Y + 0.05, -0.585,
+    -0.3, HOOP_RIM_Y + 0.05, -0.585, 0.3, HOOP_RIM_Y + 0.05, -0.585,
+  ];
+  const ig = new THREE.BufferGeometry();
+  ig.setAttribute('position', new THREE.Float32BufferAttribute(inner, 3));
+  g.add(new THREE.LineSegments(ig, new THREE.LineBasicMaterial({ color: 0xe0632a })));
+  // 篮筐（圆环，水平）
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.23, 0.022, 6, 20), rimMat);
+  rim.position.set(0, HOOP_RIM_Y, HOOP_RIM_Z);
+  rim.rotation.x = Math.PI / 2;
+  g.add(rim);
+  // 网（8 根斜线）
+  const netPts = [];
+  for (let i = 0; i < 8; i++) {
+    const a = i / 8 * Math.PI * 2;
+    const x = Math.cos(a) * 0.225, z = Math.sin(a) * 0.225;
+    netPts.push(x, HOOP_RIM_Y, HOOP_RIM_Z + z, x * 0.55, HOOP_RIM_Y - 0.38, HOOP_RIM_Z + z * 0.55);
+  }
+  const ng = new THREE.BufferGeometry();
+  ng.setAttribute('position', new THREE.Float32BufferAttribute(netPts, 3));
+  g.add(new THREE.LineSegments(ng, netMat));
+
+  // 球场范围：单位半径圆盘 + 描边，运行时按 courtR 缩放（只缩放 X/Z）
+  const court = new THREE.Group();
+  court.name = '篮球场范围';
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(1, 40), new THREE.MeshBasicMaterial({
+    color: 0x2f6b5f, transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide,
+  }));
+  disc.rotation.x = -Math.PI / 2;
+  disc.position.y = 0.02;
+  const edge = new THREE.LineLoop(
+    new THREE.BufferGeometry().setFromPoints(
+      Array.from({ length: 40 }, (_, i) => new THREE.Vector3(Math.cos(i / 40 * Math.PI * 2), 0.03, Math.sin(i / 40 * Math.PI * 2)))),
+    new THREE.LineBasicMaterial({ color: 0x8fd8b0, transparent: true, opacity: 0.7 }),
+  );
+  court.add(disc, edge);
+  g.add(court);
+
+  g.traverse((o) => { if (o.isMesh && o !== disc) { o.castShadow = true; o.receiveShadow = true; } });
+
+  // 篮筐世界坐标由运行时 localToWorld 换算；篮球初始点也存局部坐标
+  g.userData.__hoop = {
+    rim: new THREE.Vector3(0, HOOP_RIM_Y, HOOP_RIM_Z),
+    ballStart: new THREE.Vector3(0, 0.13, -2.6),
+    courtR: HOOP_DEFAULT_R,
+    courtGroup: court,
+  };
+  _hoops.push(g);
+  return g;
+}
+
+// 应用球场半径（编辑器与游戏端共用）：只缩放圆盘 X/Z，不动架体。
+export function applyHoopRadius(model, radius) {
+  if (!model || !model.userData || !model.userData.__hoop) return;
+  const r = Number(radius);
+  const safe = Number.isFinite(r) ? Math.max(2, Math.min(40, r)) : HOOP_DEFAULT_R;
+  const h = model.userData.__hoop;
+  h.courtR = safe;
+  if (h.courtGroup) h.courtGroup.scale.set(safe, 1, safe);
 }

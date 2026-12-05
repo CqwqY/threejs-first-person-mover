@@ -22,9 +22,8 @@ import { createVehicle } from '../world/Vehicle.js';
 import { createTeacherBoss } from '../world/TeacherBoss.js';
 import { createPaperGlider } from '../world/PaperGlider.js';
 import { createMerchant } from '../world/Merchant.js';
+import { createBasketball } from '../world/Basketball.js';
 import { createShopPanel } from '../ui/ShopPanel.js';
-import { createLeafFarm } from '../world/LeafFarm.js';
-import { createLeafPanel } from '../ui/LeafPanel.js';
 import { loadWallet, buyItem, addCoins, rewardBossKill, redeemCode, SHOP_ITEMS, setCatalog, furnitureNames, migrateFurnitureToBag, itemByName, isOwned } from '../player/Shop.js';
 import { buildEditorBuildings, buildEditorLights, fetchRemoteScene, setEditorSceneVisible, optimizeEditorScene, syncFakeWindowEnvs, getEditorSceneRoots } from '../world/EditorBuildings.js';
 import { updateLod } from '../world/Lod.js';
@@ -391,6 +390,17 @@ export class Game {
     // 本地玩家逻辑
     this.localPlayer = new LocalPlayer(this.camera, this.input, this.localState, this.colliders);
 
+    // ---- 投篮玩法：在篮球架球场范围内按住跳键蓄力、松手出手 ----
+    // 纯客户端（球不联机），只读 localState / input；蓄力时临时调小重力、松手必定恢复。
+    this.basketball = createBasketball(this.scene, {
+      getPlayer: () => this.localState,
+      getCamera: () => this.camera,
+      input: this.input,
+      getPhysics: () => this.localPlayer && this.localPlayer.physics,
+      onToast: (m) => this._toast(m),
+      isEnabled: () => !this._combat && !this._dead && !this._soul && !!this.localState,
+    });
+
     // ---- 场地边界（空气墙）----
     // boundary 由编辑器「边界」模式调、随场景 JSON 一起保存；这里默认用地面范围，
     // 拉到远程场景后 _applyBoundary 会覆盖它。注意必须在 localPlayer 建好之后同步一次。
@@ -750,8 +760,6 @@ export class Game {
       if (e.code !== Config.PICKUP_KEY) return;
       if (isEditableTarget(document.activeElement)) return;
       if (this._pickupTarget) { e.preventDefault(); this._pickupNearest(); return; }
-      // 没有掉落物时，E 用来捡脚边的落叶（自动吸取未解锁时）
-      if (this.leafFarm && this._leafTool === 'hand' && this._pickLeafByAim(0, 0)) e.preventDefault();
     });
     this.merchant.onRange((r) => { this._merchantNear = !!r; });
     // 商店面板：「道具 / 家具」两个标签页同处一个「小满的杂货铺」弹层（不再分两个入口/两个按钮）
@@ -767,29 +775,6 @@ export class Game {
     this.shop.setState(() => loadWallet(this._profile));
     // 学币不再单独挂一块牌：余额并进校卡（小牌右端 + 展开后资料里的一行），顶部只留校卡一个入口。
     this._refreshCoins();
-
-    // ---- 落叶增量玩法：刷叶 → 挎包 → 卖学币 → 升级 ----
-    // 纯客户端：落叶不联机（各捡各的），收益走 Shop.addCoins（已有云同步）。
-    this.leafFarm = createLeafFarm(this.scene, {
-      getPlayer: () => this.localState,
-      getBoundary: () => this.boundary,
-      getProfile: () => this._profile,
-      onToast: (m) => this._toast(m),
-      onCoins: () => this._refreshCoins(),
-      getTool: () => this._leafTool,
-    });
-    this.leafPanel = createLeafPanel({
-      farm: this.leafFarm,
-      getCoins: () => loadWallet(this._profile).coins,
-      openShop: () => this.shop.toggle(),
-    });
-    // Z 打开挎包（建造模式不用 Z，无冲突）
-    window.addEventListener('keydown', (e) => {
-      if (e.code !== 'KeyZ' || e.repeat) return;
-      if (isEditableTarget(document.activeElement)) return;
-      if (this.shop.isOpen()) return;
-      this.leafPanel.toggle();
-    });
 
     // ---- 玩家建造（教学楼）：买过的教学楼才能摆，联机共享 + 限流防爆 ----
     const shopBase = Config.RELAY_URL.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:');
@@ -919,21 +904,11 @@ export class Game {
       if (this._gatlingOn) { this._gatlingHeld = true; return; }
       if (this._ctrlOn) { this._fireCtrlGun(); return; }
       if (this._tryKickProp()) return; // 准星对着物理道具时，左键优先踢它
-      // 落叶工具：装备了钉耙/扫把时左键按住扫；徒手时准星点叶子（一次一片）
-      if (this.leafFarm && !this._combat) {
-        if (this._leafTool !== 'hand') {
-          this._leafSweepHeld = true;
-          this.leafFarm.updateToolHeld(0, true); // 立刻扫一次（不等下一帧）
-          return;
-        }
-        if (this._pickLeafByAim()) return;
-      }
       this._primaryAttack();
     });
     window.addEventListener('mouseup', (e) => {
       if (e.button !== 0) return;
       this._gatlingHeld = false;
-      this._leafSweepHeld = false;
     });
 
     // 本地可拾取的「生成物品」发光道具
@@ -988,8 +963,6 @@ export class Game {
     this._trainLocal = false;   // 训练场本机兜底：隐藏大厅玩家 + 暂停自身状态上报
     this._trainBest = { meteor: null, grapple: null }; // 本机训练场最高记录
     this._soul = null;          // P 键灵魂出窍：{ x, y, z, yaw, pitch }，null 表示未出窍
-    this._leafTool = 'hand';    // 落叶工具：hand / rake / broom（由技能槽切换）
-    this._leafSweepHeld = false; // 攻击键按住状态（工具扫落叶）
     this._drops = [];           // 丢在地上的物品 { id, item, x,y,z,vx,vy,vz, resting, life, mesh, label }
     this._dropSeq = 0;          // 本机丢弃物自增序号（拼出全场唯一的掉落物 id，供拾取同步）
     this._pickupTarget = null;  // 当前可拾取的掉落物（离得最近那一件），null 表示够不到
@@ -2740,18 +2713,9 @@ export class Game {
       // 开了加特林就改成按住持续扫射（松手停火）
       if (this._gatlingOn) { this._gatlingHeld = true; return; }
       if (this._ctrlOn) { this._fireCtrlGun(); return; }
-      // 落叶工具：装备时按住扫；徒手时点屏幕中心那片（手机准星在中心）
-      if (this.leafFarm && !this._combat) {
-        if (this._leafTool !== 'hand') {
-          this._leafSweepHeld = true;
-          this.leafFarm.updateToolHeld(0, true);
-          return;
-        }
-        if (this._pickLeafByAim(0, 0)) return;
-      }
       this._primaryAttack();
     });
-    const atkRelease = () => { this._gatlingHeld = false; this._leafSweepHeld = false; };
+    const atkRelease = () => { this._gatlingHeld = false; };
     el.addEventListener('pointerup', atkRelease);
     el.addEventListener('pointercancel', atkRelease);
     document.body.appendChild(el);
@@ -2891,24 +2855,6 @@ export class Game {
       this._updateMerchantHint();
     });
     document.body.appendChild(el);
-    // 落叶挎包入口：就在商人按钮上方，靠近小满时一起显隐（卖叶子要当面卖）
-    const leafBtn = document.createElement('div');
-    leafBtn.className = 'kui-btn';
-    leafBtn.style.cssText =
-      'position:fixed;left:50%;transform:translateX(-50%);z-index:62;display:none;cursor:pointer;' +
-      'bottom:calc(env(safe-area-inset-bottom, 0px) + 17% + 42px);' +
-      'min-width:clamp(66px,18vmin,104px);box-sizing:border-box;text-align:center;' +
-      'padding:clamp(4px,1.4vmin,6px) clamp(9px,2.6vmin,14px);' +
-      'user-select:none;-webkit-user-select:none;touch-action:none;';
-    leafBtn.textContent = '落叶挎包 (Z)';
-    leafBtn.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (this.leafPanel) this.leafPanel.open();
-      this._updateMerchantHint();
-    });
-    document.body.appendChild(leafBtn);
-    this._leafHint = leafBtn;
     return el;
   }
 
@@ -2966,8 +2912,6 @@ export class Game {
 
   // 捡起当前目标掉落物：进背包、有空槽就装备上，然后通知同场其他人把它移除
   _pickupNearest() {
-    // 没有掉落物目标时，手机拾取键也用来捡落叶（与 E 键兜底一致）
-    if (!this._pickupTarget && this.leafFarm && this._leafTool === 'hand') { this._pickLeafByAim(0, 0); return; }
     const d = this._pickupTarget;
     if (!d) return;
     const i = this._drops.indexOf(d);
@@ -3041,7 +2985,6 @@ export class Game {
     if (this._merchantHintShown === show) return;
     this._merchantHintShown = show;
     this._merchantHint.style.display = show ? '' : 'none';
-    if (this._leafHint) this._leafHint.style.display = show ? '' : 'none';
   }
 
   // 购买：道具永久进背包+技能槽；家具(building)只进 owned（摆放额度），不进背包/技能槽
@@ -5421,21 +5364,6 @@ export class Game {
           label: '建造锤',
           run: () => { if (this._buildTool) this._buildTool.toggle(); },
         };
-      case 'leafTool': {
-        // 落叶工具：按技能键切换当前工具（按住攻击键扫）。再按一次切回徒手。
-        const tool = String(eff.tool || 'rake');
-        const label = tool === 'broom' ? '扫把' : '钉耙';
-        return {
-          label,
-          noCd: true,
-          run: () => {
-            this._leafTool = (this._leafTool === tool) ? 'hand' : tool;
-            this._toast(this._leafTool === 'hand'
-              ? '已切回徒手（准星点叶子，一次一片）'
-              : '已装备' + label + '（按住攻击键扫落叶）');
-          },
-        };
-      }
       case 'spawnball':
         return {
           label: '充气足球',
@@ -5940,23 +5868,6 @@ export class Game {
   // 纸飞机滑行：接管视角 + 驱动模块。
   //   · 触发/退出都走 Input.consumeJump 的一次性队列，按住空格不会反复触发。
   //   · 相机：第一人称机位在机身上方，朝向跟鼠标；第三人称时也用这个机位（能看到整架飞机）。
-  // 徒手捡叶：准星射线打叶面，命中最近的一片就收（手机点屏幕对应点走同一条）。
-  // 只在徒手模式调用；工具模式走按住扫。射线 far 限 4m，避免隔空捡对面的叶子。
-  _pickLeafByAim(ndcX = 0, ndcY = 0) {
-    if (!this.leafFarm || !this.camera) return false;
-    const meshes = this.leafFarm.pickables();
-    if (!meshes.length) return false;
-    if (!this._leafRay) this._leafRay = new THREE.Raycaster();
-    this._leafRay.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
-    this._leafRay.far = 4;
-    const hits = this._leafRay.intersectObjects(meshes, false);
-    if (!hits.length) return false;
-    // 命中 mesh 可能是叶子本体（中脉是子物体，这里只 intersect 本体，不会混）
-    const leaf = this.leafFarm.leafFromMesh(hits[0].object);
-    if (!leaf) return false;
-    return this.leafFarm.pickupOne(leaf);
-  }
-
   _updatePaperGlider(dt) {
     const g = this.glider;
     const lp = this.localPlayer;
@@ -8674,11 +8585,8 @@ export class Game {
       this._updateVehicle(dt);
       this._updateRace(); // 校园狂飙：按顺序过门计圈（不在对战中才跑）
       this._updatePickups(dt);
-      if (this.leafFarm) {
-        this.leafFarm.update(dt); // 落叶刷新/假物理飘落（纯客户端，不联机）
-        // 工具按住扫：PC 鼠标左键 / 手机攻击键都置 _leafSweepHeld
-        if (this._leafSweepHeld && this._leafTool !== 'hand') this.leafFarm.updateToolHeld(dt, true);
-      }
+      // 投篮：球场内按住跳键蓄力（减慢下落）/ 松手出手 + 判定条游标
+      if (this.basketball) this.basketball.update(dt);
       // 商人小满：靠近显隐「找小满买东西」按钮
       this._updateMerchant(dt);
       // 传送门 / 老师 Boss：倒计时、追击、弹幕与 UI
