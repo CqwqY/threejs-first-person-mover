@@ -35,18 +35,19 @@ building(12,6,6);
 // 矮灌木：无标记，不该被索引
 const bush=new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshBasicMaterial());
 bush.position.set(0,0.5,0); scene.add(bush);
-// editor 摆放楼：在 shared-buildings 组，高度够
-const placedGroup=new THREE.Group(); placedGroup.name='shared-buildings'; scene.add(placedGroup);
+// 游戏端真实建筑：直接挂 scene 的 holder，通过 getRoots 注入（不在 shared-buildings 组！）
+const holder=new THREE.Group(); holder.position.set(4,0,-6); scene.add(holder);
 const pl=new THREE.Mesh(new THREE.BoxGeometry(3,7,3), new THREE.MeshBasicMaterial());
-pl.position.set(4,3.5,-6); placedGroup.add(pl);
+pl.position.y=3.5; holder.add(pl);
+const roots=[holder];
 
-const idx = createMapIndex(scene, { getPlayer:()=>({x:0,y:1.6,z:0}), getCamera:()=>null });
+const idx = createMapIndex(scene, { getPlayer:()=>({x:0,y:1.6,z:0}), getCamera:()=>null, getRoots:()=>roots });
 
 console.log('== MapIndex 渗透测试 ==');
 const nodes = idx.getIndex();
 ok(nodes.length===3, '索引出 3 栋非平地楼房（2标记+1editor高物件），矮灌木被排除 → 实际='+nodes.length);
 ok(nodes.every(n=>n.h>=3), '所有节点高度>=3m');
-ok(nodes.some(n=>n.kind==='placed'), 'editor shared-buildings 的楼被收进来');
+ok(nodes.some(n=>n.kind==='placed'), '游戏端 holder root 的高楼被收进来');
 ok(!nodes.some(n=>n.kind==='building'&&n.x===0), '原点矮灌木未被误索引');
 const grid = idx.getNavGrid(2);
 ok(grid.blocked.length===grid.cols*grid.rows, '网格尺寸自洽');

@@ -409,6 +409,9 @@ export class Game {
     this.mapIndex = createMapIndex(this.scene, {
       getPlayer: () => this.localState,
       getCamera: () => this.camera,
+      // 游戏端建筑 holder 由 EditorBuildings 直接挂 scene，不在 shared-buildings 组里
+      getRoots: getEditorSceneRoots,
+      onToggle: (n) => this._toast(n < 0 ? '地图索引已关闭' : '地图索引已开启 · 追踪到 ' + n + ' 栋楼房'),
     });
     // 暴露给控制台/未来 NPC 模块：mapIndex.getIndex() 取楼房索引、getNavGrid() 取 2D 可走性网格
     window.__MAP_INDEX__ = this.mapIndex;

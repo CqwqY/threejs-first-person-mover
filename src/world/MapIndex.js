@@ -20,7 +20,7 @@ const CANVAS_SIZE = 300;        // 地图边长（CSS 像素）
 
 export function createMapIndex(scene, opts = {}) {
   ensureTheme();
-  const { getPlayer = () => null, getCamera = () => null } = opts;
+  const { getPlayer = () => null, getCamera = () => null, getRoots = () => [] } = opts;
 
   let open = false;             // I 键开关
   let navNodes = [];            // [{ id, kind, x, z, minX, maxX, minZ, maxZ, yMin, yMax, h }]
@@ -37,7 +37,7 @@ export function createMapIndex(scene, opts = {}) {
     mapCanvas.height = CANVAS_SIZE * dpr;
     mapCanvas.style.cssText =
       'position:fixed;top:calc(env(safe-area-inset-top,0px) + 12px);right:12px;' +
-      'width:' + CANVAS_SIZE + 'px;height:' + CANVAS_SIZE + 'px;z-index:9100;' +
+      'width:' + CANVAS_SIZE + 'px;height:' + CANVAS_SIZE + 'px;z-index:10500;' +
       'display:none;border-radius:12px;box-shadow:0 4px 24px rgba(0,0,0,.5);' +
       'pointer-events:none;user-select:none;background:rgba(12,18,28,.82);';
     document.body.appendChild(mapCanvas);
@@ -79,14 +79,15 @@ export function createMapIndex(scene, opts = {}) {
         if (box) addNode(box, 'b' + (i++), (o.userData.navBlock.kind) || 'building');
       }
     });
-    // 2) editor 摆放的 shared-buildings：按高度筛选（没有标记也能收进来）
-    const placed = scene.getObjectByName('shared-buildings');
-    if (placed) {
-      for (const child of placed.children) {
-        if (child.userData && child.userData.navBlock) continue; // 已在上面收过，避免重复
-        const box = boxOfNode(child);
-        if (box) addNode(box, 'p' + (i++), 'placed');
-      }
+    // 2) 游戏端真实场景：编辑器建筑是直接挂 scene 的 holder（由 Game 注入 getEditorSceneRoots），
+    //    ⚠ 不在 shared-buildings 组里（那只是建造工具预览用的）——这里按高度筛选真实楼房。
+    //    每次 reindex 现取 roots，在线拉取场景重建后也能拿到最新的那批 holder。
+    const roots = getRoots();
+    for (const holder of roots) {
+      if (!holder || !holder.parent) continue;  // 已被移除的旧 holder 跳过
+      if (holder.userData && holder.userData.navBlock) continue; // 已在上面收过，避免重复
+      const box = boxOfNode(holder);
+      if (box) addNode(box, 'p' + (i++), 'placed');
     }
   }
 
@@ -182,7 +183,14 @@ export function createMapIndex(scene, opts = {}) {
     ensureCanvas();
     open = !open;
     mapCanvas.style.display = open ? 'block' : 'none';
-    if (open) { dirty = true; draw(); }
+    if (open) {
+      dirty = true;
+      reindex();
+      draw();
+      if (opts.onToggle) opts.onToggle(navNodes.length);
+    } else if (opts.onToggle) {
+      opts.onToggle(-1); // -1 = 关闭
+    }
   }
 
   function update() {
