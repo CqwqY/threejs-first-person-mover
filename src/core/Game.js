@@ -908,10 +908,15 @@ export class Game {
     });
 
     // 上楼路径录制：I 键开关（打开=开始录制，再按=结束保存；走一遍楼梯即可）
+    // Shift+I = 清空所有已录路径（不用开控制台）
     window.addEventListener('keydown', (e) => {
       if (e.code !== Config.MAP_KEY) return;
       if (isEditableTarget(document.activeElement)) return;
       if (e.repeat) return;
+      if (e.shiftKey) {
+        this.mapIndex.clearPaths();
+        return;
+      }
       this.mapIndex.toggle();
     });
 
