@@ -24,6 +24,7 @@ import { createPaperGlider } from '../world/PaperGlider.js';
 import { createMerchant } from '../world/Merchant.js';
 import { createBasketball } from '../world/Basketball.js';
 import { createMapIndex } from '../world/MapIndex.js';
+import { setUnlitTreeBrightness } from '../world/AssetLoader.js';
 import { createShopPanel } from '../ui/ShopPanel.js';
 import { loadWallet, buyItem, addCoins, rewardBossKill, redeemCode, SHOP_ITEMS, setCatalog, furnitureNames, migrateFurnitureToBag, itemByName, isOwned } from '../player/Shop.js';
 import { buildEditorBuildings, buildEditorLights, fetchRemoteScene, setEditorSceneVisible, optimizeEditorScene, syncFakeWindowEnvs, getEditorSceneRoots } from '../world/EditorBuildings.js';
@@ -1933,6 +1934,9 @@ export class Game {
     this._sun.intensity = this._dayBaseSun * sunUp;
     this._ambient.intensity = this._dayBaseAmbient * (na + (1 - na) * sunUp);
     this._hemi.intensity = this._dayBaseHemi * (nh + (1 - nh) * sunUp);
+    // 贴图树是 unlit（GLB 无 NORMAL 不能转 PBR）：手动按日照调明度，
+    // 夜里压到 ~0.42 但保留轮廓，白天 1.0 原色 —— 不再"神秘地一直亮着"。
+    setUnlitTreeBrightness(0.42 + 0.58 * sunUp);
     // 兜底背景色日落后压暗（时段天空球壳正常覆盖时看不见它）；
     // 给个下限，天空贴图加载失败时夜里也不至于整屏纯黑。
     if ('backgroundIntensity' in this.scene) {

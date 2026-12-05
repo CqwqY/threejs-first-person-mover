@@ -56,46 +56,43 @@ function resolveUrl(url) {
 //   ② 有**骨骼**的模型不能合并：mergeStaticMeshes 内部已整体跳过（连同"清空气节点"，
 //      否则末端骨头会被当成空节点删掉）。
 //   这两类模型本来就只有几个网格，收益为 0，风险却是满的。
-// 把 GLB 的 unlit 材质转成受光照的 MeshStandardMaterial（保留贴图/透明/alphaTest）。
-// ⚠ 只对树类模型调用：其它 unlit 模型可能是刻意不受光的特效，一刀切会改坏。
-//   贴图树用的是 KHR_materials_unlit → GLTFLoader 生成 MeshBasicMaterial，夜里不随光照变暗。
-export function convertUnlitToLit(gltf, url) {
+// 未 lit 树的昼夜亮度同步。
+// ⚠ 贴图树 GLB 用 KHR_materials_unlit 且**没有 NORMAL 顶点属性**（导出时省了），
+//   不能转 MeshStandardMaterial —— 没法线 → 光照算出来全黑，白天也黑。
+//   正确做法：保留 MeshBasicMaterial（unlit），由昼夜循环手动调 material.color 明度。
+const _unlitTrees = new Map();       // mat → baseColor:Color（共享材质只登记一次）
+let _treeBrightness = 1;
+
+export function registerUnlitTrees(gltf, url) {
   const u = String(url || '');
   if (!/tree|树|beech|hornbeam|spruce/i.test(u)) return 0;
   const scene = gltf && gltf.scene;
   if (!scene) return 0;
-  const converted = new Map(); // 旧材质 → 新材质，共享同一材质的网格复用
   let n = 0;
   scene.traverse((o) => {
     if (!o.isMesh || !o.material) return;
     const list = Array.isArray(o.material) ? o.material : [o.material];
-    const mapped = list.map((mat) => {
-      if (!mat || !mat.isMeshBasicMaterial) return mat;
-      let lit = converted.get(mat);
-      if (!lit) {
-        lit = new THREE.MeshStandardMaterial({
-          color: mat.color ? mat.color.clone() : new THREE.Color(0xffffff),
-          map: mat.map || null,
-          transparent: !!mat.transparent,
-          opacity: mat.opacity != null ? mat.opacity : 1,
-          alphaTest: mat.alphaTest || 0,
-          side: mat.side,
-          depthWrite: mat.depthWrite,
-          roughness: 1,
-          metalness: 0,
-          alphaMap: mat.alphaMap || null,
-        });
-        // 双面未 lit 的树叶转受光后仍要双面（否则从背面看整棵树消失）
-        lit.side = mat.side != null ? mat.side : THREE.DoubleSide;
-        lit.needsUpdate = true;
-        converted.set(mat, lit);
+    for (const mat of list) {
+      if (!mat || !mat.isMeshBasicMaterial) continue;
+      if (!_unlitTrees.has(mat)) {
+        // 记基准色（Basic 的 color 通常白，乘贴图）；base 用副本，避免被后续亮度调整污染
+        _unlitTrees.set(mat, mat.color ? mat.color.clone() : new THREE.Color(1, 1, 1));
         n++;
       }
-      return lit;
-    });
-    o.material = Array.isArray(o.material) ? mapped : mapped[0];
+    }
   });
+  // 注册完立刻应用当前亮度（可能在夜晚加载的树）
+  setUnlitTreeBrightness(_treeBrightness);
   return n;
+}
+
+// 由 Game 昼夜循环调用：k=1 白天原色，k<1 变暗（0.35 夜里仍有轮廓）
+export function setUnlitTreeBrightness(k) {
+  const v = Number.isFinite(k) ? Math.min(1, Math.max(0.15, k)) : 1;
+  _treeBrightness = v;
+  for (const [mat, c] of _unlitTrees) {
+    mat.color.setRGB(c.r * v, c.g * v, c.b * v);
+  }
 }
 
 export function optimizeLoadedModel(gltf, url) {
@@ -130,9 +127,9 @@ function loadGLB(rawUrl) {
   const promise = new Promise((resolve, reject) => {
     // 解析完立刻合并同材质小网格（缓存的是合并后的原型，之后每个实例都是它的克隆）
     const ok = (gltf) => {
-      // 贴图树等 GLB 带 KHR_materials_unlit → GLTFLoader 给 MeshBasicMaterial，
-      // 完全不受光照（夜里别的都黑了树还亮着）。只对树类模型转受光材质，避免影响故意 unlit 的特效。
-      convertUnlitToLit(gltf, url);
+      // 贴图树 GLB 带 KHR_materials_unlit（无 NORMAL），保留 Basic 材质，
+      // 登记到昼夜亮度表，由 Game 的昼夜循环手动调暗（不能转 PBR，否则白天全黑）。
+      registerUnlitTrees(gltf, url);
       optimizeLoadedModel(gltf, url);
       resolve(gltf);
     };
