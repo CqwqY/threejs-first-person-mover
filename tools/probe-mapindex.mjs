@@ -21,8 +21,11 @@ tri(c,1, 0,0,0, 10,0,0, 10,0,10); tri(c,1, 0,0,0, 10,0,10, 0,0,10);
 tri(c,1, 0,4,0, 6,4,0, 6,4,6); tri(c,1, 0,4,0, 6,4,6, 0,4,6);
 // 三楼：y=8，x/z 0..4
 tri(c,1, 0,8,0, 4,8,0, 4,8,4);
-// 楼梯斜面：ny=0.6，从 y=0 到 y=4（x 1..3）
-tri(c,0.6, 1,0,1, 3,4,1, 3,4,3);
+// 楼梯斜面：ny=0.6，从 y=0 到 y=4（x 1..3），三角形要够大
+tri(c,0.6, 1,0,1, 5,4,1, 5,4,5);
+tri(c,0.6, 1,0,1, 5,4,5, 1,0,5);
+// 假斜面：普通模型的小碎面（ny=0.5，高度0→0.2，面积极小）→ 必须被过滤
+for(let i=0;i<20;i++) tri(c,0.5, i*0.1,0,0, i*0.1+0.05,0.2,0, i*0.1+0.05,0.2,0.05);
 c.triCount = c.normals.length/3;
 c.positions = new Float32Array(c.positions); c.normals = new Float32Array(c.normals);
 
@@ -33,7 +36,7 @@ ok(data.levels.length===3, '提取出 3 个可行走层（地面/二楼/三楼�
 ok(data.levels[0].y===0 && Math.abs(data.levels[1].y-4)<1e-4 && Math.abs(data.levels[2].y-8)<1e-4, '层高正确 0/4/8');
 ok(data.levels[1].tris===2 && data.levels[2].tris===1, '各层三角形数正确');
 ok(data.ramps.length===1, '提取出 1 处上楼区（斜面）');
-ok(Math.abs(data.ramps[0].yLow-0)<1e-4 && Math.abs(data.ramps[0].yHigh-4)<1e-4, '上楼区连接高度 0→4');
+ok(data.ramps[0] && Math.abs(data.ramps[0].yLow-0)<1e-4 && Math.abs(data.ramps[0].yHigh-4)<1e-4, '上楼区连接高度 0→4（小碎面被过滤）');
 ok(data.ramps[0].fromLevel===0 && data.ramps[0].toLevel===1, '上楼区层索引 L0→L1');
 // 网格：地面层可走格应在范围内，二楼范围小
 const g0=idx.getNavGrid({cell:1,level:0});
@@ -57,6 +60,16 @@ ok(idx.getIndex().levels.length===before,'getIndex 返回拷贝');
 const src=fs.readFileSync('src/world/MapIndex.js','utf8');
 ok(/let open = false/.test(src)&&/let levels = \[\]/.test(src)&&/let dirty = true/.test(src),'状态字段给初值');
 ok(!/\.catch\(\s*\(\)\s*=>\s*\{\s*\}/.test(src),'无空 catch');
+
+
+// convex 兜底：simple 碰撞体也能显出楼层
+const convex={type:'convex',vertices:[0,0,20, 6,0,20, 6,4,26, 0,4,20, 0,0,26, 6,0,26, 6,4,26, 0,4,26],maxY:4};
+const idx3=createMapIndex(null,{getColliders:()=>[convex]});
+ok(idx3.getIndex().levels.length>=1,'convex 盒碰撞也能生成可行走层（simple楼不漏）');
+// 颜色：可行走面灰、上楼区绿
+const msrc=src;
+ok(/fillStyle = 'rgba\(150,160,170,\.42\)'/.test(msrc),'可行走面=灰色');
+ok(/strokeStyle = '#5ce68a'/.test(msrc),'上楼区=绿色');
 
 console.log('\n结果: '+pass+' pass, '+fail+' fail');
 if(fail) process.exit(1);

@@ -17,6 +17,8 @@ const WALK_NY = 0.7;            // 朝上法线阈值：>0.7 算水平可行走�
 const RAMP_NY_MIN = 0.25;       // 斜面法线阈值：0.25~0.7 算楼梯/坡道
 const LEVEL_TOL = 0.5;          // 高度聚类容差（米）：y 差 <0.5 归为同一层
 const MIN_LAYER_Y = -1;         // 忽略地面以下
+const MIN_RAMP_TRI_AREA = 0.15; // 斜面单三角形最小 XZ 投影面积（㎡），滤掉模型细节斜面
+const MIN_RAMP_AREA = 1;        // 上楼区聚类后最小包围盒面积（㎡）
 
 export function createMapIndex(scene, opts = {}) {
   ensureTheme();
@@ -54,17 +56,36 @@ export function createMapIndex(scene, opts = {}) {
   }
 
   // ---------- 索引：从碰撞体三角汤提取多层可行走面 ----------
+  let trimeshCount = 0, convexCount = 0;
   function forEachTriangle(fn) {
     const colliders = getColliders() || [];
     for (const c of colliders) {
-      if (!c || c.type !== 'trimesh' || !c.positions || !c.normals) continue;
-      const pos = c.positions, nor = c.normals, n = c.triCount || Math.floor(pos.length / 9);
-      for (let t = 0; t < n; t++) {
-        const no = t * 3, po = t * 9;
-        fn(nor[no], nor[no + 1], nor[no + 2],
-           pos[po], pos[po + 1], pos[po + 2],
-           pos[po + 3], pos[po + 4], pos[po + 5],
-           pos[po + 6], pos[po + 7], pos[po + 8]);
+      if (!c) continue;
+      if (c.type === 'trimesh' && c.positions && c.normals) {
+        trimeshCount++;
+        const pos = c.positions, nor = c.normals, n = c.triCount || Math.floor(pos.length / 9);
+        for (let t = 0; t < n; t++) {
+          const no = t * 3, po = t * 9;
+          fn(nor[no], nor[no + 1], nor[no + 2],
+             pos[po], pos[po + 1], pos[po + 2],
+             pos[po + 3], pos[po + 4], pos[po + 5],
+             pos[po + 6], pos[po + 7], pos[po + 8]);
+        }
+      } else if (c.type === 'convex' && c.vertices) {
+        // 兜底：simple/convex 碰撞体没有三角面法线，但楼板/盒子的**顶面**可视为可行走面。
+        // 用凸包的 XZ 包围盒 + maxY 合成一张水平三角形，至少能让玩家所在楼层显示出来。
+        convexCount++;
+        const v = c.vertices;
+        let minX = INF, maxX = -INF, minZ = INF, maxZ = -INF;
+        for (let i = 0; i + 2 < v.length; i += 3) {
+          minX = Math.min(minX, v[i]); maxX = Math.max(maxX, v[i]);
+          minZ = Math.min(minZ, v[i + 2]); maxZ = Math.max(maxZ, v[i + 2]);
+        }
+        const y = c.maxY;
+        if (!Number.isFinite(y + minX + maxX + minZ + maxZ) || maxX - minX < 0.3 || maxZ - minZ < 0.3) return;
+        // 用 maxY 的水平面（法线朝上），覆盖包围盒
+        fn(0, 1, 0, minX, y, minZ, maxX, y, minZ, maxX, y, maxZ);
+        fn(0, 1, 0, minX, y, minZ, maxX, y, maxZ, minX, y, maxZ);
       }
     }
   }
@@ -85,6 +106,8 @@ export function createMapIndex(scene, opts = {}) {
     dirty = false;
     levels = [];
     ramps = [];
+    trimeshCount = 0;
+    convexCount = 0;
     bounds = { minX: INF, maxX: -INF, minZ: INF, maxZ: -INF };
 
     const levelBuckets = [];
@@ -106,9 +129,12 @@ export function createMapIndex(scene, opts = {}) {
         bucket.ySum += y;
         boxOf(bucket, ax, ay, az, bx, by, bz, cx, cy, cz);
       } else if (absNy > RAMP_NY_MIN && absNy <= WALK_NY) {
-        // 斜面 = 楼梯/坡道，聚类到 (yLow, yHigh)
+        // 斜面候选 = 楼梯/坡道。⚠ 大量普通模型（人/椅/洗衣机）也有斜面法线，
+        //   必须用「投影面积 + 高度跨度」过滤，否则扫出成千上万假上楼区。
         const yLow = Math.min(ay, by, cy), yHigh = Math.max(ay, by, cy);
-        if (yHigh < MIN_LAYER_Y) return;
+        if (yHigh < MIN_LAYER_Y || (yHigh - yLow) < 0.3) return; // 高度跨度至少 0.3m
+        const projArea = Math.abs((bx - ax) * (cz - az) - (cx - ax) * (bz - az)) / 2;
+        if (projArea < MIN_RAMP_TRI_AREA) return; // 单三角形投影面积太小 → 模型细节，不是楼梯
         let bucket = rampBuckets.find((b) =>
           Math.abs(b.yLow - yLow) <= LEVEL_TOL && Math.abs(b.yHigh - yHigh) <= LEVEL_TOL);
         if (!bucket) { bucket = newBox({ yLow, yHigh }); rampBuckets.push(bucket); }
@@ -124,13 +150,23 @@ export function createMapIndex(scene, opts = {}) {
       }))
       .filter((l) => l.tris > 0 && l.area > 0.01)
       .sort((a, b) => a.y - b.y);
-    ramps = rampBuckets.filter((b) => b.tris > 0).map((b) => ({ ...b }));
+    // 聚类后总面积也要够（单个大斜面可能被拆成多三角形），否则是模型碎面
+    ramps = rampBuckets
+      .filter((b) => b.tris > 0 && (b.maxX - b.minX) * (b.maxZ - b.minZ) >= MIN_RAMP_AREA)
+      .map((b) => ({ ...b }));
 
-    // 每个上楼区记录连接的层索引（供 NPC 跨层寻路）
+    // 每个上楼区记录连接的层索引（供 NPC 跨层寻路）；
+    // 两端高度必须贴近某个可行走层（±1.2m），否则不算有效上楼通道。
+    const goodRamps = [];
     for (const r of ramps) {
-      r.fromLevel = nearestLevel(r.yLow);
-      r.toLevel = nearestLevel(r.yHigh);
+      const from = nearestLevel(r.yLow), to = nearestLevel(r.yHigh);
+      if (from < 0 || to < 0 || from === to) continue;
+      if (Math.abs(levels[from].y - r.yLow) > 1.2 || Math.abs(levels[to].y - r.yHigh) > 1.2) continue;
+      r.fromLevel = from;
+      r.toLevel = to;
+      goodRamps.push(r);
     }
+    ramps = goodRamps;
     if (bounds.minX >= INF) bounds = { minX: -30, maxX: 30, minZ: -30, maxZ: 30 };
   }
 
@@ -209,26 +245,26 @@ export function createMapIndex(scene, opts = {}) {
       ctx.setLineDash([]);
     }
 
-    // 当前层：实心可行走面
+    // 玩家所在层：灰色实心可行走面
     const layer = levels[show];
     if (layer) {
       const x0 = wx2px(layer.minX), y0 = wz2py(layer.minZ);
-      ctx.fillStyle = 'rgba(80,200,130,.38)';
+      ctx.fillStyle = 'rgba(150,160,170,.42)';
       ctx.fillRect(x0, y0, wx2px(layer.maxX) - x0, wz2py(layer.maxZ) - y0);
-      ctx.strokeStyle = '#7ee6a8';
+      ctx.strokeStyle = '#c8d0d8';
       ctx.lineWidth = 1.5;
       ctx.strokeRect(x0, y0, wx2px(layer.maxX) - x0, wz2py(layer.maxZ) - y0);
     }
 
-    // 上楼区域：洋红虚线框 + 层号
+    // 上楼区域：绿色虚线框 + 层号
     for (const r of ramps) {
       const x0 = wx2px(r.minX), y0 = wz2py(r.minZ);
-      ctx.strokeStyle = '#ff7ad9';
+      ctx.strokeStyle = '#5ce68a';
       ctx.lineWidth = 1.5;
       ctx.setLineDash([4, 2]);
       ctx.strokeRect(x0, y0, wx2px(r.maxX) - x0, wz2py(r.maxZ) - y0);
       ctx.setLineDash([]);
-      ctx.fillStyle = '#ffb3e6';
+      ctx.fillStyle = '#9bffbe';
       ctx.font = '10px system-ui,sans-serif';
       ctx.fillText('L' + r.fromLevel + '→L' + r.toLevel, x0 + 2, y0 + 10);
     }
@@ -271,7 +307,7 @@ export function createMapIndex(scene, opts = {}) {
       dirty = true;
       reindex();
       draw();
-      if (onToggle) onToggle({ levels: levels.length, ramps: ramps.length });
+      if (onToggle) onToggle({ levels: levels.length, ramps: ramps.length, trimesh: trimeshCount, convex: convexCount });
     } else if (onToggle) {
       onToggle(null);
     }
