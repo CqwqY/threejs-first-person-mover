@@ -398,7 +398,8 @@ export class Game {
       input: this.input,
       getPhysics: () => this.localPlayer && this.localPlayer.physics,
       onToast: (m) => this._toast(m),
-      isEnabled: () => !this._combat && !this._dead && !this._soul && !!this.localState,
+      isEnabled: () => !this._combat && !this._dead && !this._soul && !this._zip
+        && !(this.props && this.props.ridingBall) && !this._isBuildActive() && !!this.localState,
     });
 
     // ---- 场地边界（空气墙）----

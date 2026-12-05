@@ -40,7 +40,7 @@ ok(/shot\.t\s*>\s*1/.test(bb) && /shot\.t\s*=\s*2\s*-\s*shot\.t/.test(bb), '游�
 // Game 接入
 ok(/this\.basketball\s*=\s*createBasketball/.test(game), 'Game 创建投篮模块');
 ok(/this\.basketball\.update\(dt\)/.test(game), 'Game 主循环调用投篮更新');
-ok(!this === undefined || /getPhysics:\s*\(\)\s*=>\s*this\.localPlayer\s*&&\s*this\.localPlayer\.physics/.test(game), '注入玩家物理引用');
+ok(/getPhysics:\s*\(\)\s*=>\s*this\.localPlayer\s*&&\s*this\.localPlayer\.physics/.test(game), '注入玩家物理引用');
 
 console.log('== 篮球架摆件 ==');
 ok(/export const HOOP_URL\s*=\s*'builtin:hoop'/.test(builtins), 'builtin:hoop 注册');
