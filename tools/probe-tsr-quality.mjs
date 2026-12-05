@@ -80,12 +80,12 @@ ok(!/loY = min\(mnY/.test(frag) && !/hiY = max\(mxY/.test(frag),
   '旧的并集放宽写法已移除');
 ok(/uFeedback/.test(frag) && /clamp\(uFeedback, uHistoryMin, uHistoryMax\)/.test(frag),
   '反馈权重由 JS 传入并夹在护栏内');
-ok(/clipDist = length\(hY - cY\)/.test(frag) && /clipDist \* 5\.0/.test(frag),
-  '颜色置信按裁剪距离算（不匹配时归零，压虚影）');
+ok(/clipDist = length\(hY - cY\)/.test(frag) && /smoothstep\(0\.12, 0\.28, clipDist\)/.test(frag),
+  '颜色置信宽平台+窄过渡（小抖动不闪，大偏差归零压虚影）');
 ok(!/max\(colorConf/.test(frag), 'colorConf 无地板，可归零');
 ok(/linPrev = \(uNear \* uFar\)/.test(frag) && /h\.a \* h\.a/.test(frag)
-  && /smoothstep\(0\.02, 0\.12, depthDiff\)/.test(frag),
-  '深度用线性视深相对差（不再用 sqrt 编码 alpha 直接比）');
+  && /smoothstep\(0\.12, 0\.30, depthDiff\)/.test(frag),
+  '深度置信宽平台（线性视深，小抖动不闪）');
 ok(/bgFade/.test(frag) && /fb \* colorConf \* depthConf \* bgFade/.test(frag),
   '三置信度相乘无地板：最坏情况历史权重归零，虚影立刻消失');
 ok(/TSR_FEEDBACK_MIN: 0\.12/.test(read('src/config.js'))

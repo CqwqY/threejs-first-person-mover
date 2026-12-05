@@ -170,17 +170,21 @@ const FRAG = [
   '  vec3 hY = toYCoCg(h.rgb);',
   '  vec3 cY = clamp(hY, loY, hiY); // 历史裁到当前邻域，杜绝跨物体残影',
   '  vec3 histClipped = toRGB(cY);',
-  // 颜色置信 = 裁剪掉多少。裁得多 = 历史与当前邻域差很远 = 动态物体/遮挡变化。
-  // ⚠ 无地板：完全不匹配时 colorConf→0，历史权重归零，虚影立刻消失。
-  // ⚠ 斜率必须够陡：YCoCg 色度分量范围只有 ±0.5，蓝球 vs 灰墙的 clipDist≈0.4，
-  //   斜率 2.2 时仍残留 13% 权重 → 虚影可见。5.0 时 clipDist>0.2 直接归零。
+  // ⚠⚠ 颜色置信：宽平台 + 窄过渡带，不能全程连续斜坡！
+  //   静止时相邻 jitter 相位的 Lanczos 权重不同 → clipDist 小幅波动（细线/边缘尤其）；
+  //   连续斜坡 1-clipDist*5.0（从 0 就开始降）会把波动直接变成权重跳变 → **闪烁**。
+  //   现在：clipDist<0.12 恒 1（宽平台，稳定累积）；0.12~0.28 才平滑降；
+  //   蓝球vs灰墙≈0.4 > 0.28 → 归零（虚影仍根治）。
   '  float clipDist = length(hY - cY);',
-  '  float colorConf = clamp(1.0 - clipDist * 5.0, 0.0, 1.0);',
-  // 深度置信：h.a 是 sqrt 编码 → 平方还原线性 fraction，再换成线性视深做相对差。
-  // 近处阈值小（精确），远处按比例放宽，但绝不因编码压扁而误判为「同一深度」。
+  '  float colorConf = 1.0 - smoothstep(0.12, 0.28, clipDist);',
+  // ⚠⚠ 深度置信：必须用**硬判定**（step），不能用连续 smoothstep！
+  //   静止场景里 jitter 每帧不同 → 深度采样落在不同渲染像素 → linZ 有小波动（斜面尤其）。
+  //   连续 smoothstep(0.02,0.12) 会把这个波动直接变成 depthConf 在 0~1 跳 → 混合权重忽大忽小 → **像素闪烁**。
+  //   改成：depthDiff<0.12 恒 1（宽平台稳定累积）；0.12~0.30 才下降；>0.30 归零。
+  //   同一表面的抖动远小于 12%，遮挡切换（近处挡远处）必然远超 30%。
   '  float linPrev = (uNear * uFar) / max(uFar - (uFar - uNear) * h.a * h.a, 1e-4);',
   '  float depthDiff = abs(linZ - linPrev) / max(linZ, 1.0);',
-  '  float depthConf = 1.0 - smoothstep(0.02, 0.12, depthDiff);',
+  '  float depthConf = 1.0 - smoothstep(0.12, 0.30, depthDiff);',
   // uFeedback 由 JS 按累积帧数与相机运动算好（静止几帧就拉到 HISTORY_MAX，
   // 运动时降到 MOTION_FEEDBACK），这里只夹到 [HistoryMin, HistoryMax] 护栏内。
   '  float fb = clamp(uFeedback, uHistoryMin, uHistoryMax);',

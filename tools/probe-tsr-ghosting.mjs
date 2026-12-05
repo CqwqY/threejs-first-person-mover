@@ -21,9 +21,10 @@ function confidence(hist, neighborhood, mu, sigma, linZ, linPrev, fb, isFar){
   const hiY=mix3(mxY, min3(mxY, mu.map((v,i)=>v+1.5*sigma[i])), 0.35);
   const hY=toYCoCg(hist);
   const cY=hY.map((v,i)=>clamp(v,loY[i],hiY[i]));
-  const colorConf=clamp(1-len3(hY.map((v,i)=>v-cY[i]))*5.0,0,1);
+  const clipDist=len3(hY.map((v,i)=>v-cY[i]));
+  const colorConf=1-smoothstep(0.12,0.28,clipDist);
   const depthDiff=Math.abs(linZ-linPrev)/Math.max(linZ,1);
-  const depthConf=1-smoothstep(0.02,0.12,depthDiff);
+  const depthConf=1-smoothstep(0.12,0.30,depthDiff);
   const bgFade=1-isFar;
   return { a: fb*colorConf*depthConf*bgFade, colorConf, depthConf, bgFade };
 }
@@ -73,6 +74,23 @@ ok(/float a = fb \* colorConf \* depthConf \* bgFade/.test(src),'三置信度相
 ok(/linPrev/.test(src)&&/h\.a \* h\.a/.test(src),'深度平方还原');
 ok(/TSR_FEEDBACK_MIN: 0\.12/.test(cfg)&&/TSR_MOTION_FEEDBACK: 0\.45/.test(cfg),'JS反馈下调');
 ok(!/\.catch\(\s*\(\)\s*=>\s*\{\s*\}/.test(src),'无空 catch');
+
+
+console.log('\n== 闪烁根治：静止小抖动权重稳定 ==');
+// 模拟静止时 jitter 引起的微小深度/颜色波动
+const base=confidence(wall,nb,mu,sigma,10,10,0.92,0);
+let vals=[];
+for(const jitter of [0,0.02,0.05,0.08]){
+  vals.push(confidence(wall,nb,mu,sigma,10+jitter,10,0.92,0).a);
+}
+ok(vals.every(v=>Math.abs(v-base.a)<1e-6),'深度小抖动(0~0.08m)权重恒定 → 不闪');
+let cvals=[];
+const nb2={mn:[0.38,0.38,0.38],mx:[0.42,0.42,0.42]};
+for(const d of [0,0.02,0.05,0.1]){
+  const h=wall.map((v,i)=>v+d);
+  cvals.push(confidence(h,nb2,mu,sigma,10,10,0.92,0).a);
+}
+ok(cvals.every(v=>Math.abs(v-cvals[0])<1e-6),'颜色小抖动(clipDist<0.12)权重恒定 → 不闪');
 
 console.log('\n结果: '+pass+' pass, '+fail+' fail');
 if(fail) process.exit(1);
