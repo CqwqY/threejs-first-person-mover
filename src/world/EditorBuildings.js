@@ -6,7 +6,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { instantiate } from './AssetLoader.js';
-import { applyHoopRadius } from './builtins.js';
+import { syncHoopStructure } from './builtins.js';
 import { editorMapData } from './editorMapData.js';
 import { API_BASE } from '../config.js';
 import { bakeTriMeshAsync } from './collision/trimesh.js';
@@ -309,8 +309,8 @@ export function buildEditorBuildings(scene, roots, dataOverride, outColliders) {
     // 模型加载完成后的统一处理：合并静态子网格 → 开阴影 → 按需烘焙 trimesh
     const setupModel = (m) => {
       holder.add(m);
-      // 篮球架：应用编辑器里调好的球场半径（圆盘只缩放 X/Z，不影响架体）
-      if (it.url === 'builtin:hoop') applyHoopRadius(m, it.courtR);
+      // 篮球架：holder 的 scale 就是球场选区大小；架体子组反向缩放保持原尺寸
+      if (it.url === 'builtin:hoop') syncHoopStructure(m);
       // 三维区域游戏端**完全隐形**（纯逻辑体积，半透明盒/线框只在编辑器里给摆位看）：
       // 直接关整棵子树的 visible。它没有碰撞体、不在批次/阴影链路里，getZones 登记与
       // visible 无关（按 parent 判活），隐藏不影响区域判定与进/离事件。

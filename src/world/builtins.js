@@ -8,8 +8,8 @@
 // 运行时用 localToWorld 换算成世界坐标；玩家可在索上任意上下移动（见 Game._updateZipline）。
 //
 // 篮球架的几何约定（局部空间）：原点在地面；立柱沿 +Y，篮板在 (0,3.4,-0.55)，
-// 篮筐在 (0,3.05,-0.9)；球场范围是以原点为心的单位圆盘（半径由 courtR 缩放），
-// 篮球初始点在 (0,0.13,-2.6)。参数存在 userData.__hoop 里（courtR 米数）。
+// 篮筐在 (0,3.05,-0.9)；球场范围是 ±HOOP_COURT_HALF 的矩形选区（靠 holder.scale 拖拽），
+// 篮球初始点在 structure 局部 (0,0.13,-2.2)。参数存在 userData.__hoop 里。
 import * as THREE from 'three';
 
 export const ZIPLINE_URL = 'builtin:zipline';
@@ -160,13 +160,16 @@ export function pointInZoneLocal(px, py, pz) {
 }
 
 // ---------------------------------------------------------------------------
-// 篮球架（builtin:hoop）：程序化立柱 + 篮板 + 篮筐 + 网 + 半透明球场范围圆盘。
-// 编辑器用属性面板的「球场半径」调 __hoop.courtR；圆盘运行时按 courtR 缩放。
+// 篮球架（builtin:hoop）：程序化立柱 + 篮板 + 篮筐 + 网 + 矩形球场范围选区。
+// ⚠ 球场范围改成「跟三维区域一样」的矩形盒：编辑器用缩放轴拖拽整个摆件调大小，
+//   判定走 holder.worldToLocal + 固定局部盒（与 pointInZoneLocal 同构）。
+//   ⚠ 架体不能跟着 scale 变形 → structure 子组做反向 scale 补偿（见 syncHoopStructure）。
 // 篮球实体与投篮判定条由 Basketball.js 负责，不在这里建（这里只管静态架体）。
 // ---------------------------------------------------------------------------
-export const HOOP_DEFAULT_R = 8;        // 默认球场半径（米）
+export const HOOP_COURT_HALF = 4;       // 球场范围局部盒半尺寸（米），世界范围 = 它 × holder.scale
 const HOOP_RIM_Y = 3.05;                // 篮筐高度（标准 3.05m）
-const HOOP_RIM_Z = -0.9;                // 篮筐相对原点的 Z（朝 -Z 伸出）
+const HOOP_RIM_Z = -0.9;                // 篮筐相对 structure 的 Z（朝 -Z 伸出）
+const HOOP_BALL_Z = -2.2;               // 篮球起点相对 structure 的 Z（球场内）
 
 const _hoops = [];
 export function getHoops() {
@@ -180,29 +183,31 @@ function buildHoop() {
   const g = new THREE.Group();
   g.name = '篮球架';
 
+  // 架体独立成子组：缩放选区时给它做反向 scale，篮球架本身永远不变形。
+  const structure = new THREE.Group();
+  structure.name = '篮球架体';
+  g.add(structure);
+
   const steel = new THREE.MeshStandardMaterial({ color: 0x9aa3ad, roughness: 0.5, metalness: 0.6 });
   const boardMat = new THREE.MeshStandardMaterial({ color: 0xeef2f6, roughness: 0.5, metalness: 0.05,
     transparent: true, opacity: 0.85, side: THREE.DoubleSide });
   const rimMat = new THREE.MeshStandardMaterial({ color: 0xe0632a, roughness: 0.4, metalness: 0.5 });
   const netMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8 });
 
-  // 底座（贴地圆盘）
   const base = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.65, 0.18, 12), steel);
   base.position.y = 0.09;
-  g.add(base);
-  // 立柱
+  structure.add(base);
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, HOOP_RIM_Y + 0.5, 10), steel);
   pole.position.y = (HOOP_RIM_Y + 0.5) / 2;
-  g.add(pole);
-  // 横臂：从立柱顶端伸向 -Z
-  const arm = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 1.05), steel);
-  arm.position.set(0, HOOP_RIM_Y + 0.42, -0.47);
-  g.add(arm);
-  // 篮板
+  structure.add(pole);
+  // 横臂：只从立柱伸到篮板背面（篮板 z=-0.55），不再多凸一截出来
+  const armZ0 = -0.05, armZ1 = -0.55, armLen = Math.abs(armZ1 - armZ0);
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, armLen), steel);
+  arm.position.set(0, HOOP_RIM_Y + 0.42, (armZ0 + armZ1) / 2);
+  structure.add(arm);
   const board = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.05, 0.06), boardMat);
   board.position.set(0, HOOP_RIM_Y + 0.4, -0.55);
-  g.add(board);
-  // 篮板内框（三条线，底边与篮筐对齐）
+  structure.add(board);
   const inner = [
     -0.3, HOOP_RIM_Y + 0.6, -0.585, 0.3, HOOP_RIM_Y + 0.6, -0.585,
     -0.3, HOOP_RIM_Y + 0.6, -0.585, -0.3, HOOP_RIM_Y + 0.05, -0.585,
@@ -211,13 +216,11 @@ function buildHoop() {
   ];
   const ig = new THREE.BufferGeometry();
   ig.setAttribute('position', new THREE.Float32BufferAttribute(inner, 3));
-  g.add(new THREE.LineSegments(ig, new THREE.LineBasicMaterial({ color: 0xe0632a })));
-  // 篮筐（圆环，水平）
+  structure.add(new THREE.LineSegments(ig, new THREE.LineBasicMaterial({ color: 0xe0632a })));
   const rim = new THREE.Mesh(new THREE.TorusGeometry(0.23, 0.022, 6, 20), rimMat);
   rim.position.set(0, HOOP_RIM_Y, HOOP_RIM_Z);
   rim.rotation.x = Math.PI / 2;
-  g.add(rim);
-  // 网（8 根斜线）
+  structure.add(rim);
   const netPts = [];
   for (let i = 0; i < 8; i++) {
     const a = i / 8 * Math.PI * 2;
@@ -226,43 +229,55 @@ function buildHoop() {
   }
   const ng = new THREE.BufferGeometry();
   ng.setAttribute('position', new THREE.Float32BufferAttribute(netPts, 3));
-  g.add(new THREE.LineSegments(ng, netMat));
+  structure.add(new THREE.LineSegments(ng, netMat));
 
-  // 球场范围：单位半径圆盘 + 描边，运行时按 courtR 缩放（只缩放 X/Z）
+  // 球场范围：矩形选区（跟三维区域同构）——单位盒 ±HOOP_COURT_HALF，靠 holder.scale 拖拽调大小。
+  // 半透明地面 + 描边，只做视觉提示；判定在 Basketball.js 用 worldToLocal + pointInHoopCourtLocal。
   const court = new THREE.Group();
-  court.name = '篮球场范围';
-  const disc = new THREE.Mesh(new THREE.CircleGeometry(1, 40), new THREE.MeshBasicMaterial({
+  court.name = '篮球场选区';
+  const H = HOOP_COURT_HALF;
+  const fill = new THREE.Mesh(new THREE.PlaneGeometry(H * 2, H * 2), new THREE.MeshBasicMaterial({
     color: 0x2f6b5f, transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide,
   }));
-  disc.rotation.x = -Math.PI / 2;
-  disc.position.y = 0.02;
+  fill.rotation.x = -Math.PI / 2;
+  fill.position.y = 0.02;
   const edge = new THREE.LineLoop(
-    new THREE.BufferGeometry().setFromPoints(
-      Array.from({ length: 40 }, (_, i) => new THREE.Vector3(Math.cos(i / 40 * Math.PI * 2), 0.03, Math.sin(i / 40 * Math.PI * 2)))),
+    new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(-H, 0.03, -H), new THREE.Vector3(H, 0.03, -H),
+      new THREE.Vector3(H, 0.03, H), new THREE.Vector3(-H, 0.03, H),
+    ]),
     new THREE.LineBasicMaterial({ color: 0x8fd8b0, transparent: true, opacity: 0.7 }),
   );
-  court.add(disc, edge);
+  court.add(fill, edge);
   g.add(court);
 
-  g.traverse((o) => { if (o.isMesh && o !== disc) { o.castShadow = true; o.receiveShadow = true; } });
+  structure.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
 
-  // 篮筐世界坐标由运行时 localToWorld 换算；篮球初始点也存局部坐标
+  // rim / ballStart 存在 structure 局部坐标：因为 structure 有反向 scale，
+  // 运行时 localToWorld 换算出的世界点不受选区缩放影响。
   g.userData.__hoop = {
+    structure, court,
     rim: new THREE.Vector3(0, HOOP_RIM_Y, HOOP_RIM_Z),
-    ballStart: new THREE.Vector3(0, 0.13, -2.6),
-    courtR: HOOP_DEFAULT_R,
-    courtGroup: court,
+    ballStart: new THREE.Vector3(0, 0.13, HOOP_BALL_Z),
   };
   _hoops.push(g);
   return g;
 }
 
-// 应用球场半径（编辑器与游戏端共用）：只缩放圆盘 X/Z，不动架体。
-export function applyHoopRadius(model, radius) {
+// 点是否在球场选区的局部盒内（p 为 holder.worldToLocal 之后的局部坐标；纯函数供探针单测）。
+// 与 pointInZoneLocal 同构：X/Z 比大小，Y 不设下限（玩家可能在地面或跳起）。
+export function pointInHoopCourtLocal(px, pz) {
+  return Math.abs(px) <= HOOP_COURT_HALF && Math.abs(pz) <= HOOP_COURT_HALF;
+}
+
+// 反向 scale 补偿：holder 缩放选区时，架体子组反向缩放保持原尺寸。
+// 编辑器拖动后（objectChange / readTransformFromObject）与游戏端 setupModel 都要调。
+export function syncHoopStructure(model) {
   if (!model || !model.userData || !model.userData.__hoop) return;
-  const r = Number(radius);
-  const safe = Number.isFinite(r) ? Math.max(2, Math.min(40, r)) : HOOP_DEFAULT_R;
   const h = model.userData.__hoop;
-  h.courtR = safe;
-  if (h.courtGroup) h.courtGroup.scale.set(safe, 1, safe);
+  if (!h.structure || !model.parent) return;
+  // model 自身没有缩放（缩放都在父级 holder 上）——从 holder 读实际 scale
+  const holder = model.parent;
+  const hx = holder.scale.x || 1, hy = holder.scale.y || 1, hz = holder.scale.z || 1;
+  h.structure.scale.set(1 / hx, 1 / hy, 1 / hz);
 }

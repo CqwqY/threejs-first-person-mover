@@ -12,7 +12,7 @@
 //   - 重力倍率改动必须成对保存/恢复，异常路径（对战/死亡/离开球场）也要恢复；
 //   - 不写空 catch；UI 节点挂 body，不进场景树，不影响阴影/碰撞。
 import * as THREE from 'three';
-import { getHoops } from './builtins.js';
+import { getHoops, pointInHoopCourtLocal } from './builtins.js';
 import { ensureTheme } from '../ui/theme.js';
 
 const HIT_RATE = { green: 90, yellow: 50, red: 10 };
@@ -81,6 +81,13 @@ export function createBasketball(scene, opts = {}) {
     return g;
   }
 
+  // 篮筐/球起点的世界坐标：都从 structure 子组换算（它带反向 scale，抵消选区缩放）
+  function hoopPoint(hoop, localKey) {
+    const h = hoop.userData.__hoop;
+    const src = h.structure || hoop;
+    return src.localToWorld(h[localKey].clone());
+  }
+
   function syncBalls() {
     const hoops = getHoops();
     // 移除已失效的球
@@ -95,26 +102,25 @@ export function createBasketball(scene, opts = {}) {
     for (const hoop of hoops) {
       if (balls.some((b) => b.hoop === hoop)) continue;
       const mesh = makeBall();
-      const p = hoop.localToWorld(hoop.userData.__hoop.ballStart.clone());
-      mesh.position.copy(p);
+      mesh.position.copy(hoopPoint(hoop, 'ballStart'));
       balls.push({ hoop, mesh, flight: null, resetT: 0 });
     }
   }
 
   function ballAtHoop(hoop) { return balls.find((b) => b.hoop === hoop) || null; }
 
-  // 找玩家所在球场：水平距离 <= courtR，且有可用篮球
+  // 找玩家所在球场：把玩家世界坐标转进球场 holder 的局部系，跟矩形选区盒比大小
+  // （跟三维区域 pointInZoneLocal 同构；holder 有 scale，worldToLocal 会自动抵消）
   function findCourt() {
     const p = getPlayer();
     if (!p) return null;
-    let best = null;
-    let bestD = Infinity;
+    const wp = new THREE.Vector3(p.x, p.y != null ? p.y : 0, p.z);
     for (const b of balls) {
-      const o = b.hoop.getWorldPosition(new THREE.Vector3());
-      const d = Math.hypot(p.x - o.x, p.z - o.z);
-      if (d <= (b.hoop.userData.__hoop.courtR || 8) && d < bestD) { bestD = d; best = b; }
+      b.hoop.updateMatrixWorld(true);
+      const local = b.hoop.worldToLocal(wp.clone());
+      if (pointInHoopCourtLocal(local.x, local.z)) return b;
     }
-    return best;
+    return null;
   }
 
   function buildZones() {
@@ -181,7 +187,7 @@ export function createBasketball(scene, opts = {}) {
     if (hit) made++;
 
     const hoop = s.ball.hoop;
-    const rim = hoop.localToWorld(hoop.userData.__hoop.rim.clone());
+    const rim = hoopPoint(hoop, 'rim');
     const from = s.ball.mesh.position.clone();
     // 未命中：落点在篮筐旁边偏一点
     const to = rim.clone();
@@ -245,12 +251,11 @@ export function createBasketball(scene, opts = {}) {
         b.resetT -= dt;
         if (b.resetT <= 0) {
           b.resetT = 0;
-          b.mesh.position.copy(b.hoop.localToWorld(b.hoop.userData.__hoop.ballStart.clone()));
+          b.mesh.position.copy(hoopPoint(b.hoop, 'ballStart'));
         }
       } else {
         // 球静置在起点（无物理，避免多球滚动互相干扰）
-        const p = b.hoop.localToWorld(b.hoop.userData.__hoop.ballStart.clone());
-        b.mesh.position.copy(p);
+        b.mesh.position.copy(hoopPoint(b.hoop, 'ballStart'));
       }
     }
   }

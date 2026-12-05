@@ -11,7 +11,7 @@ import { RectAreaLightHelper } from 'three/addons/helpers/RectAreaLightHelper.js
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { ConvexMeshDecomposition } from 'vhacd-js';
 import { instantiate } from '../world/AssetLoader.js';
-import { applyHoopRadius } from '../world/builtins.js';
+import { syncHoopStructure } from '../world/builtins.js';
 import { baseScaleOf } from '../util/furnScale.js';
 import { generateSimple } from '../world/collision/simpleGen.js';
 import { API_BASE, Config } from '../config.js';
@@ -367,8 +367,6 @@ export function createEditor() {
     mvZoneRow: document.getElementById('mvZoneRow'),
     mvLeave: document.getElementById('mvLeave'),
     mvLeaveRow: document.getElementById('mvLeaveRow'),
-    mvCourtR: document.getElementById('mvCourtR'),
-    mvCourtRow: document.getElementById('mvCourtRow'),
     mvInfo: document.getElementById('mvInfo'),
     mvPivotRow: document.getElementById('mvPivotRow'),
     mvPivotX: document.getElementById('mvPivotX'),
@@ -554,6 +552,11 @@ export function createEditor() {
       rec.rotY = rec.obj.rotation.y;
     }
     rec.scale = { x: rec.obj.scale.x, y: rec.obj.scale.y, z: rec.obj.scale.z };
+    // 篮球架：缩放轴拖动后立刻补偿架体子组，保持篮球架不变形、只有选区变大
+    if (rec.url === HOOP_URL) {
+      const hoop = rec.obj.children.find((c) => c.userData && c.userData.__hoop);
+      if (hoop) syncHoopStructure(hoop);
+    }
     StepUI.stX.textContent = rec.x.toFixed(1);
     StepUI.stZ.textContent = rec.z.toFixed(1);
     if (state.selected === rec) syncPropsUI();
@@ -1098,8 +1101,8 @@ export function createEditor() {
     instantiate(state.currentUrl).then((m) => {
       obj.add(m);
       optimizeLoaded(m);
-      // 篮球架：应用默认球场半径
-      if (item.url === HOOP_URL) applyHoopRadius(m, item.courtR);
+      // 篮球架：初始 scale=1 → 选区 ±4m；用户之后用缩放轴拖拽调大小
+      if (item.url === HOOP_URL) syncHoopStructure(m);
       // 滑索/三维区域/篮球架：不做 autoFit（它会强制把碰撞体打开），只需同步一下窗户洞
       if (item.url === ZIPLINE_URL || item.url === ZONE_URL || item.url === HOOP_URL) { syncHoles(); return; }
       autoFitCollider(item);
@@ -1864,6 +1867,11 @@ export function createEditor() {
     rec.obj.scale.set(s.x, s.y, s.z);
     rec.obj.position.set(rec.x ?? 0, rec.y ?? 0, rec.z ?? 0);
     rec.obj.rotation.y = (rec.rotY ?? 0);
+    // 篮球架：缩放即球场选区大小 → 架体子组反向补偿保持原尺寸
+    if (rec.url === HOOP_URL) {
+      const hoop = rec.obj.children.find((c) => c.userData && c.userData.__hoop);
+      if (hoop) syncHoopStructure(hoop);
+    }
     // 位置/缩放/朝向变了 → 挖洞空间筛选用的包围盒缓存作废（下次 syncHoles 会重算）
     invalidateHoleBox(rec.obj);
   }
@@ -1938,19 +1946,16 @@ export function createEditor() {
     StepUI.mvPivotZ.value = (m.pivot && m.pivot.z) || 0;
     StepUI.mvEvent.value = m.event || '';
     const isZone = rec.url === 'builtin:zone';
-    const isHoop = rec.url === HOOP_URL;
     StepUI.mvTabRow.style.display = isZone ? 'block' : 'none';
     StepUI.mvTabEvtRow.style.display = isZone ? 'block' : 'none';
     StepUI.mvZoneRow.style.display = isZone ? 'block' : 'none';
     StepUI.mvLeaveRow.style.display = isZone ? 'block' : 'none';
-    if (StepUI.mvCourtRow) StepUI.mvCourtRow.style.display = isHoop ? 'block' : 'none';
     if (isZone) {
       StepUI.mvTabText.value = rec.tab ? (rec.tab.text || '') : '';
       StepUI.mvTabEvent.value = rec.tab ? (rec.tab.event || '') : '';
       StepUI.mvEnter.value = rec.enter || '';
       StepUI.mvLeave.value = rec.leave || '';
     }
-    if (isHoop && StepUI.mvCourtR) StepUI.mvCourtR.value = rec.courtR || 8;
     applyMoverRows(m);
     updateMoverInfo(rec);
   }
@@ -1983,7 +1988,10 @@ export function createEditor() {
     if (rec.tab && (rec.tab.text || rec.tab.event)) parts.push('选项卡「' + (rec.tab.text || '?') + '」→ ' + (rec.tab.event || '（未配事件）'));
     if ((rec.enter || '').trim()) parts.push('进入 → ' + rec.enter.trim());
     if ((rec.leave || '').trim()) parts.push('离开 → ' + rec.leave.trim());
-    if (rec.url === HOOP_URL) parts.push('球场半径 ' + (rec.courtR || 8) + 'm');
+    if (rec.url === HOOP_URL) {
+      const sx = Math.round((rec.scale && rec.scale.x) || 1);
+      parts.push('球场选区 ±' + (4 * sx) + 'm（用缩放轴拖拽调整）');
+    }
     // 活动物体的碰撞随动是有条件的（complex 复杂碰撞是烘死的三角形汤，不随动）——
     // 这里直说，避免"配完运动器发现人还能穿过门"的困惑。
     if (list.some((m) => m.type && m.event)) {
@@ -2054,13 +2062,6 @@ export function createEditor() {
   });
   bindMover('mvEnter', (rec, _m, el) => { rec.enter = el.value.trim(); });
   bindMover('mvLeave', (rec, _m, el) => { rec.leave = el.value.trim(); });
-  // 篮球架专属：球场半径（改完立刻缩放预览圆盘）
-  bindMover('mvCourtR', (rec, _m, el) => {
-    const r = Number(el.value);
-    rec.courtR = Number.isFinite(r) ? Math.max(2, Math.min(40, r)) : 8;
-    const hoop = rec.obj && rec.obj.getObjectByName('篮球架');
-    if (hoop) applyHoopRadius(hoop, rec.courtR);
-  });
   // 列表切换 / 增删
   if (StepUI.mvSel) StepUI.mvSel.addEventListener('change', () => {
     mvSelIdx = parseInt(StepUI.mvSel.value, 10) || 0;
@@ -2850,7 +2851,6 @@ export function createEditor() {
         if (rec.tab && ((rec.tab.text || '').trim() || (rec.tab.event || '').trim())) out.tab = { ...rec.tab };
         if ((rec.enter || '').trim()) out.enter = rec.enter.trim();
         if ((rec.leave || '').trim()) out.leave = rec.leave.trim();
-        if (rec.url === HOOP_URL) out.courtR = rec.courtR || 8;
         // 兼容旧的内嵌 data URL 记录
         if (!out.url && rec.data) out.data = rec.data;
         return out;
@@ -2968,14 +2968,13 @@ export function createEditor() {
         tab: it.tab ? { ...it.tab } : null,
         enter: (typeof it.enter === 'string' && it.enter.trim()) || null,
         leave: (typeof it.leave === 'string' && it.leave.trim()) || null,
-        courtR: (typeof it.courtR === 'number' && it.courtR > 0) ? it.courtR : 8,
         obj,
       };
       obj.name = nm;
       if (it.url) {
         instantiate(it.url).then((m) => {
           obj.add(m); optimizeLoaded(m); syncHoles();
-          if (it.url === HOOP_URL) applyHoopRadius(m, rec.courtR);
+          if (it.url === HOOP_URL) syncHoopStructure(m);
           // 默认开第 1 层（受太阳实时照）；下面若带烘焙结果，markBakedLayers 会把烘焙体关掉第 1 层。
           enableDynamicLighting(rec.obj);
           // 存档里带了烘焙结果 → 编辑器内也回放预览（静态体改走 lightMap，太阳只照动态层）

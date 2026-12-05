@@ -45,12 +45,15 @@ ok(/getPhysics:\s*\(\)\s*=>\s*this\.localPlayer\s*&&\s*this\.localPlayer\.physic
 console.log('== 篮球架摆件 ==');
 ok(/export const HOOP_URL\s*=\s*'builtin:hoop'/.test(builtins), 'builtin:hoop 注册');
 ok(/kind === 'hoop'/.test(builtins), 'createBuiltin 识别 hoop');
-ok(/HOOP_DEFAULT_R\s*=\s*8/.test(builtins), '默认球场半径 8m');
-ok(/applyHoopRadius\(model,\s*radius\)/.test(builtins), '球场半径应用函数');
+ok(/HOOP_COURT_HALF\s*=\s*4/.test(builtins), '矩形选区半尺寸 4m');
+ok(/pointInHoopCourtLocal\(px,\s*pz\)/.test(builtins), '矩形选区判定函数（跟三维区域同构）');
+ok(/syncHoopStructure\(model\)/.test(builtins), '架体反向 scale 补偿函数');
+ok(/h\.structure\.scale\.set\(1 \/ hx/.test(builtins), '反向 scale 用 1/holder.scale');
 ok(/\{ label: '篮球架', url: 'builtin:hoop' \}/.test(editor), '编辑器素材库含篮球架');
-ok(/mvCourtR/.test(html) && /mvCourtRow/.test(html), '编辑器属性面板含球场半径输入');
-ok(/out\.courtR\s*=\s*rec\.courtR/.test(editor), '球场半径写入存档');
-ok(/applyHoopRadius\(m,\s*it\.courtR\)/.test(read('src/world/EditorBuildings.js')), '游戏端读档应用球场半径');
+ok(!/mvCourtR|mvCourtRow/.test(html), '编辑器已移除球场半径输入框（改用缩放轴）');
+ok(!/courtR/.test(editor) && !/courtR/.test(builtins) && !/courtR/.test(read('src/world/EditorBuildings.js')), 'radius 参数已全清');
+ok(/syncHoopStructure\(m\)/.test(read('src/world/EditorBuildings.js')), '游戏端读档补偿架体');
+ok(/readTransformFromObject[\s\S]{0,900}syncHoopStructure/.test(editor), '编辑器缩放轴拖动后补偿架体');
 ok(/HOOP_URL/.test(editor) && /item\.url === HOOP_URL/.test(editor), '篮球架不占碰撞');
 
 console.log('== 落叶玩法移除 ==');
