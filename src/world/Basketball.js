@@ -20,7 +20,7 @@ import { ensureTheme } from '../ui/theme.js';
 
 const HIT_RATE = { green: 90, yellow: 50, red: 10 };
 const SLOW_FALL = 0.34;          // 蓄力期间重力倍率（正常 1，越小滞空越久）
-const CURSOR_SPEED = 2.2;        // 游标往返速度（0..1 每秒）—— 1.15→2.2，快一倍，判准窗口更窄
+const CURSOR_SPEED = 1.6;        // 游标往返速度（折中：原 1.15 太容易、2.2 太难，取 1.6）
 const SHOT_TIME = 0.62;          // 出手后球在手前方"飞行意象"时长（随后交给物理）
 const BALL_R = 0.25;             // 球半径（直径 0.5m，比真实篮球大一圈，场上/手里看得清）
 const BALL_GRAVITY = -22;
@@ -227,9 +227,9 @@ export function createBasketball(scene, opts = {}) {
 
   function buildZones() {
     const gc = 0.25 + Math.random() * 0.5;
-    const gw = 0.07 + Math.random() * 0.05;          // 绿区 0.12~0.20 → 0.07~0.12
+    const gw = 0.10 + Math.random() * 0.06;          // 绿区 0.10~0.16（原 0.12~0.20 / 0.07~0.12 的折中）
     const green0 = gc - gw / 2, green1 = gc + gw / 2;
-    const yellow0 = Math.max(0, green0 - 0.09), yellow1 = Math.min(1, green1 + 0.09); // 黄 0.14→0.09
+    const yellow0 = Math.max(0, green0 - 0.12), yellow1 = Math.min(1, green1 + 0.12); // 黄 0.12 折中
     const seg = (left, right, color) =>
       '<div style="position:absolute;left:' + (left * 100).toFixed(2) + '%;width:' +
       ((right - left) * 100).toFixed(2) + '%;top:0;bottom:0;background:' + color + ';"></div>';

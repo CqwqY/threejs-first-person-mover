@@ -26,14 +26,14 @@ ok(/let\s+shot\s*=\s*null/.test(bb) && /let\s+spaceWasDown\s*=\s*false/.test(bb)
   && /let\s+made\s*=\s*0/.test(bb) && /let\s+attempted\s*=\s*0/.test(bb), '累加/状态字段构造时给初值');
 // 绿段位置随机
 ok(/const\s+gc\s*=\s*0\.25\s*\+\s*Math\.random\(\)/.test(bb), '绿色段位置随机');
-ok(/CURSOR_SPEED\s*=\s*2\.2/.test(bb), '游标速度加倍（难度提升）');
-ok(/const gw = 0\.07 \+ Math\.random\(\) \* 0\.05/.test(bb), '绿区收窄');
+ok(/CURSOR_SPEED\s*=\s*1\.6/.test(bb), '游标速度折中 1.6');
+ok(/const gw = 0\.10 \+ Math\.random\(\) \* 0\.06/.test(bb), '绿区折中 0.10~0.16');
 ok(/BALL_R = 0\.25/.test(bb), '篮球半径放大到 0.25m');
 ok(/TorusGeometry\(0\.46/.test(builtins), '篮筐口径放大到 0.46m');
 // 黄包绿外侧、红两端
 ok(/seg\(0,\s*yellow0,\s*'#c62828'\)/.test(bb) && /seg\(yellow1,\s*1,\s*'#c62828'\)/.test(bb), '红色在两端');
-ok(/yellow0\s*=\s*Math\.max\(0,\s*green0\s*-\s*0\.09\)/.test(bb)
-  && /yellow1\s*=\s*Math\.min\(1,\s*green1\s*\+\s*0\.09\)/.test(bb), '黄色包在绿色外侧');
+ok(/yellow0\s*=\s*Math\.max\(0,\s*green0\s*-\s*0\.12\)/.test(bb)
+  && /yellow1\s*=\s*Math\.min\(1,\s*green1\s*\+\s*0\.12\)/.test(bb), '黄色包在绿色外侧');
 // 重力成对
 ok(/phys\.gravityMult\s*=\s*SLOW_FALL/.test(bb) && /phys\.gravityMult\s*=\s*s\.savedGravity/.test(bb), '重力调小 + 出手恢复成对');
 ok(!/if\s*\(!phys\s*\|\|\s*shot\)\s*return/.test(bb), 'saveGravity 无恒真守卫');
