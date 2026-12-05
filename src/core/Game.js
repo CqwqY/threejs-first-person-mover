@@ -410,10 +410,14 @@ export class Game {
     this.mapIndex = createMapIndex(this.scene, {
       getPlayer: () => this.localState,
       getCamera: () => this.camera,
-      // 数据源 = 碰撞体三角汤（世界坐标+法线），可提取多层可行走面与上楼区域
-      getColliders: () => this.colliders,
-      onToggle: (d) => this._toast(!d ? '地图索引已关闭'
-        : '地图 ' + d.levels + ' 层可行走面 / ' + d.ramps + ' 处上楼区（complex碰撞 ' + d.trimesh + ' 个）'),
+      onToggle: (d) => {
+        if (!d) return this._toast('上楼路径录制已关闭');
+        if (d.type === 'start') return this._toast('开始录制上楼路径 · 走一遍楼梯后按 I 结束');
+        if (d.type === 'empty') return this._toast('路径太短，未保存（至少走 2 步）');
+        if (d.type === 'full') return this._toast('点数已达上限，自动结束');
+        if (d.type === 'saved') return this._toast('已保存第 ' + d.count + ' 条路径 · ' + d.points + ' 点 · 升高 ' + d.rise + 'm');
+        if (d.type === 'cleared') return this._toast('所有路径已清空');
+      },
     });
     // 暴露给控制台/未来 NPC 模块：mapIndex.getIndex() 取楼房索引、getNavGrid() 取 2D 可走性网格
     window.__MAP_INDEX__ = this.mapIndex;
@@ -903,19 +907,12 @@ export class Game {
       this._toggleSoul();
     });
 
-    // 地图索引追踪：I 键切换俯视平面地图（多层可行走面 + 上楼区，为 NPC 寻路准备）
+    // 上楼路径录制：I 键开关（打开=开始录制，再按=结束保存；走一遍楼梯即可）
     window.addEventListener('keydown', (e) => {
       if (e.code !== Config.MAP_KEY) return;
       if (isEditableTarget(document.activeElement)) return;
       if (e.repeat) return;
       this.mapIndex.toggle();
-    });
-    // O 键切换地图楼层视图（I 打开后可用；不打开也能切，下次打开生效）
-    window.addEventListener('keydown', (e) => {
-      if (e.code !== 'KeyO') return;
-      if (isEditableTarget(document.activeElement)) return;
-      if (e.repeat) return;
-      this.mapIndex.cycleLevel();
     });
 
     // 大足球 / 滑索：电脑端都已并入统一互动键 Config.INTERACT_KEY（见 _interactKey 分派），
