@@ -26,8 +26,10 @@ function ensureCardLayout() {
   const st = document.createElement('style');
   st.id = 'idc-layout';
   st.textContent = `
+    /* 校卡移到左下角（原在顶部居中）：顶部让给圆形地图，个人信息仍在左下。 */
     .idc {
-      position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 900;
+      position: fixed; bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
+      left: calc(env(safe-area-inset-left, 0px) + 12px); z-index: 900;
       font-family: var(--kui-font); color: var(--kui-ink); user-select: none;
     }
     .idc-card, .idc-card * { box-sizing: border-box; }
@@ -118,7 +120,7 @@ function ensureCardLayout() {
       /* 让开安全区：竖屏是顶部（刘海/状态栏），横屏是左右（刘海跑到侧边去了）。
          基础值仍是 12px —— 无安全区的设备上 calc(0px + 12px) 与原来完全等价。 */
       .idc { left: calc(env(safe-area-inset-left, 0px) + 12px);
-             top: calc(env(safe-area-inset-top, 0px) + 12px); transform: none; }
+             bottom: calc(env(safe-area-inset-bottom, 0px) + 12px); top: auto; transform: none; }
       /* 156 → 168：加进学币那一小枚金币 + 数字后，原来的宽度会把昵称挤成两三个字。
          ⚠ 同上一处注释：这个数字改了，Game._createTopButtons 的按钮行起点也要跟着改。 */
       .idc-card { width: 168px; }

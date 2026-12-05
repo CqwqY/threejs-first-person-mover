@@ -1962,6 +1962,7 @@ export class Game {
     if (text !== this._hudTimeText) {
       this._hudTimeText = text;
       if (this.playerHUD && this.playerHUD.setTime) this.playerHUD.setTime(text);
+      if (this.mapIndex && this.mapIndex.setTime) this.mapIndex.setTime(text);
     }
 
     // 用户摆放光源的「开启时段」：按当前时刻自动开关灯（路灯天黑亮、白炽灯夜里亮等）
@@ -2352,6 +2353,8 @@ export class Game {
 
   // 启动主循环
   start() {
+    // 圆形地图常显（玩家恒在圆心，点它切全屏）；I 键仍是录制开关
+    if (this.mapIndex && this.mapIndex.show) this.mapIndex.show();
     this.clock.start();
     this._loop();
   }

@@ -8,7 +8,8 @@ const ok=(c,n)=>{ if(c){pass++;console.log('  OK  '+n);} else {fail++;console.er
 const store=new Map();
 globalThis.localStorage={getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)};
 const fakeCtx=new Proxy({},{get:(t,k)=>k==='canvas'?{}:(()=>{}),set:()=>true});
-globalThis.document={createElement:()=>({style:{},getContext:()=>fakeCtx,width:0,height:0}),body:{appendChild:()=>{}},head:{appendChild:()=>{}}};
+const mkEl=()=>({style:{},getContext:()=>fakeCtx,width:0,height:0,textContent:'',addEventListener:()=>{}});
+globalThis.document={createElement:mkEl,body:{appendChild:()=>{}},head:{appendChild:()=>{}}};
 globalThis.window={devicePixelRatio:1};
 const { createMapIndex } = await import('../src/world/MapIndex.js');
 
@@ -32,7 +33,8 @@ player={x:1.2,y:0.9,z:0.5}; idx.update();
 player={x:1.9,y:1.5,z:0.5}; idx.update();
 // 结束
 idx.toggle();
-ok(idx.isOpen()===false && idx.isRecording()===false,'再按 I 结束');
+ok(idx.isRecording()===false,'再按 I 结束录制');
+ok(idx.isOpen()===true,'录制结束地图仍常显');
 const paths=idx.getPaths();
 ok(paths.length===1,'保存了 1 条路径');
 ok(paths[0].points.length>=4,'记录了 4 个采样点 → 实际='+paths[0].points.length);
@@ -69,6 +71,29 @@ const src=fs.readFileSync('src/world/MapIndex.js','utf8');
 ok(/let open = false/.test(src)&&/let recording = false/.test(src)&&/let paths = \[\]/.test(src)&&/let current = null/.test(src),'状态字段给初值');
 ok(!/\.catch\(\s*\(\)\s*=>\s*\{\s*\}/.test(src),'无空 catch');
 ok(/points: pts/.test(src)&&/yFrom/.test(src),'路径含点集与起止高度（NPC跨层用）');
+
+
+console.log('\n== 圆形地图 UI ==');
+const msrc=fs.readFileSync('src/world/MapIndex.js','utf8');
+ok(/border-radius:50%/.test(msrc),'地图圆形');
+ok(/left:calc\(env\(safe-area-inset-left,0px\) \+ 12px\)/.test(msrc),'地图在左侧');
+ok(/const px = p && Number\.isFinite\(p\.x\) \? p\.x : 0/.test(msrc)&&/S \/ 2 \+ \(\(x - px\) \/ R\)/.test(msrc),'坐标以玩家为原点换算');
+ok(/ctx\.translate\(S \/ 2, S \/ 2\)/.test(msrc),'玩家箭头恒在圆心');
+ok(/fullscreen = !fullscreen/.test(msrc)&&/FULL_SIZE/.test(msrc),'点击地图切全屏');
+ok(/background:transparent/.test(msrc),'时间标签无背景填充');
+ok(/setTime\(text\)/.test(msrc)&&/timeLabel\.textContent/.test(msrc),'时间可更新');
+ok(/function show\(\)/.test(msrc),'地图常显接口');
+const hsrc=fs.readFileSync('src/ui/PlayerHUD.js','utf8');
+ok(/bottom: calc\(env\(safe-area-inset-bottom/.test(hsrc),'校卡移到底部');
+ok(/\.idc \{ left: calc\(env\(safe-area-inset-left, 0px\) \+ 12px\);\s*bottom:/.test(hsrc),'手机端校卡也移到底部');
+const gsrc=fs.readFileSync('src/core/Game.js','utf8');
+ok(/mapIndex\.setTime\(text\)/.test(gsrc),'游戏时间喂给地图');
+ok(/mapIndex\.show\(\)/.test(gsrc),'游戏启动时显示地图');
+// 运行时：show/setTime
+const idx4=createMapIndex(null,{getPlayer:()=>({x:0,y:0,z:0}),getCamera:()=>null});
+ok(idx4.isOpen()===false,'初始未显示');
+idx4.show(); ok(idx4.isOpen()===true,'show() 常显地图');
+idx4.setTime('14:30'); ok(true,'setTime 不抛错');
 
 console.log('\n结果: '+pass+' pass, '+fail+' fail');
 if(fail) process.exit(1);
