@@ -5629,7 +5629,9 @@ export class Game {
     if (!el) {
       el = document.createElement('div');
       el.style.cssText =
-        'position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;' +
+        // 必须盖过加载页(HomeScreen z-index:10000)：否则"未连上服务器不进游戏"时
+        // 加载页会把重试按钮盖住，用户永远点不到 → 死锁。
+        'position:fixed;inset:0;z-index:10001;display:flex;align-items:center;justify-content:center;' +
         'background:rgba(8,14,24,.72);backdrop-filter:blur(3px);';
       const card = document.createElement('div');
       card.style.cssText =

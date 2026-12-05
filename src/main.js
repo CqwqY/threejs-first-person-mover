@@ -87,8 +87,11 @@ async function main() {
     const shownProfile = auth.profile || (auth.token ? cachedProfile() : null);
     if (shownProfile) home.setProfile(shownProfile);
     else home.setStatus(auth.token ? '已登录' : '游客模式', '未登录也能进入，云端功能不可用');
+    // 登录态检测完成：按钮从「正在检测登录…」变成可点的「进入游戏」
+    home.setAuthReady(true);
   }).catch((e) => {
     console.warn('[main] 更新主页登录态失败（不影响进入）:', e);
+    home.setAuthReady(true); // 异常也要放行，否则按钮永远禁用
   });
   markLoadPhase('authStarted');
 
@@ -113,7 +116,24 @@ async function main() {
   // 等场景/模型都到位（quietFor 安静期 + 40s 兜底），加载页进度条走真实进度。
   // 加载页此时已由 beginEnter() 切成静态图片 + 铺满全底的进度条。
   await waitAssets(home, game);
-  // 加载完直接淡出进入游戏，不再需要第二次点击。
+
+  // 必须等服务器真正连上才放行：未连上就进游戏 = 玩家看到空场景、操作不同步。
+  // Network 有 5 次重连 + 失败弹窗(带重试按钮，z-index 盖过加载页)，所以这里可以安全等待。
+  const SERVER_WAIT_MS = 15000;   // 首连等待上限；失败面板会接管，这里只兜底不卡死
+  const serverT0 = performance.now();
+  home.setStage('正在连接服务器…');
+  while (game.network.status !== 'open') {
+    if (performance.now() - serverT0 > SERVER_WAIT_MS) {
+      // 超时不进入游戏：停在加载页 + 把错误面板顶上来（里面有重试按钮）
+      markLoadPhase('serverTimeout');
+      home.setStage('服务器连接失败，请检查网络');
+      if (game._netErrorShow) game._netErrorShow();
+      return; // 不调 home.finish()，留在加载页
+    }
+    await sleep(200);
+  }
+  markLoadPhase('serverOpen');
+  // 资源加载完 + 服务器连上 → 淡出进入游戏，不再需要第二次点击。
   home.finish();
   markLoadPhase('entered');
   // 手机触屏：追加虚拟摇杆（移动）与右侧拖动（视角）。非触屏设备内部会直接跳过。

@@ -102,6 +102,7 @@ export function createHomeScreen(opts = {}) {
   const useVideo = videos.length > 0 && !videoDisabledByUrl();
   let finished = false;   // 已淡出移除：加载完成后由 finish() 置位
   let entered = false;    // 已点「进入游戏」：主页切成加载页（但还没淡出）
+  let authReady = false;  // 登录态检测完成前禁止进入（按钮显示"正在检测登录…"）
   let enterResolve = null;
   const enterPromise = new Promise((res) => { enterResolve = res; });
 
@@ -452,11 +453,11 @@ export function createHomeScreen(opts = {}) {
     e.stopPropagation();
   }, true);
   root.addEventListener('click', () => {
-    if (root.dataset.phase === 'home' && !finished) beginEnter();
+    if (root.dataset.phase === 'home' && !finished && authReady) beginEnter();
   });
   bar.addEventListener('click', (e) => {
     e.stopPropagation();
-    if (root.dataset.phase === 'home' && !finished) beginEnter();
+    if (root.dataset.phase === 'home' && !finished && authReady) beginEnter();
   });
 
   document.body.appendChild(root);
@@ -537,20 +538,25 @@ export function createHomeScreen(opts = {}) {
     nextFrame(() => { root.dataset.loadingPainted = '1'; });
   }
 
-  // 主页：底部按钮**默认就是可点的**「进入游戏」，不需要等任何加载。
+  // 主页：底部按钮「进入游戏」。登录态检测完成前是禁用态（灰、不可点），
+  // 完成后由 setAuthReady(true) 切成可点的蓝色按钮。
   function revealHome() {
     if (root.dataset.phase !== 'home' || finished) return;
     bar.dataset.mode = 'button';
     bar.setAttribute('role', 'button');
     bar.style.height = 'min(58px,11vh)';
-    bar.style.background = 'linear-gradient(90deg,rgba(59,130,246,.92),rgba(37,99,235,.92))';
-    bar.style.boxShadow = '0 10px 34px rgba(37,99,235,.42),inset 0 1px 0 rgba(255,255,255,.26)';
-    bar.style.cursor = 'pointer';
-    bar.style.animation = 'fpm-home-readyPulse 2.4s ease-in-out infinite';
+    bar.style.background = authReady
+      ? 'linear-gradient(90deg,rgba(59,130,246,.92),rgba(37,99,235,.92))'
+      : 'linear-gradient(90deg,rgba(120,130,145,.72),rgba(90,100,115,.72))';
+    bar.style.boxShadow = authReady
+      ? '0 10px 34px rgba(37,99,235,.42),inset 0 1px 0 rgba(255,255,255,.26)'
+      : '0 6px 20px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.16)';
+    bar.style.cursor = authReady ? 'pointer' : 'wait';
+    bar.style.animation = authReady ? 'fpm-home-readyPulse 2.4s ease-in-out infinite' : 'none';
     fill.style.width = '0%';
     fill.style.opacity = '0';
     sweep.style.opacity = '0';
-    label.textContent = '进入游戏';
+    label.textContent = authReady ? '进入游戏' : '正在检测登录…';
     label.style.opacity = '1';
     label.style.fontSize = 'min(22px,5vw)';
     label.style.fontWeight = '800';
@@ -571,7 +577,12 @@ export function createHomeScreen(opts = {}) {
       if (finished || root.dataset.phase !== 'loading') return;
       label.textContent = text;
     },
-    // 主页默认可点：main.js 先 await 它，之后才创建 Game / 开始加载
+    // 登录态检测完成后由 main.js 调 true，按钮才从「检测中」变可点
+    setAuthReady(v) {
+      authReady = !!v;
+      if (!entered && !finished && root.dataset.phase === 'home') revealHome();
+    },
+    // main.js 先 await 它，之后才创建 Game / 开始加载
     waitForEnter() { return enterPromise; },
     // 点「进入游戏」后切到加载页（由 beginEnter 调用，也可外部直接调，幂等）
     enterLoading,
