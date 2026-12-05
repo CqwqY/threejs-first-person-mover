@@ -1014,7 +1014,8 @@ export function createEditor() {
     if (pts.length === 2 && c) {
       const w = c.maxX - c.minX, d = c.maxZ - c.minZ;
       const fill = new THREE.Mesh(new THREE.PlaneGeometry(w, d),
-        new THREE.MeshBasicMaterial({ color: 0x2f6b5f, transparent: true, opacity: 0.18, depthWrite: false, side: THREE.DoubleSide }));
+        new THREE.MeshBasicMaterial({ color: 0x2f6b5f, transparent: true, opacity: 0.18,
+          depthWrite: false, depthTest: false, side: THREE.DoubleSide }));
       fill.rotation.x = -Math.PI / 2;
       fill.position.set((c.minX + c.maxX) / 2, 0.04, (c.minZ + c.maxZ) / 2);
       courtViz.add(fill);
@@ -1027,14 +1028,15 @@ export function createEditor() {
     courtViz.renderOrder = 999;
     scene.add(courtViz);
   }
-  function applyCourtFocus(on) {
-    // 球场模式只显示篮球架：把其他 placed/景物/光源藏起来（跟边界/赛道一致）
-    const vis = !on;
-    for (const rec of state.placed) if (rec.obj) rec.obj.visible = vis || rec.url === HOOP_URL;
-    for (const rec of state.scenery) if (rec.obj) rec.obj.visible = vis;
+  function applyCourtFocus(_on) {
+    // 球场模式**保持所有模型可见**（用户要看着其它建筑/球场来圈范围）：
+    // 只把可见性恢复成全显，绝不隐藏任何 placed/景物/光源。
+    // 选区框本身用 depthTest:false + renderOrder 999 压在模型上面，不会被挡住。
+    for (const rec of state.placed) if (rec.obj) rec.obj.visible = true;
+    for (const rec of state.scenery) if (rec.obj) rec.obj.visible = true;
     for (const rec of state.lights) {
-      if (rec.obj) rec.obj.visible = vis;
-      if (rec.helper) rec.helper.visible = vis;
+      if (rec.obj) rec.obj.visible = true;
+      if (rec.helper) rec.helper.visible = true;
     }
   }
   function onCourtDown(e) {
@@ -3892,7 +3894,7 @@ export function createEditor() {
     } else if (isCourt) {
       state.courtSel = courtSelectedHoop();
       state.courtPts = [];
-      applyCourtFocus(StepUI.courtFocus !== false);
+      applyCourtFocus(true);
       refreshCourtViz();
       syncCourtPanel();
       if (!courtCamBackup) courtCamBackup = { pos: camera.position.clone(), target: controls.target.clone() };

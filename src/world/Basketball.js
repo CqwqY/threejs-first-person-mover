@@ -127,7 +127,7 @@ export function createBasketball(scene, opts = {}) {
     const w = court.maxX - court.minX, d = court.maxZ - court.minZ;
     const cx = (court.minX + court.maxX) / 2, cz = (court.minZ + court.maxZ) / 2;
     const fill = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshBasicMaterial({
-      color: 0x2f6b5f, transparent: true, opacity: 0.10, depthWrite: false, side: THREE.DoubleSide,
+      color: 0x2f6b5f, transparent: true, opacity: 0.10, depthWrite: false, depthTest: false, side: THREE.DoubleSide,
     }));
     fill.rotation.x = -Math.PI / 2;
     fill.position.y = 0.02;
