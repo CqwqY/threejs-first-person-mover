@@ -43,6 +43,7 @@ import { raycastWorld, moveSphereWorld } from '../world/collision/worldQuery.js'
 import { PhysicsProps } from '../world/physicsProps.js';
 import { Input, isEditableTarget } from '../core/Input.js';
 import { PlayerManager } from '../player/PlayerManager.js';
+import { SchoolNpcManager } from '../player/SchoolNpcManager.js';
 import { PlayerState } from '../player/PlayerState.js';
 import { LocalPlayer } from '../player/LocalPlayer.js';
 import { setModelScale, setHeldItem, setNameTagsVisible, setHealthBarsVisible, createHeldWeapon, tickPlayerModels, spinHeldBarrels } from '../player/PlayerModel.js';
@@ -406,6 +407,27 @@ export class Game {
     });
     // 物理球与玩家共用同一条碰撞体数组（原地改写引用，不能整体替换）
     if (this.basketball.setColliders) this.basketball.setColliders(this.colliders);
+
+    // ---- 学生 NPC（GTA 式违纪玩法）：服务端权威，客户端只按快照渲染 + 程序化挂件 ----
+    this.schoolNpc = new SchoolNpcManager(this.scene, {
+      getPlayer: () => this.localState,
+      sendFine: (npcId) => { if (this.network) this.network.send({ t: 'fine', npc: npcId }); },
+      onFineResult: (r) => {
+        if (!r) return;
+        if (r.ok) {
+          // 查实违纪 → 加学分（走现有客户端钱包；服务端只判定、不记余额）
+          import('../player/Shop.js').then((m) => {
+            const profile = this._profile;
+            if (profile) m.addCoins(profile, 2);
+            this._refreshCoins();
+          }).catch((e) => console.warn('[NPC] 加学分失败:', e));
+          this._toast('查实违纪 · 学分 +2');
+        } else {
+          this._toast(r.reason || '扣分失败');
+          if (typeof r.level === 'number') this.schoolNpc.setWant(r.level);
+        }
+      },
+    });
 
     // ---- 地图索引追踪（I 键）：索引非平地楼房 + 俯视平面地图，为 NPC 寻路留数据 ----
     this.mapIndex = createMapIndex(this.scene, {
@@ -924,6 +946,17 @@ export class Game {
         return;
       }
       this.mapIndex.toggle();
+    });
+
+    // 扣分：靠近学生 NPC 按 G 举报违纪（服务端权威判定，误扣涨违纪等级）
+    window.addEventListener('keydown', (e) => {
+      if (e.code !== Config.FINE_KEY) return;
+      if (isEditableTarget(document.activeElement)) return;
+      if (e.repeat) return;
+      if (!this.schoolNpc) return;
+      const near = this.schoolNpc.nearest();
+      if (!near) { this._toast('靠近学生后才能扣分（8m 内）'); return; }
+      this.schoolNpc.tryFine();
     });
 
     // 大足球 / 滑索：电脑端都已并入统一互动键 Config.INTERACT_KEY（见 _interactKey 分派），
@@ -2103,6 +2136,9 @@ export class Game {
         if (this.props) this.props.setLocalId(msg.id);
         // 服务端补发的活动球：prop 是单条广播不进快照，后进房的人靠这份列表补建
         this._pendingProps = Array.isArray(msg.props) ? msg.props : [];
+        // 学生 NPC：welcome 补发当前列表，别等第一帧快照（否则刚进游戏看到空校园）
+        if (this.schoolNpc && Array.isArray(msg.npcs)) this.schoolNpc.applySnapshot(msg.npcs);
+        if (this.schoolNpc && typeof msg.want === 'number') this.schoolNpc.setWant(msg.want);
         this.playerManager.setLocal(msg.id);
         // 本地名牌：登录了用昵称，否则游客样式
         const myNick = this._profile ? (this._profile.nickname || this._profile.username || `玩家${msg.num}`) : `玩家${msg.num}`;
@@ -2160,6 +2196,8 @@ export class Game {
         // 用快照的玩家列表驱动 P2P 网格成员（大厅/房间自动切换）。
         // ⚠ 这一行不能放进下面的 _trainLocal 分支：否则训练场兜底时网格永远不建，连日志都没有。
         if (this.network) this.network.setScope((msg.players || []).map((p) => p.id));
+        // 学生 NPC：独立字段，不混进 players（避免破坏快照增量）。对战房服务端不发。
+        if (this.schoolNpc && msg.npcs) this.schoolNpc.applySnapshot(msg.npcs);
         if (!this._trainLocal) {
           // 已直连的玩家交给 P2P 更新，快照里跳过他们（但 applySnapshot 仍会把他们记为「见过」，不会误删）
           this.playerManager.applySnapshot(this._resolveMountedPlayers(msg.players), this._directIds);
@@ -2168,6 +2206,18 @@ export class Game {
         if (this._combat) this._combat.alive = (msg.players || []).length;
         // 战绩：别人（和观战前的自己）的血量到 0 就是阵亡，时刻按本机时钟记
         if (this._combat) this._syncAliveFromSnapshot(msg.players || []);
+        break;
+      }
+      case 'fine': {
+        // 扣分结果：服务端权威判定（真违纪给学分 / 误扣涨违纪等级）
+        if (this.schoolNpc && this.schoolNpc.onFineResult) this.schoolNpc.onFineResult(msg);
+        break;
+      }
+      case 'want': {
+        // 别人的违纪等级变化（第二阶段老师追捕会读它）；自己那条以 fine 回包为准
+        if (this.schoolNpc && msg.id !== this.localState.id) {
+          if (msg.level > (this.schoolNpc.wantLevel || 0)) this.schoolNpc.setWant(msg.level);
+        }
         break;
       }
       case 'hit': {
@@ -8603,6 +8653,8 @@ export class Game {
       if (this.basketball) this.basketball.update(dt);
       // 地图索引：I 键打开时绘制俯视平面地图（追踪玩家/楼房）
       if (this.mapIndex) this.mapIndex.update(dt);
+      // 学生 NPC：服务端快照插值 + 程序化违纪挂件
+      if (this.schoolNpc) this.schoolNpc.update(dt);
       // 商人小满：靠近显隐「找小满买东西」按钮
       this._updateMerchant(dt);
       // 传送门 / 老师 Boss：倒计时、追击、弹幕与 UI
