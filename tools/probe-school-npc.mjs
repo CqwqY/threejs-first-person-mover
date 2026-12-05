@@ -95,5 +95,20 @@ ok(!/applyBackfaceCulling/.test(src),'不对人物做双面收敛（会整只消
 ok(/Number\.isFinite\(d\.x\)/.test(src),'坐标有 NaN 防线');
 ok(/m > 40/.test(src),'缺席删除有帧数护栏');
 
+
+console.log('\n== 手机端扣分按钮 + 本地违纪条 ==');
+const gsrc=fs.readFileSync('src/core/Game.js','utf8');
+ok(/_createFineHint\(\)/.test(gsrc)&&/pointerdown/.test(gsrc),'扣分按钮用 pointerdown（多点触控可点）');
+ok(/this\.schoolNpc\.nearest\(\)/.test(gsrc)&&/showFine/.test(gsrc),'靠近 NPC 才显示扣分按钮');
+ok(/near\.viol > 0/.test(gsrc)&&/扣分 \(违纪\)/.test(gsrc)&&/扣分 \(守纪/.test(gsrc),'按钮文案提示是否违纪');
+ok(/_createWantBar\(\)/.test(gsrc)&&/_updateWantBar\(\)/.test(gsrc),'违纪等级条有创建与更新');
+ok(/if \(r\.wrong\) this\.schoolNpc\.setWant\(this\.schoolNpc\.wantLevel \+ 1\)/.test(gsrc),'误扣本地+1（不读服务端level）');
+ok(!/typeof msg\.want === 'number'/.test(gsrc),'welcome 不恢复 want（退出清零）');
+ok(/case 'want':[\s\S]{0,120}break/.test(gsrc),'want广播不消费（本地条为准）');
+// 本地条累加封顶
+const localMgr=new SchoolNpcManager(new THREE.Scene(),{});
+for(let i=0;i<6;i++) localMgr.setWant(localMgr.wantLevel+1);
+ok(localMgr.wantLevel===4,'本地误扣累加封顶 4');
+
 console.log('\n结果: '+pass+' pass, '+fail+' fail');
 if(fail) process.exit(1);

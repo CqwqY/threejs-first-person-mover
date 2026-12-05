@@ -424,7 +424,9 @@ export class Game {
           this._toast('查实违纪 · 学分 +2');
         } else {
           this._toast(r.reason || '扣分失败');
-          if (typeof r.level === 'number') this.schoolNpc.setWant(r.level);
+          // ⚠ 违纪等级条是**本地攒的、退出游戏就清零**（用户定）：不读服务端的 level，
+          //   本机每次误扣 +1，上限 4。服务端仍记它的（供第二阶段老师判定），但界面只认本机。
+          if (r.wrong) this.schoolNpc.setWant(this.schoolNpc.wantLevel + 1);
         }
       },
     });
@@ -802,6 +804,8 @@ export class Game {
     this.merchant = createMerchant();
     this.scene.add(this.merchant.group);
     this._merchantHint = this._createMerchantHint();
+    this._fineHint = this._createFineHint(); // 靠近学生 NPC 的「扣分」按钮（手机端必用，PC 也可点）
+    this._wantBar = this._createWantBar(); // 违纪等级条（本地内存，退出清零）
     // 「拾取」按钮：走到别人（或自己）丢在地上的物品旁边就冒出来，手机点它 / PC 按 E 都能捡
     this._pickupHint = this._createPickupHint();
     // PC：靠近掉落物时按 E 拾取（鼠标被指针锁定，点不到 DOM 按钮）
@@ -2138,7 +2142,7 @@ export class Game {
         this._pendingProps = Array.isArray(msg.props) ? msg.props : [];
         // 学生 NPC：welcome 补发当前列表，别等第一帧快照（否则刚进游戏看到空校园）
         if (this.schoolNpc && Array.isArray(msg.npcs)) this.schoolNpc.applySnapshot(msg.npcs);
-        if (this.schoolNpc && typeof msg.want === 'number') this.schoolNpc.setWant(msg.want);
+        // ⚠ 不读 welcome 的 want：违纪等级条本地攒、退出清零（用户定）
         this.playerManager.setLocal(msg.id);
         // 本地名牌：登录了用昵称，否则游客样式
         const myNick = this._profile ? (this._profile.nickname || this._profile.username || `玩家${msg.num}`) : `玩家${msg.num}`;
@@ -2214,10 +2218,8 @@ export class Game {
         break;
       }
       case 'want': {
-        // 别人的违纪等级变化（第二阶段老师追捕会读它）；自己那条以 fine 回包为准
-        if (this.schoolNpc && msg.id !== this.localState.id) {
-          if (msg.level > (this.schoolNpc.wantLevel || 0)) this.schoolNpc.setWant(msg.level);
-        }
+        // 别人的违纪等级（第二阶段老师追捕可能用）；自己那条以本地 fine 回包为准，退出清零。
+        // 当前阶段1不消费它，保留 case 避免落到 unknown 分支刷日志。
         break;
       }
       case 'hit': {
@@ -2953,6 +2955,49 @@ export class Game {
     });
     document.body.appendChild(el);
     return el;
+  }
+
+  // 靠近学生 NPC 的「扣分」按钮：手机端没有键盘，必须给触点；PC 也能点。
+  // 文案显示当前最近 NPC 是否疑似违纪（守纪/违纪），误扣会涨违纪等级（本地条，退出清零）。
+  _createFineHint() {
+    const el = document.createElement('div');
+    el.className = 'kui-btn kui-btn--primary';
+    el.style.cssText =
+      'position:fixed;left:50%;transform:translateX(-50%);z-index:64;display:none;cursor:pointer;' +
+      'top:calc(50% + 108px);' +
+      'min-width:clamp(72px,20vmin,112px);box-sizing:border-box;text-align:center;' +
+      'padding:clamp(4px,1.4vmin,6px) clamp(9px,2.6vmin,14px);' +
+      'user-select:none;-webkit-user-select:none;touch-action:none;';
+    el.textContent = '扣分';
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (this.schoolNpc) this.schoolNpc.tryFine();
+    });
+    document.body.appendChild(el);
+    return el;
+  }
+
+  // 违纪等级条（GTA 式通缉条）：本地内存，退出游戏清零。只在等级>0时显示。
+  _createWantBar() {
+    const el = document.createElement('div');
+    el.style.cssText =
+      'position:fixed;right:calc(env(safe-area-inset-right,0px) + 12px);' +
+      'top:calc(env(safe-area-inset-top,0px) + 12px);z-index:9600;display:none;' +
+      'pointer-events:none;user-select:none;text-align:right;font:700 13px/1.3 var(--kui-font,system-ui);' +
+      'color:#ffd166;text-shadow:0 1px 4px rgba(0,0,0,.9);';
+    document.body.appendChild(el);
+    return el;
+  }
+
+  _updateWantBar() {
+    const el = this._wantBar;
+    if (!el) return;
+    const lv = this.schoolNpc ? this.schoolNpc.wantLevel : 0;
+    if (this._wantBarLevel === lv) return;
+    this._wantBarLevel = lv;
+    el.style.display = lv > 0 ? 'block' : 'none';
+    if (lv > 0) el.textContent = '违纪等级 ' + lv + ' / 4';
   }
 
   // 掉落物旁边的「拾取」按钮：靠近就出现，点一下把地上的东西捡回背包
@@ -8653,8 +8698,17 @@ export class Game {
       if (this.basketball) this.basketball.update(dt);
       // 地图索引：I 键打开时绘制俯视平面地图（追踪玩家/楼房）
       if (this.mapIndex) this.mapIndex.update(dt);
-      // 学生 NPC：服务端快照插值 + 程序化违纪挂件
-      if (this.schoolNpc) this.schoolNpc.update(dt);
+      // 学生 NPC：服务端快照插值 + 程序化违纪挂件 + 扣分按钮/违纪条
+      if (this.schoolNpc) {
+        this.schoolNpc.update(dt);
+        const near = this.schoolNpc.nearest();
+        const showFine = !!near && !this._combat && !this._isBuildActive();
+        if (this._fineHint) {
+          if (this._fineHintShown !== showFine) { this._fineHintShown = showFine; this._fineHint.style.display = showFine ? '' : 'none'; }
+          if (showFine) this._fineHint.textContent = near.viol > 0 ? '扣分 (违纪)' : '扣分 (守纪？)';
+        }
+        this._updateWantBar();
+      }
       // 商人小满：靠近显隐「找小满买东西」按钮
       this._updateMerchant(dt);
       // 传送门 / 老师 Boss：倒计时、追击、弹幕与 UI
