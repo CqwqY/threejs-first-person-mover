@@ -15,6 +15,7 @@
 //   - 不写空 catch；UI 节点挂 body，不进场景树，不影响阴影/碰撞。
 import * as THREE from 'three';
 import { getHoops, pointInCourtWorld } from './builtins.js';
+import { playNetSwish } from '../audio/Sfx.js';
 import { moveSphereWorld } from './collision/worldQuery.js';
 import { ensureTheme } from '../ui/theme.js';
 
@@ -301,7 +302,11 @@ export function createBasketball(scene, opts = {}) {
     const from = launchPoint();
     const rim = hoopPoint(s.ball.hoop, 'rim');
     const to = rim.clone();
-    if (!hit) { to.x += (Math.random() - 0.5) * 1.4; to.z += 0.5 + Math.random() * 0.6; }
+    // 不中：落点大幅随机（左右 ±3m、前方 1~4m），并给一个随机的横向漂移，
+    // 否则每次都弹到篮筐正前方差不多同一个位置，看着像"球卡住了"。
+    const missX = (Math.random() - 0.5) * 6;
+    const missZ = 1 + Math.random() * 3;
+    if (!hit) { to.x += missX; to.z += missZ; }
     const dir = to.clone().sub(from).normalize();
     s.ball.flight = {
       t: 0, from, to, dir, hit, zone, rate,
@@ -368,13 +373,16 @@ export function createBasketball(scene, opts = {}) {
         f.t += dt / SHOT_TIME;
         if (f.t >= 1) {
           // 飞行结束：把球放到落点上方，交给真实物理继续弹跳滚动
+          if (f.hit) playNetSwish(); // 进网瞬间刷网声（只在命中时，且只响一次）
           b.mesh.position.copy(f.to);
           b.flight = null;
           b.life = 0;
           // 命中：给球一个向下的速度穿网；不中：带一点前向速度弹开
           b.phys = {
             x: f.to.x, y: Math.max(f.to.y, BALL_R + 0.05), z: f.to.z,
-            vx: f.dir.x * (f.hit ? 0.8 : 1.8), vy: f.hit ? -1.5 : 0.4, vz: f.dir.z * (f.hit ? 0.8 : 1.8),
+            vx: f.dir.x * (f.hit ? 0.8 : 1.8) + (f.hit ? 0 : (Math.random() - 0.5) * 3),
+            vy: f.hit ? -1.5 : 0.4 + Math.random() * 1.2,
+            vz: f.dir.z * (f.hit ? 0.8 : 1.8) + (f.hit ? 0 : (Math.random() - 0.5) * 2),
           };
         } else {
           const t = f.t;

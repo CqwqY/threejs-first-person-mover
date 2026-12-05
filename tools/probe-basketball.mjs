@@ -73,6 +73,10 @@ ok(/moveSphereWorld\(colliders, b\.phys, dt, BALL_R/.test(bb), '球用真实物�
 ok(/setColliders\(c\)/.test(bb) && /basketball\.setColliders\(this\.colliders\)/.test(game), 'Game 注入碰撞体给球');
 ok(/b\.phys = null;\s*b\.resetT = RESET_DELAY/.test(bb), '球停稳后才回位');
 ok(/makeBeam\(\)/.test(bb) && /placeBeam\(/.test(bb), '球下方光柱');
+ok(/missX = \(Math\.random\(\) - 0\.5\) \* 6/.test(bb) && /missZ = 1 \+ Math\.random\(\) \* 3/.test(bb), '不中落点大幅随机（左右±3m/前方1~4m）');
+ok(/vx: f\.dir\.x \* \(f\.hit \? 0\.8 : 1\.8\) \+ \(f\.hit \? 0 : \(Math\.random\(\) - 0\.5\) \* 3\)/.test(bb), '不中弹开速度随机');
+ok(/if \(f\.hit\) playNetSwish\(\)/.test(bb), '命中且飞行结束时播放刷网声一次');
+ok(/import \{ playNetSwish \} from '..\/audio\/Sfx\.js'/.test(bb), '引入音效模块');
 
 console.log('== 落叶玩法移除 ==');
 for (const file of ['Game.js', 'Shop.js', 'KeyHints.js']) {
