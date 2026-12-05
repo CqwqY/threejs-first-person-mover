@@ -55,37 +55,23 @@ export function createMapIndex(scene, opts = {}) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
-  // ---------- 索引：从碰撞体三角汤提取多层可行走面 ----------
-  let trimeshCount = 0, convexCount = 0;
+  // ---------- 索引：只从 complex 碰撞体（trimesh）提取多层可行走面 ----------
+  // ⚠ 只扫 trimesh：场景里 simple/convex 是罩住整栋楼的粗糙凸包，没有真实三角面法线，
+  //   扫它们会把每个盒子顶当成一层楼、产生大量假层。真正多层楼板只有 collisionMode=complex
+  //   才烘焙成带法线的 trimesh（见 EditorBuildings.js），那才是唯一可信数据源。
+  let trimeshCount = 0;
   function forEachTriangle(fn) {
     const colliders = getColliders() || [];
     for (const c of colliders) {
-      if (!c) continue;
-      if (c.type === 'trimesh' && c.positions && c.normals) {
-        trimeshCount++;
-        const pos = c.positions, nor = c.normals, n = c.triCount || Math.floor(pos.length / 9);
-        for (let t = 0; t < n; t++) {
-          const no = t * 3, po = t * 9;
-          fn(nor[no], nor[no + 1], nor[no + 2],
-             pos[po], pos[po + 1], pos[po + 2],
-             pos[po + 3], pos[po + 4], pos[po + 5],
-             pos[po + 6], pos[po + 7], pos[po + 8]);
-        }
-      } else if (c.type === 'convex' && c.vertices) {
-        // 兜底：simple/convex 碰撞体没有三角面法线，但楼板/盒子的**顶面**可视为可行走面。
-        // 用凸包的 XZ 包围盒 + maxY 合成一张水平三角形，至少能让玩家所在楼层显示出来。
-        convexCount++;
-        const v = c.vertices;
-        let minX = INF, maxX = -INF, minZ = INF, maxZ = -INF;
-        for (let i = 0; i + 2 < v.length; i += 3) {
-          minX = Math.min(minX, v[i]); maxX = Math.max(maxX, v[i]);
-          minZ = Math.min(minZ, v[i + 2]); maxZ = Math.max(maxZ, v[i + 2]);
-        }
-        const y = c.maxY;
-        if (!Number.isFinite(y + minX + maxX + minZ + maxZ) || maxX - minX < 0.3 || maxZ - minZ < 0.3) return;
-        // 用 maxY 的水平面（法线朝上），覆盖包围盒
-        fn(0, 1, 0, minX, y, minZ, maxX, y, minZ, maxX, y, maxZ);
-        fn(0, 1, 0, minX, y, minZ, maxX, y, maxZ, minX, y, maxZ);
+      if (!c || c.type !== 'trimesh' || !c.positions || !c.normals) continue;
+      trimeshCount++;
+      const pos = c.positions, nor = c.normals, n = c.triCount || Math.floor(pos.length / 9);
+      for (let t = 0; t < n; t++) {
+        const no = t * 3, po = t * 9;
+        fn(nor[no], nor[no + 1], nor[no + 2],
+           pos[po], pos[po + 1], pos[po + 2],
+           pos[po + 3], pos[po + 4], pos[po + 5],
+           pos[po + 6], pos[po + 7], pos[po + 8]);
       }
     }
   }
@@ -107,7 +93,6 @@ export function createMapIndex(scene, opts = {}) {
     levels = [];
     ramps = [];
     trimeshCount = 0;
-    convexCount = 0;
     bounds = { minX: INF, maxX: -INF, minZ: INF, maxZ: -INF };
 
     const levelBuckets = [];
@@ -307,7 +292,7 @@ export function createMapIndex(scene, opts = {}) {
       dirty = true;
       reindex();
       draw();
-      if (onToggle) onToggle({ levels: levels.length, ramps: ramps.length, trimesh: trimeshCount, convex: convexCount });
+      if (onToggle) onToggle({ levels: levels.length, ramps: ramps.length, trimesh: trimeshCount });
     } else if (onToggle) {
       onToggle(null);
     }

@@ -413,7 +413,7 @@ export class Game {
       // 数据源 = 碰撞体三角汤（世界坐标+法线），可提取多层可行走面与上楼区域
       getColliders: () => this.colliders,
       onToggle: (d) => this._toast(!d ? '地图索引已关闭'
-        : '地图 ' + d.levels + ' 层可行走面 / ' + d.ramps + ' 处上楼区（三角碰撞 ' + d.trimesh + ' / 盒碰撞 ' + d.convex + '）'),
+        : '地图 ' + d.levels + ' 层可行走面 / ' + d.ramps + ' 处上楼区（complex碰撞 ' + d.trimesh + ' 个）'),
     });
     // 暴露给控制台/未来 NPC 模块：mapIndex.getIndex() 取楼房索引、getNavGrid() 取 2D 可走性网格
     window.__MAP_INDEX__ = this.mapIndex;

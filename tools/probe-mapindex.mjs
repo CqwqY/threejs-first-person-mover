@@ -62,10 +62,10 @@ ok(/let open = false/.test(src)&&/let levels = \[\]/.test(src)&&/let dirty = tru
 ok(!/\.catch\(\s*\(\)\s*=>\s*\{\s*\}/.test(src),'无空 catch');
 
 
-// convex 兜底：simple 碰撞体也能显出楼层
+// 只扫 complex：convex 盒碰撞必须被忽略（否则每个盒子顶变成假楼层）
 const convex={type:'convex',vertices:[0,0,20, 6,0,20, 6,4,26, 0,4,20, 0,0,26, 6,0,26, 6,4,26, 0,4,26],maxY:4};
 const idx3=createMapIndex(null,{getColliders:()=>[convex]});
-ok(idx3.getIndex().levels.length>=1,'convex 盒碰撞也能生成可行走层（simple楼不漏）');
+ok(idx3.getIndex().levels.length===0,'convex 盒碰撞被忽略（只扫 complex trimesh）');
 // 颜色：可行走面灰、上楼区绿
 const msrc=src;
 ok(/fillStyle = 'rgba\(150,160,170,\.42\)'/.test(msrc),'可行走面=灰色');
