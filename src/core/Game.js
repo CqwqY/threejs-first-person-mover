@@ -411,6 +411,7 @@ export class Game {
     // ---- 学生 NPC（GTA 式违纪玩法）：服务端权威，客户端只按快照渲染 + 程序化挂件 ----
     this.schoolNpc = new SchoolNpcManager(this.scene, {
       getPlayer: () => this.localState,
+      getColliders: () => this.colliders,
       sendFine: (npcId) => { if (this.network) this.network.send({ t: 'fine', npc: npcId }); },
       onFineResult: (r) => {
         if (!r) return;
@@ -805,7 +806,7 @@ export class Game {
     this.scene.add(this.merchant.group);
     this._merchantHint = this._createMerchantHint();
     this._fineHint = this._createFineHint(); // 靠近学生 NPC 的「扣分」按钮（手机端必用，PC 也可点）
-    this._wantBar = this._createWantBar(); // 违纪等级条（本地内存，退出清零）
+    this._npcPanel = this._createNpcPanel(); // 学生状况面板（F 打开）
     // 「拾取」按钮：走到别人（或自己）丢在地上的物品旁边就冒出来，手机点它 / PC 按 E 都能捡
     this._pickupHint = this._createPickupHint();
     // PC：靠近掉落物时按 E 拾取（鼠标被指针锁定，点不到 DOM 按钮）
@@ -1784,10 +1785,16 @@ export class Game {
     track.appendChild(fill);
     box.appendChild(row);
     box.appendChild(track);
+    // GTA 式违纪星：贴在 UI 血条上方（不是 3D 头顶血条），本地攒、退出清零。
+    const stars = document.createElement('div');
+    stars.style.cssText = 'display:none;font:16px/1.2 system-ui,sans-serif;letter-spacing:2px;' +
+      'color:#ffd54a;text-shadow:0 1px 3px rgba(0,0,0,.9);margin-bottom:2px;';
+    box.insertBefore(stars, row);
     document.body.appendChild(box);
     this._hpBox = box; // 建造模式要把血条整块换成家具条 → 需要句柄
     this._hpNum = num;
     this._hpFill = fill;
+    this._hpStars = stars;
   }
 
   // 刷新血量条显示
@@ -2978,26 +2985,51 @@ export class Game {
     return el;
   }
 
-  // 违纪等级条（GTA 式通缉条）：本地内存，退出游戏清零。只在等级>0时显示。
-  _createWantBar() {
-    const el = document.createElement('div');
-    el.style.cssText =
-      'position:fixed;right:calc(env(safe-area-inset-right,0px) + 12px);' +
-      'top:calc(env(safe-area-inset-top,0px) + 12px);z-index:9600;display:none;' +
-      'pointer-events:none;user-select:none;text-align:right;font:700 13px/1.3 var(--kui-font,system-ui);' +
-      'color:#ffd166;text-shadow:0 1px 4px rgba(0,0,0,.9);';
-    document.body.appendChild(el);
-    return el;
+  // 学生状况面板：靠近按 F / 点「查看学生」打开，显示违纪详情 + 扣分/离开。
+  _createNpcPanel() {
+    const ov = document.createElement('div');
+    ov.className = 'kui-panel';
+    ov.style.cssText =
+      'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:9800;display:none;' +
+      'width:min(360px,88vw);box-sizing:border-box;padding:18px 20px;color:var(--kui-ink,#fff);' +
+      'background:var(--kui-panel,rgba(18,26,40,.96));border:1px solid rgba(255,255,255,.14);' +
+      'border-radius:14px;box-shadow:0 18px 60px rgba(0,0,0,.6);text-align:center;';
+    ov.innerHTML =
+      '<div style="font-size:19px;font-weight:800;margin-bottom:10px">学生状况</div>' +
+      '<div data-k="status" style="font-size:15px;line-height:1.6;margin-bottom:16px"></div>' +
+      '<div style="display:flex;gap:10px;justify-content:center">' +
+      '<button class="kui-btn kui-btn--primary" data-k="fine" style="flex:1">扣分 (+2学币)</button>' +
+      '<button class="kui-btn" data-k="close" style="flex:1">离开</button></div>';
+    ov.querySelector('[data-k=fine]').addEventListener('pointerdown', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (this.schoolNpc) this.schoolNpc.tryFine();
+      this._toggleNpcPanel(false);
+    });
+    ov.querySelector('[data-k=close]').addEventListener('pointerdown', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      this._toggleNpcPanel(false);
+    });
+    document.body.appendChild(ov);
+    return ov;
   }
 
+  _toggleNpcPanel(show, info) {
+    if (!this._npcPanel) return;
+    const on = show === undefined ? this._npcPanel.style.display === 'none' : !!show;
+    this._npcPanel.style.display = on ? 'block' : 'none';
+    if (on && info) this._npcPanel.querySelector('[data-k=status]').textContent = info.status || '';
+  }
+
+  // GTA 式违纪星：直接画在 UI 血条上方的星行（本地攒、退出清零）。
+  // ★ 实心 = 已达到等级，☆ 空心 = 未达到；等级>0 才显示。
   _updateWantBar() {
-    const el = this._wantBar;
+    const el = this._hpStars;
     if (!el) return;
     const lv = this.schoolNpc ? this.schoolNpc.wantLevel : 0;
     if (this._wantBarLevel === lv) return;
     this._wantBarLevel = lv;
     el.style.display = lv > 0 ? 'block' : 'none';
-    if (lv > 0) el.textContent = '违纪等级 ' + lv + ' / 4';
+    el.textContent = '★'.repeat(lv) + '☆'.repeat(4 - lv);
   }
 
   // 掉落物旁边的「拾取」按钮：靠近就出现，点一下把地上的东西捡回背包
@@ -7775,6 +7807,11 @@ export class Game {
   // （三维区域的选项卡不走 F：它是玩家 UI 面板，数字键 1-9 或直接点击触发，见 _updateZoneUI）
   _interactKey() {
     if (this._soul || this._dead) return;
+    // 0) 靠近学生 NPC：查看状况（扣分/离开）。优先级最高——这是唯一的"对人"互动。
+    if (this.schoolNpc && this.schoolNpc.nearest()) {
+      const info = this.schoolNpc.inspect();
+      if (info) { this._toggleNpcPanel(true, info); return; }
+    }
     // 1) 挂在索上：这一下是松手
     if (this._zip) { this._exitZipline(); return; }
     // 2) 锁在球里：这一下是出来
@@ -7906,6 +7943,13 @@ export class Game {
     if (this._soul || this._dead) return out;
     let fTaken = false;
     const markF = (a) => { if (!fTaken) { a.f = true; fTaken = true; } return a; };
+    // 0) 靠近学生：查看状况（手机端这里给按钮，F 键分派同优先级）
+    if (this.schoolNpc && this.schoolNpc.nearest()) {
+      out.push(markF({ text: '查看学生', fn: () => {
+        const info = this.schoolNpc.inspect();
+        if (info) this._toggleNpcPanel(true, info);
+      } }));
+    }
     if (this._zip) { out.push(markF({ text: '松手', fn: () => this._exitZipline() })); return out; }
     if (!this._propsOff && this.props && this.props.ridingBall) {
       out.push(markF({ text: '出来', fn: () => this._toggleBallEnter() }));

@@ -101,7 +101,7 @@ const gsrc=fs.readFileSync('src/core/Game.js','utf8');
 ok(/_createFineHint\(\)/.test(gsrc)&&/pointerdown/.test(gsrc),'扣分按钮用 pointerdown（多点触控可点）');
 ok(/this\.schoolNpc\.nearest\(\)/.test(gsrc)&&/showFine/.test(gsrc),'靠近 NPC 才显示扣分按钮');
 ok(/near\.viol > 0/.test(gsrc)&&/扣分 \(违纪\)/.test(gsrc)&&/扣分 \(守纪/.test(gsrc),'按钮文案提示是否违纪');
-ok(/_createWantBar\(\)/.test(gsrc)&&/_updateWantBar\(\)/.test(gsrc),'违纪等级条有创建与更新');
+ok(/_updateWantBar\(\)/.test(gsrc)&&/_hpStars/.test(gsrc),'违纪星有更新逻辑');
 ok(/if \(r\.wrong\) this\.schoolNpc\.setWant\(this\.schoolNpc\.wantLevel \+ 1\)/.test(gsrc),'误扣本地+1（不读服务端level）');
 ok(!/typeof msg\.want === 'number'/.test(gsrc),'welcome 不恢复 want（退出清零）');
 ok(/case 'want':[\s\S]{0,120}break/.test(gsrc),'want广播不消费（本地条为准）');
@@ -109,6 +109,28 @@ ok(/case 'want':[\s\S]{0,120}break/.test(gsrc),'want广播不消费（本地条�
 const localMgr=new SchoolNpcManager(new THREE.Scene(),{});
 for(let i=0;i<6;i++) localMgr.setWant(localMgr.wantLevel+1);
 ok(localMgr.wantLevel===4,'本地误扣累加封顶 4');
+
+
+console.log('\n== 新需求：气泡/彩虹奇装/碰撞/面板/血条星 ==');
+const sm=fs.readFileSync('src/player/SchoolNpcManager.js','utf8');
+ok(/VIOL_LABEL/.test(sm)&&/没戴红领巾/.test(sm)&&/没戴校卡/.test(sm)&&/穿奇怪衣服/.test(sm),'违纪文案三类型');
+ok(/_makeBubble\(viol\)/.test(sm)&&/violBubble/.test(sm),'头顶气泡生成');
+ok(/missing\.join/.test(sm)&&/✕/.test(sm),'气泡显示叉叉+缺失物');
+ok(/✓ 仪容规范/.test(sm),'守纪显示对勾');
+ok(/bubble\.visible = d < BUBBLE_REACH/.test(sm),'只在靠近时显示气泡');
+ok(/_rainbow\(model\)/.test(sm)&&/hue = \(i\+\+ \* 0\.173\) % 1/.test(sm),'奇装=每网格不同hue彩虹多色');
+ok(/moveSphereWorld\(colliders, s, dt, NPC_RADIUS/.test(sm),'NPC用物理碰撞修正位置');
+ok(/getColliders: \(\) => this\.colliders/.test(gsrc),'Game注入碰撞体给NPC');
+ok(/inspect\(\)/.test(sm)&&/status:/.test(sm),'inspect返回学生状况');
+ok(/case.*查看学生|text: '查看学生'/.test(gsrc),'F分派/手机按钮有查看学生');
+ok(/_createNpcPanel\(\)/.test(gsrc)&&/扣分 \(\+2学币\)/.test(gsrc),'状况面板有扣分与离开按钮');
+ok(/this\._hpStars = stars/.test(gsrc)&&/box\.insertBefore\(stars, row\)/.test(gsrc),'星画在UI血条上方(非3D头顶血条)');
+ok(/'★'\.repeat\(lv\) \+ '☆'\.repeat\(4 - lv\)/.test(gsrc),'GTA实心星+空心星4格');
+ok(!/setWantedStars/.test(gsrc),'不再往3D头顶血条画星');
+
+// 运行时：inspect 返回状态
+const insp=/inspect\(\) \{[\s\S]{0,400}?\}/.exec(sm);
+ok(!!insp,'inspect 方法体存在');
 
 console.log('\n结果: '+pass+' pass, '+fail+' fail');
 if(fail) process.exit(1);
