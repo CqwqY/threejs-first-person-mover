@@ -1,34 +1,42 @@
-// 地图索引 + 平面地图（为 NPC 寻路做准备）。
+// 多层导航索引 + 平面地图（为 NPC 寻路做准备）。
 //
-// 职责：
-//   1) I 键切换俯视平面地图（canvas 覆盖层，不进场景树，不影响阴影/渲染）；
-//   2) 索引场景里的「非平地楼房」——有立体高度的建筑（带 userData.navBlock）以及
-//      editor 摆放的 shared-buildings 里高度超过阈值的对象；
-//   3) 每栋楼采集水平投影包围盒 + 高度范围 → navNodes[]，并提供 2D 可走性网格，
-//      NPC 以后可直接拿去做 A*/导航（本模块只产出索引，不做任何寻路）。
+// 数据源：不是场景对象，而是**碰撞体三角汤**（bakeTriMesh 已烘成世界坐标，带法线）。
+// 从中提取两类 NPC 寻路真正需要的东西：
+//   ① 可行走平面（levels）：法线朝上(ny>0.7)的三角形，按 y 高度聚类 → 每层一块水平可走区；
+//   ② 上楼区域（ramps）：法线倾斜(0.25<ny<0.7)的三角形 = 楼梯/坡道，连接相邻两层。
 //
 // 静默失效护栏：
-//   - 状态字段构造时给初值（累加/开关都显式初始化）；
-//   - 索引只在切换/重扫时跑，不在每帧跑（Box3.setFromObject 对 GLB 很贵）；
-//   - 不写空 catch；模型未加载完时用占位方块的高度也能索引到。
+//   - 状态字段构造时给初值；
+//   - 索引只在切换/重扫时跑（遍历几万三角形很贵），不在每帧跑；
+//   - 不写空 catch；collider 结构不符时跳过而不是崩。
 import * as THREE from 'three';
 import { ensureTheme } from '../ui/theme.js';
 
-const WORLD_HALF = 30;          // 地图覆盖半宽（米），与 CityGen 的 ±24 + 余量
-const MIN_BUILDING_H = 3;       // 高度 ≥ 3m 才算「非平地楼房」（矮灌木/地面排除）
-const CANVAS_SIZE = 300;        // 地图边长（CSS 像素）
+const CANVAS_SIZE = 320;        // 地图边长（CSS 像素）
+const WALK_NY = 0.7;            // 朝上法线阈值：>0.7 算水平可行走面
+const RAMP_NY_MIN = 0.25;       // 斜面法线阈值：0.25~0.7 算楼梯/坡道
+const LEVEL_TOL = 0.5;          // 高度聚类容差（米）：y 差 <0.5 归为同一层
+const MIN_LAYER_Y = -1;         // 忽略地面以下
 
 export function createMapIndex(scene, opts = {}) {
   ensureTheme();
-  const { getPlayer = () => null, getCamera = () => null, getRoots = () => [] } = opts;
+  const {
+    getPlayer = () => null,
+    getCamera = () => null,
+    getColliders = () => [],   // 由 Game 注入（原地改写的碰撞体数组，不能整体替换）
+    onToggle = null,
+  } = opts;
 
   let open = false;             // I 键开关
-  let navNodes = [];            // [{ id, kind, x, z, minX, maxX, minZ, maxZ, yMin, yMax, h }]
+  let levels = [];              // [{ y, minX, maxX, minZ, maxZ, tris, area }] 可行走平面（按 y 升序）
+  let ramps = [];               // [{ yLow, yHigh, minX, maxX, minZ, maxZ, tris }] 上楼区域
+  let bounds = { minX: -30, maxX: 30, minZ: -30, maxZ: 30 };
   let mapCanvas = null;
   let ctx = null;
-  let dirty = true;             // 索引是否需要重扫（模型加载完/场景变化）
+  let dirty = true;
+  let focusLevel = -1;          // -1 = 自动跟随玩家高度；否则显示指定层索引
 
-  // ---------- UI：canvas 覆盖层 ----------
+  // ---------- UI ----------
   function ensureCanvas() {
     if (mapCanvas) return;
     mapCanvas = document.createElement('canvas');
@@ -39,118 +47,193 @@ export function createMapIndex(scene, opts = {}) {
       'position:fixed;top:calc(env(safe-area-inset-top,0px) + 12px);right:12px;' +
       'width:' + CANVAS_SIZE + 'px;height:' + CANVAS_SIZE + 'px;z-index:10500;' +
       'display:none;border-radius:12px;box-shadow:0 4px 24px rgba(0,0,0,.5);' +
-      'pointer-events:none;user-select:none;background:rgba(12,18,28,.82);';
+      'pointer-events:none;user-select:none;background:rgba(12,18,28,.86);';
     document.body.appendChild(mapCanvas);
     ctx = mapCanvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
-  // ---------- 索引：采集非平地楼房 ----------
-  function boxOfNode(obj) {
-    // 用 Box3 取世界包围盒（GLB 未加载完时是占位方块，同样有高度）
-    const box = new THREE.Box3().setFromObject(obj);
-    if (box.isEmpty()) return null;
-    return box;
+  // ---------- 索引：从碰撞体三角汤提取多层可行走面 ----------
+  function forEachTriangle(fn) {
+    const colliders = getColliders() || [];
+    for (const c of colliders) {
+      if (!c || c.type !== 'trimesh' || !c.positions || !c.normals) continue;
+      const pos = c.positions, nor = c.normals, n = c.triCount || Math.floor(pos.length / 9);
+      for (let t = 0; t < n; t++) {
+        const no = t * 3, po = t * 9;
+        fn(nor[no], nor[no + 1], nor[no + 2],
+           pos[po], pos[po + 1], pos[po + 2],
+           pos[po + 3], pos[po + 4], pos[po + 5],
+           pos[po + 6], pos[po + 7], pos[po + 8]);
+      }
+    }
   }
 
-  function addNode(box, id, kind) {
-    const h = box.max.y - box.min.y;
-    if (!Number.isFinite(h) || h < MIN_BUILDING_H) return;
-    const minX = Math.max(-WORLD_HALF, box.min.x), maxX = Math.min(WORLD_HALF, box.max.x);
-    const minZ = Math.max(-WORLD_HALF, box.min.z), maxZ = Math.min(WORLD_HALF, box.max.z);
-    if (maxX <= minX || maxZ <= minZ) return;
-    navNodes.push({
-      id, kind,
-      x: (minX + maxX) / 2, z: (minZ + maxZ) / 2,
-      minX, maxX, minZ, maxZ,
-      yMin: box.min.y, yMax: box.max.y, h,
-    });
+  function boxOf(tri, ax, ay, az, bx, by, bz, cx, cy, cz) {
+    tri.minX = Math.min(tri.minX, ax, bx, cx); tri.maxX = Math.max(tri.maxX, ax, bx, cx);
+    tri.minY = Math.min(tri.minY, ay, by, cy); tri.maxY = Math.max(tri.maxY, ay, by, cy);
+    tri.minZ = Math.min(tri.minZ, az, bz, cz); tri.maxZ = Math.max(tri.maxZ, az, bz, cz);
+    tri.tris++;
+  }
+
+  const INF = 1e9;
+  function newBox(extra) {
+    return { ...extra, tris: 0, minX: INF, maxX: -INF, minY: INF, maxY: -INF, minZ: INF, maxZ: -INF };
   }
 
   function reindex() {
-    navNodes = [];
     dirty = false;
-    scene.updateMatrixWorld(true);
-    let i = 0;
-    // 1) 显式标记的楼房（Props.js 的 createBuildingVar 等）
-    scene.traverse((o) => {
-      if (o.userData && o.userData.navBlock) {
-        const box = boxOfNode(o);
-        if (box) addNode(box, 'b' + (i++), (o.userData.navBlock.kind) || 'building');
+    levels = [];
+    ramps = [];
+    bounds = { minX: INF, maxX: -INF, minZ: INF, maxZ: -INF };
+
+    const levelBuckets = [];
+    const rampBuckets = [];
+
+    forEachTriangle((nx, ny, nz, ax, ay, az, bx, by, bz, cx, cy, cz) => {
+      if (!Number.isFinite(ax + ay + az + bx + by + bz + cx + cy + cz + ny)) return; // NaN 防线
+      // 全局可见范围
+      bounds.minX = Math.min(bounds.minX, ax, bx, cx); bounds.maxX = Math.max(bounds.maxX, ax, bx, cx);
+      bounds.minZ = Math.min(bounds.minZ, az, bz, cz); bounds.maxZ = Math.max(bounds.maxZ, az, bz, cz);
+
+      const absNy = Math.abs(ny);
+      if (ny > WALK_NY) {
+        // 水平可行走面：按中心 y 聚类成层
+        const y = (ay + by + cy) / 3;
+        if (y < MIN_LAYER_Y) return;
+        let bucket = levelBuckets.find((b) => Math.abs(b.ySum / b.tris - y) <= LEVEL_TOL);
+        if (!bucket) { bucket = newBox({ ySum: 0 }); levelBuckets.push(bucket); }
+        bucket.ySum += y;
+        boxOf(bucket, ax, ay, az, bx, by, bz, cx, cy, cz);
+      } else if (absNy > RAMP_NY_MIN && absNy <= WALK_NY) {
+        // 斜面 = 楼梯/坡道，聚类到 (yLow, yHigh)
+        const yLow = Math.min(ay, by, cy), yHigh = Math.max(ay, by, cy);
+        if (yHigh < MIN_LAYER_Y) return;
+        let bucket = rampBuckets.find((b) =>
+          Math.abs(b.yLow - yLow) <= LEVEL_TOL && Math.abs(b.yHigh - yHigh) <= LEVEL_TOL);
+        if (!bucket) { bucket = newBox({ yLow, yHigh }); rampBuckets.push(bucket); }
+        boxOf(bucket, ax, ay, az, bx, by, bz, cx, cy, cz);
       }
     });
-    // 2) 游戏端真实场景：编辑器建筑是直接挂 scene 的 holder（由 Game 注入 getEditorSceneRoots），
-    //    ⚠ 不在 shared-buildings 组里（那只是建造工具预览用的）——这里按高度筛选真实楼房。
-    //    每次 reindex 现取 roots，在线拉取场景重建后也能拿到最新的那批 holder。
-    const roots = getRoots();
-    for (const holder of roots) {
-      if (!holder || !holder.parent) continue;  // 已被移除的旧 holder 跳过
-      if (holder.userData && holder.userData.navBlock) continue; // 已在上面收过，避免重复
-      const box = boxOfNode(holder);
-      if (box) addNode(box, 'p' + (i++), 'placed');
+
+    levels = levelBuckets
+      .map((b) => ({
+        y: b.tris ? b.ySum / b.tris : 0,
+        minX: b.minX, maxX: b.maxX, minY: b.minY, maxY: b.maxY, minZ: b.minZ, maxZ: b.maxZ,
+        tris: b.tris, area: (b.maxX - b.minX) * (b.maxZ - b.minZ),
+      }))
+      .filter((l) => l.tris > 0 && l.area > 0.01)
+      .sort((a, b) => a.y - b.y);
+    ramps = rampBuckets.filter((b) => b.tris > 0).map((b) => ({ ...b }));
+
+    // 每个上楼区记录连接的层索引（供 NPC 跨层寻路）
+    for (const r of ramps) {
+      r.fromLevel = nearestLevel(r.yLow);
+      r.toLevel = nearestLevel(r.yHigh);
     }
+    if (bounds.minX >= INF) bounds = { minX: -30, maxX: 30, minZ: -30, maxZ: 30 };
   }
 
-  // ---------- 2D 可走性网格（供未来 NPC A* 消费）----------
-  // 返回 { cell, half, cols, rows, blocked:Uint8Array }，blocked=1 表示该格被楼房占用。
-  function getNavGrid(cell = 2) {
+  function nearestLevel(y) {
+    let best = -1, bestD = Infinity;
+    for (let i = 0; i < levels.length; i++) {
+      const d = Math.abs(levels[i].y - y);
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    return best;
+  }
+
+  // ---------- 2D 网格：指定层的可走性（供 NPC A* 消费）----------
+  // 返回 { cell, minX, maxX, minZ, maxZ, cols, rows, blocked:Uint8Array, level, y }
+  // blocked=0 可走，1 不可走。
+  function getNavGrid(opts = {}) {
     if (dirty) reindex();
-    const c = Number.isFinite(cell) && cell > 0 ? cell : 2;
-    const cols = Math.ceil((WORLD_HALF * 2) / c);
-    const rows = cols;
+    const cell = Number.isFinite(opts.cell) && opts.cell > 0 ? opts.cell : 1;
+    const lv = Number.isFinite(opts.level) ? opts.level : (levels.length ? 0 : -1);
+    const layer = levels[lv];
+    if (!layer) return { cell, cols: 0, rows: 0, blocked: new Uint8Array(0), level: -1 };
+    const minX = layer.minX - cell, maxX = layer.maxX + cell;
+    const minZ = layer.minZ - cell, maxZ = layer.maxZ + cell;
+    const cols = Math.max(1, Math.ceil((maxX - minX) / cell));
+    const rows = Math.max(1, Math.ceil((maxZ - minZ) / cell));
     const blocked = new Uint8Array(cols * rows);
-    for (const n of navNodes) {
-      const ix0 = Math.max(0, Math.floor((n.minX + WORLD_HALF) / c));
-      const ix1 = Math.min(cols - 1, Math.floor((n.maxX + WORLD_HALF) / c));
-      const iz0 = Math.max(0, Math.floor((n.minZ + WORLD_HALF) / c));
-      const iz1 = Math.min(rows - 1, Math.floor((n.maxZ + WORLD_HALF) / c));
+    blocked.fill(1);
+    forEachTriangle((nx, ny, nz, ax, ay, az, bx, by, bz, cx, cy, cz) => {
+      if (ny <= WALK_NY) return;
+      const y = (ay + by + cy) / 3;
+      if (Math.abs(y - layer.y) > LEVEL_TOL) return;
+      const ix0 = Math.max(0, Math.floor((Math.min(ax, bx, cx) - minX) / cell));
+      const ix1 = Math.min(cols - 1, Math.floor((Math.max(ax, bx, cx) - minX) / cell));
+      const iz0 = Math.max(0, Math.floor((Math.min(az, bz, cz) - minZ) / cell));
+      const iz1 = Math.min(rows - 1, Math.floor((Math.max(az, bz, cz) - minZ) / cell));
       for (let iz = iz0; iz <= iz1; iz++) {
-        for (let ix = ix0; ix <= ix1; ix++) blocked[iz * cols + ix] = 1;
+        for (let ix = ix0; ix <= ix1; ix++) blocked[iz * cols + ix] = 0;
       }
-    }
-    return { cell: c, half: WORLD_HALF, cols, rows, blocked };
+    });
+    return { cell, minX, maxX, minZ, maxZ, cols, rows, blocked, level: lv, y: layer.y };
   }
 
-  // ---------- 渲染平面地图 ----------
-  function wx2px(x) { return ((x + WORLD_HALF) / (WORLD_HALF * 2)) * CANVAS_SIZE; }
-  function wz2py(z) { return ((z + WORLD_HALF) / (WORLD_HALF * 2)) * CANVAS_SIZE; }
+  // ---------- 渲染 ----------
+  function wx2px(x) { return ((x - bounds.minX) / Math.max(0.001, bounds.maxX - bounds.minX)) * CANVAS_SIZE; }
+  function wz2py(z) { return ((z - bounds.minZ) / Math.max(0.001, bounds.maxZ - bounds.minZ)) * CANVAS_SIZE; }
 
   function draw() {
     if (!ctx) return;
     if (dirty) reindex();
     const S = CANVAS_SIZE;
     ctx.clearRect(0, 0, S, S);
-
-    // 背景 + 网格
     ctx.fillStyle = 'rgba(14,22,34,.92)';
     ctx.fillRect(0, 0, S, S);
+
+    const p = getPlayer();
+    const playerY = p && Number.isFinite(p.y) ? p.y : 0;
+    let show = focusLevel;
+    if (show < 0 || show >= levels.length) show = nearestLevel(playerY);
+
     ctx.strokeStyle = 'rgba(255,255,255,.10)';
     ctx.lineWidth = 1;
     for (let i = 1; i < 6; i++) {
-      const p = (i / 6) * S;
-      ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, S); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(S, p); ctx.stroke();
-    }
-    // 原点十字（广场）
-    const ox = wx2px(0), oz = wz2py(0);
-    ctx.strokeStyle = 'rgba(255,220,120,.35)';
-    ctx.beginPath(); ctx.moveTo(ox - 6, oz); ctx.lineTo(ox + 6, oz);
-    ctx.moveTo(ox, oz - 6); ctx.lineTo(ox, oz + 6); ctx.stroke();
-
-    // 楼房：按高度着色（越高越红，突出「非平地」）
-    for (const n of navNodes) {
-      const x0 = wx2px(n.minX), y0 = wz2py(n.minZ);
-      const w = wx2px(n.maxX) - x0, h = wz2py(n.maxZ) - y0;
-      const t = Math.min(1, Math.max(0, (n.h - MIN_BUILDING_H) / 10));
-      ctx.fillStyle = 'rgb(' + Math.round(70 + 150 * t) + ',' + Math.round(170 - 90 * t) + ',' + Math.round(120 - 60 * t) + ')';
-      ctx.fillRect(x0, y0, w, h);
-      ctx.strokeStyle = 'rgba(255,255,255,.55)';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(x0, y0, w, h);
+      const q = (i / 6) * S;
+      ctx.beginPath(); ctx.moveTo(q, 0); ctx.lineTo(q, S); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, q); ctx.lineTo(S, q); ctx.stroke();
     }
 
-    // 玩家：圆点 + 朝向箭头
-    const p = getPlayer();
+    // 其它层淡虚线（看出立体叠加）
+    for (let i = 0; i < levels.length; i++) {
+      const l = levels[i];
+      if (i === show) continue;
+      const x0 = wx2px(l.minX), y0 = wz2py(l.minZ);
+      ctx.strokeStyle = 'rgba(150,170,190,.28)';
+      ctx.setLineDash([3, 3]);
+      ctx.strokeRect(x0, y0, wx2px(l.maxX) - x0, wz2py(l.maxZ) - y0);
+      ctx.setLineDash([]);
+    }
+
+    // 当前层：实心可行走面
+    const layer = levels[show];
+    if (layer) {
+      const x0 = wx2px(layer.minX), y0 = wz2py(layer.minZ);
+      ctx.fillStyle = 'rgba(80,200,130,.38)';
+      ctx.fillRect(x0, y0, wx2px(layer.maxX) - x0, wz2py(layer.maxZ) - y0);
+      ctx.strokeStyle = '#7ee6a8';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(x0, y0, wx2px(layer.maxX) - x0, wz2py(layer.maxZ) - y0);
+    }
+
+    // 上楼区域：洋红虚线框 + 层号
+    for (const r of ramps) {
+      const x0 = wx2px(r.minX), y0 = wz2py(r.minZ);
+      ctx.strokeStyle = '#ff7ad9';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 2]);
+      ctx.strokeRect(x0, y0, wx2px(r.maxX) - x0, wz2py(r.maxZ) - y0);
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#ffb3e6';
+      ctx.font = '10px system-ui,sans-serif';
+      ctx.fillText('L' + r.fromLevel + '→L' + r.toLevel, x0 + 2, y0 + 10);
+    }
+
+    // 玩家箭头
     if (p && Number.isFinite(p.x) && Number.isFinite(p.z)) {
       const px = wx2px(p.x), py = wz2py(p.z);
       let yaw = 0;
@@ -161,7 +244,7 @@ export function createMapIndex(scene, opts = {}) {
       }
       ctx.save();
       ctx.translate(px, py);
-      ctx.rotate(-yaw); // 地图 up = -Z，屏幕 +y 向下，故取负
+      ctx.rotate(-yaw);
       ctx.fillStyle = '#ffe066';
       ctx.strokeStyle = '#1a1a1a';
       ctx.lineWidth = 1.5;
@@ -170,12 +253,13 @@ export function createMapIndex(scene, opts = {}) {
       ctx.restore();
     }
 
-    // 标题 + 图例
-    ctx.fillStyle = 'rgba(0,0,0,.45)';
-    ctx.fillRect(0, 0, S, 20);
+    // 标题
+    ctx.fillStyle = 'rgba(0,0,0,.5)';
+    ctx.fillRect(0, 0, S, 19);
     ctx.fillStyle = '#eef3f8';
     ctx.font = '12px system-ui,"Microsoft YaHei",sans-serif';
-    ctx.fillText('地图索引 · ' + navNodes.length + ' 栋楼 · I 关闭', 8, 14);
+    const lname = layer ? 'L' + show + ' y=' + layer.y.toFixed(1) : '无';
+    ctx.fillText('地图 ' + levels.length + '层/' + ramps.length + '上楼 · ' + lname + ' · I关', 8, 13);
   }
 
   // ---------- 对外接口 ----------
@@ -187,32 +271,21 @@ export function createMapIndex(scene, opts = {}) {
       dirty = true;
       reindex();
       draw();
-      if (opts.onToggle) opts.onToggle(navNodes.length);
-    } else if (opts.onToggle) {
-      opts.onToggle(-1); // -1 = 关闭
+      if (onToggle) onToggle({ levels: levels.length, ramps: ramps.length });
+    } else if (onToggle) {
+      onToggle(null);
     }
   }
 
-  function update() {
-    if (!open) return;
-    draw();
-  }
-
+  function update() { if (!open) return; draw(); }
   function markDirty() { dirty = true; }
-
+  function cycleLevel() { focusLevel = (focusLevel + 1) % Math.max(1, levels.length); }
+  function clear() { levels = []; ramps = []; dirty = true; open = false; focusLevel = -1; if (mapCanvas) mapCanvas.style.display = 'none'; }
+  function isOpen() { return open; }
   function getIndex() {
     if (dirty) reindex();
-    return navNodes.map((n) => ({ ...n })); // 拷贝，避免外部改动污染内部索引
+    return { levels: levels.map((l) => ({ ...l })), ramps: ramps.map((r) => ({ ...r })) };
   }
 
-  function clear() {
-    navNodes = [];
-    dirty = true;
-    open = false;
-    if (mapCanvas) mapCanvas.style.display = 'none';
-  }
-
-  function isOpen() { return open; }
-
-  return { toggle, update, markDirty, reindex, getIndex, getNavGrid, isOpen, clear, WORLD_HALF };
+  return { toggle, update, markDirty, reindex, getIndex, getNavGrid, cycleLevel, isOpen, clear };
 }

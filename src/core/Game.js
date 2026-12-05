@@ -410,9 +410,10 @@ export class Game {
     this.mapIndex = createMapIndex(this.scene, {
       getPlayer: () => this.localState,
       getCamera: () => this.camera,
-      // 游戏端建筑 holder 由 EditorBuildings 直接挂 scene，不在 shared-buildings 组里
-      getRoots: getEditorSceneRoots,
-      onToggle: (n) => this._toast(n < 0 ? '地图索引已关闭' : '地图索引已开启 · 追踪到 ' + n + ' 栋楼房'),
+      // 数据源 = 碰撞体三角汤（世界坐标+法线），可提取多层可行走面与上楼区域
+      getColliders: () => this.colliders,
+      onToggle: (d) => this._toast(!d ? '地图索引已关闭'
+        : '地图 ' + d.levels + ' 层可行走面 / ' + d.ramps + ' 处上楼区'),
     });
     // 暴露给控制台/未来 NPC 模块：mapIndex.getIndex() 取楼房索引、getNavGrid() 取 2D 可走性网格
     window.__MAP_INDEX__ = this.mapIndex;
@@ -902,12 +903,19 @@ export class Game {
       this._toggleSoul();
     });
 
-    // 地图索引追踪：I 键切换俯视平面地图（索引非平地楼房，为 NPC 寻路准备）
+    // 地图索引追踪：I 键切换俯视平面地图（多层可行走面 + 上楼区，为 NPC 寻路准备）
     window.addEventListener('keydown', (e) => {
       if (e.code !== Config.MAP_KEY) return;
       if (isEditableTarget(document.activeElement)) return;
       if (e.repeat) return;
       this.mapIndex.toggle();
+    });
+    // O 键切换地图楼层视图（I 打开后可用；不打开也能切，下次打开生效）
+    window.addEventListener('keydown', (e) => {
+      if (e.code !== 'KeyO') return;
+      if (isEditableTarget(document.activeElement)) return;
+      if (e.repeat) return;
+      this.mapIndex.cycleLevel();
     });
 
     // 大足球 / 滑索：电脑端都已并入统一互动键 Config.INTERACT_KEY（见 _interactKey 分派），
