@@ -20,6 +20,7 @@ const SWIPE_OUT = 24;              // 长按展开后滑动超过这个距离才
 const FAN_HI = 178;                // 半圆轮盘：从 178°（正左）到 2°（正右），180° 上半圆 8 等分
 const FAN_LO = 2;
 const DEAD_RATIO = 0.30;           // 中心死区：落在这里取消（中间留给当前技能键）
+const INNER_RATIO = 0.38;          // 同心圆切片的内半径比例：中间留空给当前技能键
 
 export function createSkillSlots(opts = {}) {
   ensureTheme();
@@ -108,10 +109,11 @@ export function createSkillSlots(opts = {}) {
     document.body.appendChild(wheel);
   }
 
-  // 画半圆 8 扇形底。angle 用屏幕坐标：0°=右、180°=左，取负 y 得上半圆。
+  // 画上半圆 8 个「同心圆切片」（甜甜圈的一段，中心留空给当前技能键）。
+  // 不是从圆心出发的纯扇形：每条 path 是外弧 R → 内弧 r 的闭合环带。
   function paintWheelBg(activeIdx) {
     if (!wheelBg) return;
-    const R = wheelR, cx = R + 8, cy = R + 8;
+    const R = wheelR, r = wheelR * INNER_RATIO, cx = R + 8, cy = R + 8;
     const n = SLOT_COUNT;
     wheelBg.setAttribute('width', String(R * 2 + 16));
     wheelBg.setAttribute('height', String(R * 2 + 16));
@@ -120,12 +122,15 @@ export function createSkillSlots(opts = {}) {
     for (let i = 0; i < n; i++) {
       const a0 = (FAN_HI - (FAN_HI - FAN_LO) * (i / n)) * Math.PI / 180;
       const a1 = (FAN_HI - (FAN_HI - FAN_LO) * ((i + 1) / n)) * Math.PI / 180;
-      const x0 = cx + Math.cos(a0) * R, y0 = cy - Math.sin(a0) * R;
-      const x1 = cx + Math.cos(a1) * R, y1 = cy - Math.sin(a1) * R;
+      // 外弧 a0→a1（sweep=0 因为是屏幕坐标 y 取负），内弧 a1→a0 回程（sweep=1）
+      const ox0 = cx + Math.cos(a0) * R, oy0 = cy - Math.sin(a0) * R;
+      const ox1 = cx + Math.cos(a1) * R, oy1 = cy - Math.sin(a1) * R;
+      const ix0 = cx + Math.cos(a0) * r, iy0 = cy - Math.sin(a0) * r;
+      const ix1 = cx + Math.cos(a1) * r, iy1 = cy - Math.sin(a1) * r;
       const on = i === activeIdx;
       const fill = on ? 'rgba(255,255,255,.30)' : 'rgba(12,20,34,.80)';
       const stroke = on ? 'rgba(255,255,255,.9)' : 'rgba(120,170,240,.45)';
-      html += `<path d="M ${cx} ${cy} L ${x0.toFixed(1)} ${y0.toFixed(1)} A ${R} ${R} 0 0 0 ${x1.toFixed(1)} ${y1.toFixed(1)} Z" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>`;
+      html += `<path d="M ${ox0.toFixed(1)} ${oy0.toFixed(1)} A ${R} ${R} 0 0 0 ${ox1.toFixed(1)} ${oy1.toFixed(1)} L ${ix1.toFixed(1)} ${iy1.toFixed(1)} A ${r} ${r} 0 0 1 ${ix0.toFixed(1)} ${iy0.toFixed(1)} Z" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>`;
     }
     wheelBg.innerHTML = html;
   }
@@ -477,7 +482,7 @@ export function createSkillSlots(opts = {}) {
       if (!s) continue; // 槽位还没建完时 paint() 会提前调到这里（构造期），跳过未创建的格
       const mid = FAN_HI - (FAN_HI - FAN_LO) * ((i + 0.5) / SLOT_COUNT);
       const a = mid * Math.PI / 180;
-      const labelR = wheelR * 0.62; // 文字压在扇区中段，不贴边
+      const labelR = wheelR * (1 + INNER_RATIO) / 2; // 文字压在环带中段，不贴内外边
       s.el.style.left = (Math.cos(a) * labelR) + 'px';
       s.el.style.top = (-fanSign * Math.sin(a) * labelR) + 'px';
       s.el.style.transform = 'translate(-50%,-50%)';
@@ -617,12 +622,12 @@ export function createSkillSlots(opts = {}) {
       sx = e.clientX;
       sy = e.clientY;
       clearTimer();
-      // 长按 = 展开半圆轮盘（不是拖出；拖出交给手指移动做扇区选择）
+      // 长按 → 丢弃态（上滑丢弃）；短滑才展开轮盘（两者互斥）
       timer = setTimeout(() => {
         timer = 0;
         if (mode !== 'pending') return;
-        mode = 'wheel';
-        openWheel();
+        mode = 'drop';
+        setPressed(true);
       }, gestureMs);
     });
 
@@ -632,22 +637,25 @@ export function createSkillSlots(opts = {}) {
       const dy = e.clientY - sy;
       const d = Math.hypot(dx, dy);
       if (mode === 'pending') {
-        // 长按未到就大幅移动 → 视为取消展开，别把滑屏误判成轮盘
-        if (d > SWIPE_OUT * 2) { clearTimer(); mode = 'none'; }
-        return;
+        if (d < SWIPE_OUT) return;
+        clearTimer();
+        // 朝轮盘展开方向滑才展开；朝反方向滑 = 放弃
+        if (fingerAngle(dx, dy) < 5) { mode = 'none'; return; }
+        mode = 'wheel';
+        openWheel();
       }
       if (mode === 'wheel') {
         const ang = fingerAngle(dx, dy);
-        // 往下滑出半圆（朝下）且够远 → 丢弃当前技能；其余按 8 扇区选
-        if (-dy * fanSign > wheelR * 0.55 && d > wheelR * 0.7) {
-          hitIdx = -1;
-          highlight(-1);
-          mode = 'dropArmed';
-          return;
-        }
+        // 滑到环带内侧死区 = 取消；否则按角度落在哪个切片
         const idx = (ang < 5 || ang > 175 || d < wheelR * DEAD_RATIO) ? -1 : sectorIndex(ang);
         hitIdx = (idx >= 0 && slots[idx] && slots[idx].act) ? idx : -1;
         highlight(hitIdx);
+      } else if (mode === 'drop') {
+        if (sy - e.clientY >= gestureDy) { // 长按后上滑 → 丢弃当前技能
+          mode = 'consumed';
+          clearTimer();
+          dropSlot(slots[cur]);
+        }
       }
     });
 
@@ -664,9 +672,8 @@ export function createSkillSlots(opts = {}) {
           if (hitIdx >= 0) {
             cur = hitIdx; saveCur(); paintBtn(); fire(slots[hitIdx]);
           }
-        } else if (m === 'dropArmed') {
-          dropSlot(slots[cur]); // 展开后往下滑 = 丢弃当前技能
         }
+        // 'drop' 的丢弃已在 pointermove 里完成；'consumed' 不再重复触发
       }
       hitIdx = -1;
       closeWheel();
