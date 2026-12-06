@@ -189,7 +189,7 @@ export class SchoolNpcManager {
     if (bubble) model.add(bubble);
     this.scene.add(model);
     const t = {
-      id, model, bubble,
+      id, model, bubble, targetId: data.target || '',
       x: data.x || 0, y: data.y || 0, z: data.z || 0,
       yaw: data.yaw || 0,
       target: new THREE.Vector3(data.x || 0, data.y || 0, data.z || 0),
@@ -209,12 +209,22 @@ export class SchoolNpcManager {
         t.target.set(d.x, d.y || 0, d.z);
       }
       if (Number.isFinite(d.yaw)) t.yaw = d.yaw;
+      if (d.target) t.targetId = d.target;
     }
     for (const [id, t] of this.teachers) {
       if (!seen.has(id)) {
         this.scene.remove(t.model);
         this.teachers.delete(id);
       }
+    }
+  }
+
+  // 目标玩家断线：服务端 teachersGone 回包触发，立刻隐藏属于他的老师。
+  dropTeachersOf(ownerId) {
+    for (const [id, t] of this.teachers) {
+      if (t.targetId !== ownerId) continue;
+      this.scene.remove(t.model);
+      this.teachers.delete(id);
     }
   }
 

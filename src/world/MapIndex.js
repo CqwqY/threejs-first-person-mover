@@ -25,15 +25,19 @@ const VIEW_R = 45;              // 小态视野半径（米）：玩家在圆心
 const VIEW_R_FULL = 160;        // 全屏态视野半径（米）
 // ⚠ 俯瞰图必须预烘焙：每帧重扫几万三角形 + 逐格 fillRect 会卡死渲染线程。
 //   一次性把世界 XZ 栅格成高度图（离屏 canvas），每帧只 drawImage 一次。
-// ⚠ 分辨率：全屏 1280px 显示 320m ⇒ 需 ~4px/米才不糊。0.35m/格(2.8px/米)比显示还低 →
+// ⚠ 分辨率：全屏 1920px 显示 320m ⇒ 需 ~6px/米才不糊。0.35m/格(2.8px/米)比显示还低 →
 //   用户报"分辨率太低"。改 0.1m/格(10px/米)，高分辨放大也不糊。
+// ⚠ 超清关键：烘焙范围**裁到可玩边界**，不用整个模型包围盒（远处无关物件会把范围撑到 500m+，
+//   触发 MAX_BAKE_DIM 降采样 → 实际 cell 放大到 0.17m → 看起来糊）。裁边界后 352×450m，
+//   在 3600 格上限下 cell≈0.125m（8px/米），全屏 6px/米有足够余量。
 const BAKE_CELL = 0.1;          // 高度图分辨率（米/格）；越小越精细（10px/米）
-const MAX_BAKE_DIM = 2600;      // 高度图单边最大格数（防极端场景爆内存；2600²×8B≈54MB 峰值）
-const BAKE_PAD = 60;            // 世界包围盒外扩（米）：玩家不会跑出场景，60m 足够铺满视野边缘
+const MAX_BAKE_DIM = 3600;      // 高度图单边最大格数（防极端场景爆内存；3600²×8B≈104MB 峰值）
+const BAKE_PAD = 60;            // 可玩边界外扩（米）：覆盖全屏视野边缘
 
 export function createMapIndex(scene, opts = {}) {
   ensureTheme();
-  const { getPlayer = () => null, getCamera = () => null, getColliders = () => [], onToggle = null } = opts;
+  const { getPlayer = () => null, getCamera = () => null, getColliders = () => [],
+    getMarkers = () => [], getBounds = () => null, onToggle = null } = opts;
 
   let open = false;             // I 键开关
   let recording = false;        // 是否正在录
@@ -172,7 +176,9 @@ export function createMapIndex(scene, opts = {}) {
     const cs = getColliders() || [];
     if (!cs.length) return '';
     const first = cs[0], last = cs[cs.length - 1];
-    return cs.length + '|' + (first && first.triCount) + '|' + (last && last.maxY);
+    const b = getBounds();
+    const bs = b ? [b.minX, b.maxX, b.minZ, b.maxZ].map((v) => Number(v).toFixed(1)).join(',') : '';
+    return cs.length + '|' + (first && first.triCount) + '|' + (last && last.maxY) + '|' + bs;
   }
 
   function buildBake() {
@@ -220,6 +226,14 @@ export function createMapIndex(scene, opts = {}) {
     });
     if (!tris.length || !Number.isFinite(minX + maxX + minZ + maxZ)) return;
 
+    // 超清：优先裁到可玩边界（游戏场景模型包围盒可能非常大，裁掉远处无关物件）。
+    // 边界外仍需一圈 pad 铺满全屏视野；裁剪只影响烘焙范围，不影响场景/碰撞。
+    const b = getBounds();
+    if (b && [b.minX, b.maxX, b.minZ, b.maxZ].every(Number.isFinite)
+        && b.maxX > b.minX && b.maxZ > b.minZ) {
+      minX = Math.max(minX, b.minX); maxX = Math.min(maxX, b.maxX);
+      minZ = Math.max(minZ, b.minZ); maxZ = Math.min(maxZ, b.maxZ);
+    }
     // 向外扩一圈（玩家跑到边缘时仍能铺满视野）+ 限制最大格数
     const pad = Math.max(BAKE_PAD, VIEW_R_FULL * 1.5); // 覆盖全屏长边视野，避免边缘露白
     minX -= pad; maxX += pad; minZ -= pad; maxZ += pad;
@@ -304,6 +318,46 @@ export function createMapIndex(scene, opts = {}) {
     ctx.drawImage(bakeCanvas, sx, sy, sw, sh, 0, 0, W, H);
   }
 
+  // ---------- 动态标记：NPC / 玩家 / 载具 / 超市 ----------
+  // 数据源由 Game 注入 getMarkers()（每帧现取，因为 NPC/载具是移动的）。
+  // ⚠ 只画视野内的点：全屏 160m、小态 45m，超出的跳过省绘制。
+  const MARKER_STYLE = {
+    npc:     { fill: '#ffd166', text: '#3a2a00' }, // 学生：黄
+    teacher: { fill: '#ff5252', text: '#fff' },    // 老师：红
+    player:  { fill: '#4fc3ff', text: '#00293d' }, // 其他玩家：蓝
+    vehicle: { fill: '#b388ff', text: '#1d0033' }, // 载具：紫
+    shop:    { fill: '#69f0ae', text: '#00301c' }, // 超市：绿
+  };
+  function drawMarkers(px, pz, W, H, R) {
+    let list;
+    try { list = getMarkers(); } catch (e) { console.warn('[MapIndex] 标记读取失败:', e); return; }
+    if (!Array.isArray(list)) return;
+    const scale = scaleOf(W, H, R);
+    const limit = Math.max(W, H) / scale / 2 + 4; // 视野边缘再留 4m 余量
+    for (const m of list) {
+      if (!m || !Number.isFinite(m.x) || !Number.isFinite(m.z)) continue;
+      const dx = m.x - px, dz = m.z - pz;
+      if (Math.abs(dx) > limit || Math.abs(dz) > limit) continue;
+      const st = MARKER_STYLE[m.type] || MARKER_STYLE.npc;
+      const x = pxOf(m.x, px, W, H, R), y = pyOf(m.z, pz, W, H, R);
+      // 超市画方块（固定设施），其它画圆点；都是实心 + 深色描边，俯瞰底色再花也看得清
+      ctx.beginPath();
+      if (m.type === 'shop') ctx.rect(x - 5, y - 5, 10, 10);
+      else ctx.arc(x, y, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = st.fill; ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,.75)'; ctx.lineWidth = 1.5; ctx.stroke();
+      // 全屏才写标签（小态 96/180px 写字会糊成一团）
+      if (fullscreen && m.label) {
+        ctx.font = '600 11px system-ui,"Microsoft YaHei",sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+        ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.85)';
+        ctx.strokeText(m.label, x, y - 6);
+        ctx.fillStyle = st.fill; ctx.fillText(m.label, x, y - 6);
+        ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
+      }
+    }
+  }
+
   // ---------- 采样 ----------
   function samplePlayer() {
     if (!recording || !current) return;
@@ -374,6 +428,9 @@ export function createMapIndex(scene, opts = {}) {
       ctx.stroke();
       ctx.setLineDash([]);
     }
+
+    // 动态标记：NPC / 玩家 / 载具 / 超市（在玩家箭头之前画，箭头压最上）
+    drawMarkers(px, pz, W, H, R);
 
     // 玩家箭头：恒在画布中心
     let yaw = 0;

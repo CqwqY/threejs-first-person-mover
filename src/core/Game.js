@@ -447,6 +447,36 @@ export class Game {
       getCamera: () => this.camera,
       // 校园像素俯瞰图的数据源：碰撞体（世界坐标三角形/凸包）
       getColliders: () => this.colliders,
+      // 超清俯视：烘焙范围裁到可玩边界，避免远处模型把图撑大后自动降采样变糊
+      getBounds: () => this.boundary,
+      // 动态标记：NPC（学生/老师）、其他玩家、载具、超市。每帧现取，因为都是移动的。
+      // ⚠ 不注入 main.js 未加载的模块引用，全从已建好的实例读，避免循环依赖。
+      getMarkers: () => {
+        const out = [];
+        if (this.schoolNpc) {
+          for (const n of this.schoolNpc.npcs.values()) {
+            out.push({ x: n.x, z: n.z, type: 'npc', label: '学生' + String(n.id).slice(1) });
+          }
+          for (const t of this.schoolNpc.teachers.values()) {
+            out.push({ x: t.x, z: t.z, type: 'teacher', label: '老师' });
+          }
+        }
+        if (this.playerManager && this.playerManager.players) {
+          for (const [id, rp] of this.playerManager.players) {
+            if (id === this.localState.id) continue; // 本机是中心箭头，不重复画
+            if (rp.state) out.push({ x: rp.state.x, z: rp.state.z, type: 'player', label: '玩家' + rp.state.num });
+          }
+        }
+        if (this.vehicle && this.vehicle.group) {
+          const v = this.vehicle.group.position;
+          out.push({ x: v.x, z: v.z, type: 'vehicle', label: '电动车' });
+        }
+        if (this.merchant && this.merchant.group) {
+          const m = this.merchant.group.position;
+          out.push({ x: m.x, z: m.z, type: 'shop', label: '小满杂货铺' });
+        }
+        return out;
+      },
       // 全屏地图才显示个人信息卡；小地图态隐藏
       onFullscreen: (on) => { if (this.playerHUD && this.playerHUD.setVisible) this.playerHUD.setVisible(on); },
       onToggle: (d) => {
@@ -2267,6 +2297,12 @@ export class Game {
           this._changeHealth(-dmg);
           this._toast('受到 ' + dmg + ' 点伤害');
         }
+        break;
+      }
+      case 'teachersGone': {
+        // 老师的目标玩家断线：服务端已回收，客户端立刻隐藏这些老师（不等下一帧快照）。
+        // 快照里 teachers[].target 仍带旧 id 时也能过滤掉，避免"人退了老师还在追"。
+        if (this.schoolNpc && msg.owner) this.schoolNpc.dropTeachersOf(msg.owner);
         break;
       }
       case 'patrolEscape': {
