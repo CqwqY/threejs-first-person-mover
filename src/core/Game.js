@@ -417,6 +417,7 @@ export class Game {
       onFineResult: (r) => {
         if (!r) return;
         if (r.ok) {
+          if (this.schoolNpc && r.viol) this.schoolNpc.markFined(r.npc || this.schoolNpc._sel);
           // 查实违纪 → 加学分（走现有客户端钱包；服务端只判定、不记余额）
           import('../player/Shop.js').then((m) => {
             const profile = this._profile;
@@ -2252,8 +2253,21 @@ export class Game {
         }
         break;
       }
+      case 'patrolEscape': {
+        // 成功甩掉老师：服务端已权威降一级，这里同步本地星级 + 提示
+        if (msg.id === this.network.selfId) {
+          if (this.schoolNpc) this.schoolNpc.setWant(this.schoolNpc.wantLevel - 1);
+          this._toast('甩掉了老师 · 星级 -1');
+        }
+        break;
+      }
+      case 'patrolShot': {
+        // 老师远程弹幕：只有目标本人需要结算，其他人只看到飞行视觉
+        this._spawnPatrolShot(msg);
+        break;
+      }
       case 'patrolCatch': {
-        // 被巡视老师抓到（服务端权威）：抬到头顶 → 扣血 → 朝远离老师的方向抛飞
+        // 被巡视老师抓到（服务端权威）：抬到头顶 → 扣血（不消星，只有甩掉才降）→ 抛飞
         if (msg.id === this.network.selfId) {
           const st = this.localState;
           const phys = this.localPlayer && this.localPlayer.physics;
@@ -2274,9 +2288,8 @@ export class Game {
           if (phys && phys.velocity) phys.velocity.set(0, 0, 0);
           if (phys) phys.velocityHold = { x: 0, y: 0, z: 0, t: 0.45 }; // 举在空中
           this._markTeleport();
-          // ② 扣血 + 星级 -1（与服务端降级一致）
-          this._changeHealth(-60);
-          if (this.schoolNpc) this.schoolNpc.setWant(this.schoolNpc.wantLevel - 1);
+          // ② 扣血（星级越高越疼；GTA 式抓到不消星，只有甩掉老师才降）
+          this._changeHealth(-(80 + (Number(msg.level) || 1) * 30));
           // ③ 0.45s 后甩飞：朝远离老师的方向 + 向上（复用现有速度覆盖机制，时长 1s 足够飞出去）
           setTimeout(() => {
             if (this._dead) return; // 期间死了就让重生流程接管
@@ -3825,6 +3838,28 @@ export class Game {
 
   // 被棍子扫到：把冲量交给物理。必须用 velocityHold 短时间强制这个速度，
   // 否则下一帧就会被输入直接覆盖（水平速度每帧由按键重算）。
+  // 老师远程弹幕：从老师位置朝本机飞来的红球。只有自己是目标才结算命中扣血。
+  _spawnPatrolShot(msg) {
+    if (!this.scene || !Number.isFinite(msg.x) || !Number.isFinite(msg.z)) return;
+    const s = this.localState;
+    const from = new THREE.Vector3(msg.x, Number(msg.y) || 1.2, msg.z);
+    const to = new THREE.Vector3(s.x, s.y - Config.PLAYER_HEIGHT * 0.4, s.z);
+    const dir = to.clone().sub(from);
+    const dist = dir.length();
+    if (dist < 0.01) return;
+    dir.normalize();
+    const mesh = this._obtainProjMesh(0xff3344);
+    mesh.position.copy(from);
+    const speed = 18;
+    const mine = msg.target === this.network.selfId;
+    this._projectiles.push({
+      mesh, vel: dir.multiplyScalar(speed), life: dist / speed + 0.2,
+      damage: 0, radius: 0, onHit: null, id: '', visualOnly: true, gravity: 0,
+      // 到达目标附近（或超时）时：本人扣血 + 红晕
+      patrolTarget: mine ? { x: s.x, y: s.y - Config.PLAYER_HEIGHT * 0.4, z: s.z } : null,
+    });
+  }
+
   _applyKnock(msg) {
     const phys = this.localPlayer.physics;
     phys.velocityHold = {
@@ -5250,6 +5285,15 @@ export class Game {
       p.life -= dt;
       const pos = p.mesh.position;
       let hit = p.life <= 0 || pos.y <= 0.12;
+      // 老师远程弹幕：飞到目标附近就结算（本人扣血 25 + 红晕）
+      if (!hit && p.patrolTarget) {
+        const t = p.patrolTarget;
+        if (Math.hypot(pos.x - t.x, pos.y - t.y, pos.z - t.z) < 1.2) {
+          hit = true;
+          this._changeHealth(-25);
+          this._toast('被老师的粉笔弹击中 · 血量 -25');
+        }
+      }
       // 撞到场景碰撞体（建筑/墙）也爆开：走真实几何判定，不再用包围盒近似
       if (!hit && this._projectileHitsWorld(pos.x, pos.y, pos.z, 0.16, px0, py0, pz0)) hit = true;
       // 打中「老师」Boss：直接在她身上爆开（伤害在 _explode 里按距离结算）
@@ -8815,7 +8859,8 @@ export class Game {
       if (this.schoolNpc) {
         this.schoolNpc.update(dt);
         const near = this.schoolNpc.nearest();
-        const showFine = !!near && !this._combat && !this._isBuildActive();
+        // 蓝色扣分按钮只给手机端（PC 已改成左键扣分，再显示一个按钮就是重复入口）
+        const showFine = !!near && !!this._attackCoarse && !this._combat && !this._isBuildActive();
         if (this._fineHint) {
           if (this._fineHintShown !== showFine) { this._fineHintShown = showFine; this._fineHint.style.display = showFine ? '' : 'none'; }
           if (showFine) this._fineHint.textContent = near.viol > 0 ? '扣分 (违纪)' : '扣分 (守纪？)';

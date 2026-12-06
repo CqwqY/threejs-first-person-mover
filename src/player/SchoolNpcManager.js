@@ -38,6 +38,7 @@ export class SchoolNpcManager {
     this.onTeacherAlert = opts.onTeacherAlert || (() => {});
     this.wantLevel = 0;
     this._miss = new Map();
+    this._fined = new Set();   // 本机已成功扣过的学生：再扣会变误扣涨星，直接挡住
     this._sel = null;          // 当前靠近的 NPC（面板用）
   }
 
@@ -154,6 +155,27 @@ export class SchoolNpcManager {
       glb.traverse((o) => { if (o.isMesh) o.castShadow = true; });
       model.add(glb);
       enableDynamicLighting(glb); // 模型异步到达，灯光层要在这时候开
+      // 2星电动车：脚下加 scooter 底座；3星飞行：脚下加发光环
+      if (data.kind === 'bike') {
+        instantiate(Config.VEHICLE_MODEL).then((v) => {
+          const vb = new THREE.Box3();
+          v.traverse((o) => { if (o.isMesh) { o.geometry.computeBoundingBox(); vb.expandByObject(o); } });
+          const vy = vb.max.y - vb.min.y;
+          const vs = vy > 1e-4 ? 1.3 / vy : 1;
+          v.scale.setScalar(vs);
+          v.position.y = -vb.min.y * vs;
+          model.add(v);
+        }).catch(() => { /* 载具失败不影响老师本体 */ });
+      } else if (data.kind === 'fly') {
+        const ring = new THREE.Mesh(
+          new THREE.TorusGeometry(0.7, 0.06, 8, 24),
+          new THREE.MeshBasicMaterial({ color: 0xff5555, transparent: true, opacity: 0.85 }),
+        );
+        ring.rotation.x = Math.PI / 2;
+        ring.position.y = 0.08;
+        ring.name = 'flyRing';
+        model.add(ring);
+      }
     }).catch((e) => {
       console.warn('[patrol] 老师模型加载失败，用占位身体:', e);
       const body = new THREE.Mesh(
@@ -330,15 +352,19 @@ export class SchoolNpcManager {
   tryFine(id) {
     const target = id || (this._sel && this.npcs.has(this._sel) ? this._sel : null);
     const npc = target ? this.npcs.get(target) : null;
-    if (!npc) {
-      const near = this.nearest();
-      if (!near) return null;
-      this.sendFine(near.id);
-      return near;
+    const pick = npc || this.nearest();
+    if (!pick) return null;
+    const nid = npc ? npc.id : pick.id;
+    // 本机已扣过（或服务端已纠正 viol=0）→ 不再发请求，避免被判误扣涨星
+    if (this._fined.has(nid) || (npc && npc.viol === 0)) {
+      if (this.onFineBlocked) this.onFineBlocked('这名学生已处理过');
+      return null;
     }
-    this.sendFine(npc.id);
-    return { id: npc.id, viol: npc.viol };
+    this.sendFine(nid);
+    return { id: nid, viol: npc ? npc.viol : pick.viol };
   }
+
+  markFined(id) { if (id) this._fined.add(id); }
 
   setWant(level) { this.wantLevel = Math.max(0, Math.min(4, level | 0)); }
 
@@ -347,6 +373,7 @@ export class SchoolNpcManager {
     for (const t of this.teachers.values()) this.scene.remove(t.model);
     this.npcs.clear();
     this.teachers.clear();
+    this._fined.clear();
     this._miss.clear();
     this._sel = null;
   }
