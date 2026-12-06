@@ -36,16 +36,17 @@
 <body>
 <aside>
   <h1>真实 UI 布局设计器</h1>
-  <div class="hint">内嵌真实游戏（移动端模拟壳）。点击「进入游戏」→「扫描」。拖动/显隐/改 class 都作用在真实 DOM 上。</div>
+  <div class="hint">内嵌真实游戏（移动端模拟壳）。进入游戏 → 扫描。拖动只改布局，<b>不会触发游戏交互</b>。</div>
   <h2>模式（切换会重载）</h2>
   <div class="bar"><button id="mMobile" class="on">手机横屏（触屏）</button><button id="mDesktop">电脑（鼠标）</button></div>
   <h2>操作</h2>
   <div class="bar"><button id="scan" class="primary">扫描真实 UI</button><button id="enter">进入游戏</button></div>
-  <div class="bar" style="margin-top:5px"><button id="all">全部显示</button><button id="none">全部隐藏</button><button id="restore">恢复原样</button></div>
-  <div class="bar" style="margin-top:5px"><button id="pure" class="on">纯 UI 模式（隐藏 3D）</button></div>
+  <div class="bar" style="margin-top:5px"><button id="force" class="on">强制显示隐藏态</button><button id="lock" class="on">编辑锁（防误触）</button></div>
+  <div class="bar" style="margin-top:5px"><button id="showSub">展开子控件</button><button id="restore">恢复原样</button></div>
+  <div class="bar" style="margin-top:5px"><button id="pure" class="on">纯 UI（隐藏 3D）</button></div>
   <h2>视口</h2>
   <div class="bar"><button data-vp="844x390" class="on">844x390</button><button data-vp="800x360">800x360</button><button data-vp="896x414">896x414</button></div>
-  <h2>真实元素（z 高→低，已拆散组合）</h2>
+  <h2>真实元素（按实际层叠，高→低）</h2>
   <div id="list"></div>
 </aside>
 
@@ -64,7 +65,7 @@
   <div class="hint" id="selMeta" style="margin-top:6px;word-break:break-all"></div>
   <h2>状态 class（点击切换）</h2>
   <div id="classes" style="min-height:18px"></div>
-  <h2>层级（高→低）</h2>
+  <h2>实际层叠顺序（高→低）</h2>
   <div id="layers" style="font:9px/1.5 monospace;color:#9fb6d0;max-height:130px;overflow:auto;border:1px solid var(--line);border-radius:4px;padding:5px"></div>
   <h2>导出真实参数</h2>
   <div class="bar"><button id="exp" class="primary">导出</button><button id="copy">复制</button></div>
@@ -73,14 +74,12 @@
 
 <script>
 const $=id=>document.getElementById(id);
-const frame=$('game');
-const frameWrap=$('frameWrap');
-let items=[], sel=null, pureOn=true, mode='mobile';
+const frame=$('game'), frameWrap=$('frameWrap');
+let items=[], sel=null, pureOn=true, mode='mobile', editing=true, forceOn=true, showSub=false, forced=[];
 
 function doc(){try{return frame.contentDocument}catch(e){return null}}
 function win(){try{return frame.contentWindow}catch(e){return null}}
 
-// 纯 UI 模式：只把 3D canvas 藏起来，不动任何 UI 元素
 function applyPureUI(){
   const d=doc();if(!d)return;
   let st=d.getElementById('__designer_pure_style');
@@ -90,83 +89,111 @@ function applyPureUI(){
     : '';
 }
 
+// 编辑锁：吞掉 iframe 内一切指针/点击/键盘事件，拖动只改布局，绝不触发游戏交互
+function applyLock(){
+  const d=doc();if(!d)return;
+  let st=d.getElementById('__designer_lock_style');
+  if(!st){st=d.createElement('style');st.id='__designer_lock_style';d.head.appendChild(st)}
+  st.textContent=editing?'body > :not(#app){pointer-events:none!important}':'';
+  if(editing&&!d.__designerEventsBound){
+    d.__designerEventsBound=true;
+    for(const t of ['pointerdown','pointerup','pointermove','click','mousedown','mouseup','dblclick','contextmenu']){
+      d.addEventListener(t,e=>{e.preventDefault();e.stopPropagation()},true);
+    }
+  }
+}
+
+// 强制显示隐藏态 UI（技能槽无技能时是 display:none，对战/骑乘也会隐藏）
+function forceShow(){
+  const d=doc(),w=win();if(!d||!w)return;
+  restoreForced();
+  if(!forceOn)return;
+  for(const el of d.body.children){
+    if(el.id==='app')continue;
+    if(w.getComputedStyle(el).display==='none'){
+      el.style.setProperty('display','block','important');forced.push(el);
+    }
+    // 复合控件内部空槽也会 display:none，一并展开
+    for(const c of el.querySelectorAll('*')){
+      if(w.getComputedStyle(c).display==='none'){
+        c.style.setProperty('display','block','important');forced.push(c);
+      }
+    }
+  }
+}
+function restoreForced(){
+  const d=doc();if(!d)return;
+  for(const el of forced)el.style.removeProperty('display');
+  forced=[];
+}
+
 function selectorOf(el){
   if(el.id)return '#'+el.id;
   const cls=[...el.classList].slice(0,3);
-  let s=el.tagName.toLowerCase()+(cls.length?'.'+cls.join('.'):'');
-  const p=el.parentElement;
-  if(p&&p.id)s='#'+p.id+' > '+s;
-  else if(p&&p.className&&String(p.className).trim())s=String(p.className).trim().split(/\s+/)[0]+' > '+s;
-  return s;
+  return el.tagName.toLowerCase()+(cls.length?'.'+cls.join('.'):'');
 }
 function nameOf(el){
-  const c=[...el.classList].find(x=>/^(mc-|sk-|kui-|hp-|idc|chat|map-|boss|combat|gatling|fine|pickup|shop|bag|top)/i.test(x));
+  const c=[...el.classList].find(x=>/^(mc-|sk-|kui-|hp-|idc|chat|map-|boss|combat|gatling|fine|pickup|shop|bag|top|fpm)/i.test(x));
   const t=(el.textContent||'').trim().replace(/\s+/g,' ').slice(0,10);
   return (c||el.id||el.tagName.toLowerCase())+(t?'「'+t+'」':'');
 }
-
-// 已知 UI 形态：有这些类名 / 标签的一律抓；其余只有定位样式且 z 有效才抓
-const UI_RE=/(^|\s)(mc-|sk-|kui-|hp-|idc|chat|map-|boss|combat|gatling|fine|pickup|shop|bag|toprow|hud|hurt|red|star|coin|toast|notice|profile|dialog|panel|overlay|crosshair)/i;
-// 纯容器：没有自己的文字、没有已知 UI 类名、孩子又多 → 它就是"一组"的外壳，拆掉
-function isWrapper(el,cls){
-  if(UI_RE.test(cls))return false;
-  if(el.children.length<3)return false;
-  const own=[...el.childNodes].some(n=>n.nodeType===3&&n.textContent.trim());
-  return !own;
+// 实际层叠：祖先链上最大的显式 z-index；都是 auto 时按 DOM 顺序（后者在上）
+function stackOf(el){
+  const w=win();let z=0,node=el;
+  while(node&&node!==doc().body){
+    const v=w.getComputedStyle(node).zIndex;
+    if(v!=='auto')z=Math.max(z,Number(v)||0);
+    node=node.parentElement;
+  }
+  let order=0,n=el;
+  while(n&&n.parentElement){order++;n=n.previousElementSibling||n.parentElement}
+  return {z,order};
 }
 
 function scan(){
   const d=doc(),w=win();
   if(!d||!w){$('status').textContent='无法访问 iframe';return}
-  // ⚠ 必须用 iframe 自己的视口；用父页 innerWidth 会把全屏 UI 全当"小元素"抓进来 → 扫成一坨
-  const vw=w.innerWidth||844, vh=w.innerHeight||390;
-  const seen=new Map();
+  const vw=w.innerWidth||844,vh=w.innerHeight||390;
   items=[];
-  const all=d.querySelectorAll('body *');
-  for(const el of all){
-    const tag=el.tagName.toLowerCase();
-    if(/^(script|style|link|meta|canvas|video|img|svg|path|br|i|b|em|strong|small|hr)$/.test(tag))continue;
-    if(el.id==='app')continue;
-    const cls=String(el.className&&el.className.baseVal!==undefined?el.className.baseVal:el.className||'');
+  // 游戏所有 UI 都是 body 直属子节点（见 util/UiVisibility.js 注释）——按结构扫，不按类名猜
+  const roots=[...d.body.children].filter(el=>el.id!=='app'&&!/script|style|link|meta/i.test(el.tagName));
+  function add(el,root){
+    let r;
+    try{r=el.getBoundingClientRect()}catch(e){return}
+    if(r.width<6||r.height<6)return;
     const cs=w.getComputedStyle(el);
-    const known=UI_RE.test(cls)||/^(button|select|input|textarea)$/.test(tag);
-    const positioned=cs.position==='fixed'||cs.position==='absolute';
-    if(!known&&!positioned)continue;
-    if(isWrapper(el,cls))continue;
-    // 隐藏元素临时强制显示来测量，测完恢复（否则扫不到"第二状态"）
-    let r, hidden=false;
-    const hadDisplay=el.style.display;
-    if(cs.display==='none'||cs.visibility==='hidden'){
-      hidden=true;
-      el.style.setProperty('display','block','important');
-      el.style.setProperty('visibility','visible','important');
-      r=el.getBoundingClientRect();
-      if(hadDisplay)el.style.display=hadDisplay;else el.style.removeProperty('display');
-      el.style.removeProperty('visibility');
-    }else r=el.getBoundingClientRect();
-    if(r.width<6||r.height<6)continue;
+    const st=stackOf(el);
     const x=Math.round(r.left),y=Math.round(r.top),ww=Math.round(r.width),hh=Math.round(r.height);
-    // 全屏容器兜底：只排除覆盖整个视口且没有已知 UI class 的元素
-    if(!known&&x<=1&&y<=1&&ww>=vw-2&&hh>=vh-2)continue;
-    const z=cs.zIndex==='auto'?0:(Number(cs.zIndex)||0);
-    const key=x+','+y+','+ww+','+hh+','+z;
-    const rec={el,sel:selectorOf(el),name:nameOf(el),x,y,w:ww,h:hh,z,hidden,
+    if(!root&&x<=1&&y<=1&&ww>=vw-2&&hh>=vh-2)return;
+    items.push({el,sel:selectorOf(el),name:nameOf(el),x,y,w:ww,h:hh,z:st.z,order:st.order,
+      hidden:cs.display==='none'||cs.visibility==='hidden',root,
       orig:{left:el.style.left,top:el.style.top,right:el.style.right,bottom:el.style.bottom,
-            transform:el.style.transform,display:hadDisplay,visibility:el.style.visibility,
-            opacity:el.style.opacity,zIndex:el.style.zIndex}};
-    const old=seen.get(key);
-    if(!old||[...el.classList].length>[...old.el.classList].length){seen.set(key,rec)}
+            transform:el.style.transform,display:el.style.display,visibility:el.style.visibility,
+            opacity:el.style.opacity,zIndex:el.style.zIndex}});
   }
-  items=[...seen.values()].sort((a,b)=>b.z-a.z||a.y-b.y||a.x-b.x);
-  render();
-  $('status').textContent='扫描到 '+items.length+' 个真实 UI 元素（'+mode+' · '+vw+'x'+vh+'）';
-  exportJSON();
+  for(const root of roots){
+    add(root,true);
+    if(showSub){
+      for(const c of root.querySelectorAll('*')){
+        const cs=w.getComputedStyle(c);
+        if(/^(button|input|select)$/i.test(c.tagName)||/slot|btn|item|cell|tab/i.test(String(c.className||''))){
+          if(cs.position==='fixed'||cs.position==='absolute'||c.parentElement===root)add(c,false);
+        }
+      }
+    }
+  }
+  // 层叠排序：z 高在上；z 相同按 DOM 顺序（近似实际绘制顺序）
+  items.sort((a,b)=>b.z-a.z||b.order-a.order);
+  render();exportJSON();
+  $('status').textContent='扫描到 '+items.length+' 个真实 UI（'+mode+' '+vw+'x'+vh+'，'+(forceOn?'含隐藏态':'仅可见')+'）';
 }
 
 function outline(it,on){
   if(!it)return;
   it.el.style.outline=on?'2px solid #ffd166':'';
   it.el.style.outlineOffset=on?'2px':'';
+  if(on){it.el.style.setProperty('z-index','99998','important')}
+  else if(it.orig.zIndex)it.el.style.zIndex=it.orig.zIndex;else it.el.style.removeProperty('z-index');
 }
 function render(){
   const L=$('list');L.innerHTML='';
@@ -174,14 +201,14 @@ function render(){
     const d=document.createElement('div');
     d.className='card'+(sel===it.sel?' sel':'')+(it.hidden?' hidden':'');
     d.innerHTML='<div class="nm">'+it.name+'</div><div class="meta">z'+it.z+' · '+it.x+','+it.y+' '+it.w+'x'+it.h+(it.hidden?' · 隐藏态':'')+'</div>'+
-      '<div class="st"><button data-a="show">显示</button><button data-a="hide">隐藏</button><button data-a="focus">定位</button></div>';
+      '<div class="st"><button data-a="show">显示</button><button data-a="hide">隐藏</button><button data-a="top">置顶</button></div>';
     d.onclick=e=>{
       const b=e.target.closest('button[data-a]');
       if(b){
         const a=b.dataset.a;
-        if(a==='show'){it.el.style.setProperty('display',it.orig.display||'block');it.el.style.visibility='visible';it.hidden=false}
+        if(a==='show'){it.el.style.setProperty('display','block','important');it.hidden=false}
         if(a==='hide'){it.el.style.setProperty('display','none','important');it.hidden=true}
-        if(a==='focus'){sel=it.sel;doc().defaultView.scrollTo(0,0)}
+        if(a==='top')it.el.style.setProperty('z-index','99999','important');
         exportJSON();render();syncInputs();return;
       }
       if(sel&&sel!==it.sel)outline(items.find(x=>x.sel===sel),false);
@@ -189,21 +216,16 @@ function render(){
     };
     L.appendChild(d);
   }
-  $('layers').innerHTML=items.map(it=>'z'+String(it.z).padStart(5,' ')+' · '+it.name).join('<br>');
+  $('layers').innerHTML=items.map(it=>'z'+String(it.z).padStart(5,' ')+' · '+it.name+(it.hidden?' (隐藏)':'')).join('<br>');
 }
-
 function current(){return items.find(x=>x.sel===sel)}
 function syncInputs(){
   const it=current();$('selName').textContent=it?it.name:'（未选中）';
   $('selMeta').textContent=it?('选择器: '+it.sel):'';
   const box=$('classes');box.innerHTML='';
-  if(it){
-    for(const c of it.el.classList){
-      const b=document.createElement('span');
-      b.className='cls';b.textContent=c;
-      b.onclick=()=>{it.el.classList.toggle(c);syncInputs();exportJSON()};
-      box.appendChild(b);
-    }
+  if(it)for(const c of it.el.classList){
+    const b=document.createElement('span');b.className='cls';b.textContent=c;
+    b.onclick=()=>{it.el.classList.toggle(c);syncInputs();exportJSON()};box.appendChild(b);
   }
   if(!it)return;
   const r=it.el.getBoundingClientRect();
@@ -229,34 +251,41 @@ function applyInput(id){
 ['px','py','pw','ph','pz','po'].forEach(id=>$(id).oninput=()=>applyInput(id));
 $('pd').onchange=e=>{const it=current();if(it){it.el.style.display=e.target.value;it.hidden=e.target.value==='none';exportJSON();render()}};
 
-// 在 iframe 内拖动真实元素
+// 自己按矩形命中（编辑锁让 DOM 事件命不中 UI），按实际层叠取最上面那个
+function hitTest(x,y){
+  const hit=items.filter(it=>{
+    const r=it.el.getBoundingClientRect();
+    return x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom;
+  });
+  hit.sort((a,b)=>b.z-a.z||b.order-a.order);
+  return hit[0]||null;
+}
 function bindFrameDrag(){
-  const d=doc(),w=win();if(!d)return;
+  const d=doc(),w=win();if(!d||!w)return;
   d.addEventListener('pointerdown',e=>{
-    let el=null;
-    for(const it of items){if(it.el===e.target||it.el.contains(e.target)){el=it.el;break}}
-    if(!el)return;
-    const it=items.find(x=>x.el===el);
+    if(!editing)return;
+    const it=hitTest(e.clientX,e.clientY);
+    if(!it)return;
+    e.preventDefault();e.stopPropagation();
     if(sel&&sel!==it.sel)outline(items.find(x=>x.sel===sel),false);
     sel=it.sel;outline(it,true);syncInputs();render();
-    const sx=e.clientX,sy=e.clientY;
-    const r=el.getBoundingClientRect(),ox=r.left,oy=r.top;
-    const st=el.style;
+    const sx=e.clientX,sy=e.clientY,r=it.el.getBoundingClientRect(),ox=r.left,oy=r.top,st=it.el.style;
     const move=ev=>{
+      ev.preventDefault();ev.stopPropagation();
       st.right='auto';st.bottom='auto';st.transform='none';
       st.left=(ox+ev.clientX-sx)+'px';st.top=(oy+ev.clientY-sy)+'px';
-      const nr=el.getBoundingClientRect();
+      const nr=it.el.getBoundingClientRect();
       it.x=Math.round(nr.left);it.y=Math.round(nr.top);
       $('px').value=it.x;$('py').value=it.y;
     };
-    const up=()=>{w.removeEventListener('pointermove',move);w.removeEventListener('pointerup',up);exportJSON()};
-    w.addEventListener('pointermove',move);w.addEventListener('pointerup',up);
+    const up=ev=>{ev.preventDefault();ev.stopPropagation();w.removeEventListener('pointermove',move);w.removeEventListener('pointerup',up);exportJSON()};
+    w.addEventListener('pointermove',move,true);w.addEventListener('pointerup',up,true);
   },true);
 }
 
 function exportJSON(){
   const w=win();
-  const data={mode, viewport:{w:(w&&w.innerWidth)||frame.clientWidth,h:(w&&w.innerHeight)||frame.clientHeight},
+  const data={mode,viewport:{w:(w&&w.innerWidth)||frame.clientWidth,h:(w&&w.innerHeight)||frame.clientHeight},
     elements:items.map(it=>{
       const r=it.el.getBoundingClientRect();
       return {sel:it.sel,name:it.name,x:Math.round(r.left),y:Math.round(r.top),
@@ -267,21 +296,27 @@ function exportJSON(){
 }
 
 function reload(src){
-  items=[];sel=null;$('list').innerHTML='';$('layers').innerHTML='';
+  restoreForced();items=[];sel=null;$('list').innerHTML='';$('layers').innerHTML='';
   frame.src=src;
 }
 $('pure').onclick=()=>{pureOn=!pureOn;$('pure').classList.toggle('on',pureOn);applyPureUI()};
-$('scan').onclick=()=>{applyPureUI();scan();bindFrameDrag()};
+$('lock').onclick=()=>{editing=!editing;$('lock').classList.toggle('on',editing);applyLock();$('status').textContent=editing?'编辑锁已开：拖动不触发游戏交互':'编辑锁已关：可正常点游戏按钮'};
+$('force').onclick=()=>{forceOn=!forceOn;$('force').classList.toggle('on',forceOn);forceShow();scan()};
+$('showSub').onclick=()=>{showSub=!showSub;$('showSub').classList.toggle('on',showSub);scan()};
+$('scan').onclick=()=>{applyPureUI();applyLock();forceShow();scan();bindFrameDrag()};
 $('enter').onclick=()=>{
   const d=doc();if(!d)return;
+  const was=editing;if(was){editing=false;applyLock()}
   const btn=[...d.querySelectorAll('button,div')].find(x=>/点击进入游戏|进入游戏/.test(x.textContent||'')&&x.offsetParent);
   if(btn){btn.click();$('status').textContent='已进入游戏，等加载完再点扫描'}else $('status').textContent='没找到进入按钮，可能已在游戏内';
+  setTimeout(()=>{editing=was;applyLock()},1500);
 };
-$('all').onclick=()=>{for(const it of items){it.el.style.display=it.orig.display||'block';it.el.style.visibility='visible';it.hidden=false}render();exportJSON()};
-$('none').onclick=()=>{for(const it of items){it.el.style.setProperty('display','none','important');it.hidden=true}render();exportJSON()};
 $('restore').onclick=()=>{
-  for(const it of items){for(const k in it.orig){if(it.orig[k])it.el.style[k]=it.orig[k];else it.el.style.removeProperty(k)}}
-  $('status').textContent='已恢复全部元素原始样式';render();exportJSON();
+  restoreForced();
+  for(const it of items)for(const k in it.orig){
+    if(it.orig[k])it.el.style[k]=it.orig[k];else it.el.style.removeProperty(k);
+  }
+  $('status').textContent='已恢复全部元素原始样式';scan();
 };
 $('mMobile').onclick=()=>{mode='mobile';$('mMobile').classList.add('on');$('mDesktop').classList.remove('on');reload('/designer-game.html?touch=1')};
 $('mDesktop').onclick=()=>{mode='desktop';$('mDesktop').classList.add('on');$('mMobile').classList.remove('on');reload('/?touch=0')};
@@ -290,12 +325,11 @@ document.querySelectorAll('[data-vp]').forEach(b=>b.onclick=()=>{
   frameWrap.style.width=w+'px';frameWrap.style.height=h+'px';
   frame.style.width=w+'px';frame.style.height=h+'px';
   document.querySelectorAll('[data-vp]').forEach(x=>x.classList.remove('on'));b.classList.add('on');
-  win().dispatchEvent(new Event('resize'));
-  setTimeout(scan,300);
+  win().dispatchEvent(new Event('resize'));setTimeout(scan,400);
 });
 $('exp').onclick=exportJSON;
 $('copy').onclick=()=>{$('json').select();document.execCommand('copy')};
-frame.addEventListener('load',()=>setTimeout(()=>{applyPureUI();scan();bindFrameDrag()},1800));
+frame.addEventListener('load',()=>setTimeout(()=>{applyPureUI();applyLock();forceShow();scan();bindFrameDrag()},1800));
 </script>
 </body>
 </html>
