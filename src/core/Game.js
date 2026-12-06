@@ -769,6 +769,7 @@ export class Game {
     this._shieldBtn = this._createShieldButton();
     this._bossBar = this._createBossBar();
     this._redOverlay = this._createRedOverlay();
+    this._hurtOverlay = this._createHurtOverlay();
     this._flashEl = this._createFlashOverlay();
     // 被控制枪抓住时的全屏蓝色滤镜（只有「被控的那个人」自己看得到）
     this._ctrlOverlayShown = false;
@@ -980,6 +981,12 @@ export class Game {
     this.renderer.domElement.addEventListener('mousedown', (e) => {
       if (e.button !== 0) return;
       if (document.pointerLockElement !== this.renderer.domElement) return;
+      // 靠近学生时左键直接扣分（PC 简化操作；手机端走屏幕按钮，不受影响）。
+      // 放在最前面：扣分优先于加特林/控制枪/踢道具/攻击，避免"想扣分却先打了一枪"。
+      if (!this._attackCoarse && this.schoolNpc && this.schoolNpc.nearest()) {
+        this.schoolNpc.tryFine();
+        return;
+      }
       if (this._gatlingOn) { this._gatlingHeld = true; return; }
       if (this._ctrlOn) { this._fireCtrlGun(); return; }
       if (this._tryKickProp()) return; // 准星对着物理道具时，左键优先踢它
@@ -1816,6 +1823,7 @@ export class Game {
     const next = Math.max(0, Math.min(max, this.localState.health + delta));
     this.localState.health = next;
     this._updateHealthBar();
+    if (delta < 0) this._hurtFlash(); // 四周红晕：任何来源的扣血都闪
     if (next <= 0 && !this._dead) this._die();
   }
 
@@ -3245,6 +3253,27 @@ export class Game {
       'background:radial-gradient(circle at 50% 45%, rgba(255,60,60,.22) 0%, rgba(120,0,0,.62) 100%);';
     document.body.appendChild(el);
     return el;
+  }
+
+  // 受伤红晕：四边红、中心透明，短促闪一下（与 Boss 常驻世界变红分开，互不干扰）
+  _createHurtOverlay() {
+    const el = document.createElement('div');
+    el.style.cssText =
+      'position:fixed;inset:0;z-index:57;pointer-events:none;opacity:0;' +
+      'background:radial-gradient(ellipse at center, transparent 34%, rgba(180,12,12,.34) 72%, rgba(120,0,0,.8) 100%);';
+    document.body.appendChild(el);
+    return el;
+  }
+
+  // 扣血时闪一下红晕（每次受伤都闪，用 transition 重置保证连击也能每次触发）
+  _hurtFlash() {
+    const el = this._hurtOverlay;
+    if (!el) return;
+    el.style.transition = 'none';
+    el.style.opacity = '1';
+    void el.offsetWidth;
+    el.style.transition = 'opacity .5s ease-out';
+    el.style.opacity = '0';
   }
 
   // 白光一闪用的全屏白幕
