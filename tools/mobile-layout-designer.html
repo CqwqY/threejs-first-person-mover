@@ -3,176 +3,244 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>移动端界面布局设计器</title>
+<title>移动端界面布局设计器 · 高保真交互版</title>
 <style>
-  :root{--bg:#0f1622;--panel:#16202e;--line:#26364b;--ink:#e8edf5;--mute:#8fa3bb;--accent:#4ea1ff;}
+  :root{--bg:#0d1420;--panel:#151f2d;--line:#27384f;--ink:#e8edf5;--mute:#8fa3bb;--accent:#4ea1ff;--gold:#ffd166}
   *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,"Microsoft YaHei",sans-serif;display:flex;height:100vh;overflow:hidden}
-  aside{width:290px;flex:0 0 290px;background:var(--panel);border-right:1px solid var(--line);padding:16px;overflow:auto}
-  main{flex:1;display:flex;align-items:center;justify-content:center;position:relative;overflow:auto;padding:20px}
-  h1{font-size:16px;margin:0 0 4px}h2{font-size:13px;color:var(--mute);margin:18px 0 8px;font-weight:600}
-  .hint{font-size:12px;color:var(--mute);margin-bottom:12px}
-  .row{display:flex;gap:6px;align-items:center;margin-bottom:6px}
-  button{background:#22334a;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:6px 10px;cursor:pointer;font-size:12px}
-  button:hover{background:#2c4260}button.primary{background:var(--accent);border-color:var(--accent);color:#061324;font-weight:700}
-  input[type=number],input[type=text],select{background:#0d1420;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:5px 7px;font-size:12px;width:100%}
-  .el-row{display:flex;align-items:center;gap:8px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;margin-bottom:5px;cursor:pointer;background:#131e2c}
-  .el-row.on{border-color:var(--accent);background:#1a2b40}
-  .sw{width:10px;height:10px;border-radius:3px;flex:0 0 auto}
-  .el-row span{flex:1;font-size:12px}
-  .el-row .vis{font-size:11px;color:var(--mute)}
-  #stage{position:relative;width:844px;height:390px;background:linear-gradient(160deg,#1d3552,#0d1826);border:2px solid #31465f;border-radius:20px;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.5)}
-  #stage::before{content:"拖动元素 · 右下角把手缩放";position:absolute;top:10px;left:0;right:0;text-align:center;font-size:11px;color:#5f7590;pointer-events:none}
-  .item{position:absolute;display:flex;align-items:center;justify-content:center;border:2px dashed rgba(255,255,255,.55);border-radius:10px;background:rgba(78,161,255,.18);color:#fff;font-size:11px;cursor:move;user-select:none;touch-action:none;text-align:center;padding:2px}
-  .item.sel{border-style:solid;border-color:#ffd166;background:rgba(255,209,102,.24)}
-  .item .grip{position:absolute;right:-7px;bottom:-7px;width:14px;height:14px;background:#ffd166;border:2px solid #fff;border-radius:50%;cursor:nwse-resize}
-  textarea{width:100%;height:110px;background:#0d1420;color:#9fe0b0;border:1px solid var(--line);border-radius:6px;font:11px/1.4 monospace;padding:8px;resize:vertical}
-  .tag{display:inline-block;background:#22334a;border-radius:4px;padding:2px 6px;font-size:11px;color:var(--mute);margin-right:4px}
+  body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.5 system-ui,"Microsoft YaHei",sans-serif;height:100vh;display:flex;overflow:hidden}
+  aside{width:300px;flex:0 0 300px;background:var(--panel);border-right:1px solid var(--line);padding:14px;overflow:auto}
+  aside.right{width:260px;flex-basis:260px;border-right:none;border-left:1px solid var(--line)}
+  main{flex:1;display:flex;align-items:center;justify-content:center;overflow:auto;padding:16px;position:relative}
+  h1{font-size:15px;margin:0 0 3px}h2{font-size:12px;color:var(--mute);margin:14px 0 7px;font-weight:600;text-transform:uppercase;letter-spacing:.05em}
+  .hint{font-size:11px;color:var(--mute);line-height:1.5}
+  button{background:#22334a;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:5px 9px;cursor:pointer;font-size:11px}
+  button:hover{background:#2c4260}button.on{background:var(--accent);color:#061324;border-color:var(--accent)}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#061324;font-weight:700}
+  input[type=number],select{background:#0b1220;color:var(--ink);border:1px solid var(--line);border-radius:5px;padding:4px 6px;font-size:11px;width:100%}
+  .row{display:flex;gap:5px;align-items:center;margin-bottom:5px}.row .t{font-size:11px;color:var(--mute);width:32px;flex:0 0 32px}
+  .card{background:#111b29;border:1px solid var(--line);border-radius:7px;padding:8px;margin-bottom:6px;cursor:pointer}
+  .card.sel{border-color:var(--gold);box-shadow:0 0 0 1px var(--gold) inset}
+  .card .top{display:flex;align-items:center;gap:6px}.card .sw{width:9px;height:9px;border-radius:2px;flex:0 0 auto}
+  .card .nm{flex:1;font-size:11px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .card .z{font-size:10px;color:var(--mute);font-family:monospace}
+  .card .note{font-size:9px;color:#5f7590;margin-top:3px;line-height:1.3}
+  .card .states{display:flex;gap:4px;margin-top:6px}
+  .card .states button{flex:1;padding:3px 2px;font-size:10px}
+  .sw2{display:flex;gap:4px;flex-wrap:wrap}
+  .sw2 button{flex:1;min-width:44px}
+  #stage{position:relative;width:844px;height:390px;flex:0 0 auto;background:linear-gradient(150deg,#274768,#122034 60%,#0d1724);border:2px solid #3a5575;border-radius:18px;overflow:hidden;box-shadow:0 16px 50px rgba(0,0,0,.55)}
+  #stage::after{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at center,transparent 40%,rgba(0,0,0,.35) 100%)}
+  .item{position:absolute;cursor:move;user-select:none;touch-action:none;border:1px dashed rgba(255,255,255,.28);border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:10px;color:#fff;text-shadow:0 1px 3px #000;overflow:visible}
+  .item.sel{border:2px solid var(--gold);box-shadow:0 0 0 2px rgba(255,209,102,.28)}
+  .item.hidden{opacity:.22;filter:grayscale(1)}
+  .item .grip{position:absolute;right:-8px;bottom:-8px;width:15px;height:15px;background:var(--gold);border:2px solid #fff;border-radius:50%;cursor:nwse-resize;display:none;z-index:9}
+  .item.sel .grip{display:block}
+  .item .badge{position:absolute;left:-1px;top:-15px;font-size:9px;background:#0b1220;border:1px solid var(--line);border-radius:3px;padding:0 3px;color:var(--gold);white-space:nowrap;display:none}
+  .item.sel .badge{display:block}
+  /* 高保真皮肤 */
+  .skin-map{background:#2a425f;border-radius:50%;border:3px solid #bcd3ec}
+  .skin-time{background:none;border:none;color:#fff;font-weight:600}
+  .skin-hp{background:rgba(20,28,40,.75);border-radius:999px;overflow:hidden;border:1px solid rgba(255,255,255,.25)}
+  .skin-star{background:none;border:none;color:var(--gold);font-size:13px;letter-spacing:2px}
+  .skin-profile{background:linear-gradient(150deg,#4ea1ff,#2f6fc4);border:2px solid #1d4f91;border-radius:8px;box-shadow:0 3px 12px rgba(0,0,0,.4)}
+  .skin-joy{background:rgba(78,161,255,.14);border:3px solid rgba(130,190,255,.55);border-radius:50%}
+  .skin-round{background:rgba(78,161,255,.3);border:2px solid rgba(130,190,255,.75);border-radius:50%;font-weight:700}
+  .skin-atk{background:rgba(214,69,69,.34);border:2px solid rgba(255,110,110,.78);border-radius:50%;font-weight:700}
+  .skin-skill{background:rgba(200,155,255,.3);border:2px solid rgba(200,155,255,.7);border-radius:50%;font-weight:700}
+  .skin-btn{background:rgba(78,161,255,.55);border:1px solid #9fd0ff;border-radius:6px;font-weight:700}
+  .skin-cross{background:none;border:none;color:#fff;font-size:18px;line-height:1}
+  .skin-toprow{background:rgba(20,30,45,.5);border:none;justify-content:flex-end;gap:3px;padding:0 5px;font-size:10px}
+  .skin-chat{background:rgba(10,20,35,.62);border:1px solid rgba(125,211,252,.35);border-radius:6px;align-items:flex-start;padding:4px 6px;font-size:10px;color:#bfe6ff}
+  .skin-bar{background:rgba(20,28,40,.7);border-radius:3px;border:1px solid rgba(255,255,255,.2)}
+  .skin-overlay{background:rgba(160,0,0,.25);border:none;pointer-events:none}
+  /* 复合控件：技能轮盘（扇形槽位）/ 表格网格 */
+  .item.wheel{background:none;border-style:dotted;border-radius:50%}
+  .item.wheel .slot{position:absolute;width:42px;height:42px;border-radius:10px;background:rgba(200,155,255,.35);border:1px solid #c89bff;color:#fff;font-size:9px;display:flex;align-items:center;justify-content:center}
+  .item.grid{background:rgba(14,22,34,.9);border:1px solid #4ea1ff;border-radius:8px;display:grid;grid-template-columns:repeat(3,1fr);gap:5px;padding:5px;overflow:hidden}
+  .item.grid .cell{background:linear-gradient(150deg,#3a6ea8,#22436c);border:1px solid rgba(255,255,255,.18);border-radius:5px;color:#fff;font-size:9px;display:flex;align-items:center;justify-content:center;flex-direction:column;line-height:1.2}
+  .item.grid .cell b{font-size:13px;color:var(--gold)}
+  .item.grid.full{grid-template-columns:repeat(4,1fr)}
+  textarea{width:100%;height:120px;background:#0b1220;color:#9fe0b0;border:1px solid var(--line);border-radius:5px;font:10px/1.4 monospace;padding:7px;resize:vertical}
+  .stat{font-size:10px;color:var(--mute);margin-top:4px}
 </style>
 </head>
 <body>
 <aside>
-  <h1>移动端界面布局设计器</h1>
-  <div class="hint">拖元素改位置，拖右下角把手改大小；右侧导出 JSON 给我即可落地。</div>
-
-  <h2>视口</h2>
-  <div class="row">
-    <select id="preset">
-      <option value="844x390">iPhone 横屏 844x390</option>
-      <option value="800x360">Android 横屏 800x360</option>
-      <option value="896x414">大屏横屏 896x414</option>
-      <option value="390x844">竖屏 390x844</option>
-      <option value="custom">自定义</option>
-    </select>
-  </div>
-  <div class="row">
-    <input type="number" id="vw" value="844" min="280" max="1200"> ×
-    <input type="number" id="vh" value="390" min="300" max="1100">
-    <button id="applyVP">应用</button>
-  </div>
-
-  <h2>元素（点击选中）</h2>
+  <h1>移动端布局设计器</h1>
+  <div class="hint">横屏 844×390 · 拖元素/右下把手缩放。<br>点元素选中，右侧改坐标与层级，左侧切状态。</div>
+  <h2>视口预设</h2>
+  <select id="preset">
+    <option value="844x390">iPhone 横屏 844x390</option>
+    <option value="800x360">Android 横屏 800x360</option>
+    <option value="896x414">大屏横屏 896x414</option>
+    <option value="390x844">竖屏 390x844</option>
+  </select>
+  <div class="row" style="margin-top:5px"><input type="number" id="vw" value="844"><span style="color:var(--mute)">×</span><input type="number" id="vh" value="390"><button id="applyVP">应用</button></div>
+  <h2>元素 · 状态切换</h2>
   <div id="list"></div>
-
-  <h2>选中元素参数</h2>
-  <div class="row"><span class="tag">x</span><input type="number" id="px" value="0"><span class="tag">y</span><input type="number" id="py" value="0"></div>
-  <div class="row"><span class="tag">宽</span><input type="number" id="pw" value="100"><span class="tag">高</span><input type="number" id="ph" value="40"></div>
-  <div class="row"><button id="del">删除该元素</button><button id="add">新增元素</button></div>
-
-  <h2>导出参数</h2>
-  <div class="row"><button class="primary" id="exp">导出 JSON</button><button id="copy">复制</button><button id="reset">重置</button></div>
-  <textarea id="json" spellcheck="false"></textarea>
 </aside>
 
 <main><div id="stage"></div></main>
 
+<aside class="right">
+  <h2>选中元素</h2>
+  <div id="selName" style="font-size:13px;font-weight:700;margin-bottom:8px">（未选中）</div>
+  <div class="row"><span class="t">x</span><input type="number" id="px"><span class="t">y</span><input type="number" id="py"></div>
+  <div class="row"><span class="t">宽</span><input type="number" id="pw"><span class="t">高</span><input type="number" id="ph"></div>
+  <div class="row"><span class="t">z</span><input type="number" id="pz"><span class="t">状态</span><select id="pst"><option value="normal">显示</option><option value="hidden">隐藏</option><option value="active">激活</option></select></div>
+  <div id="selNote" class="stat"></div>
+  <h2>层级（高 → 低）</h2>
+  <div id="layers" style="font:10px/1.6 monospace;color:#9fb6d0;max-height:190px;overflow:auto;border:1px solid var(--line);border-radius:5px;padding:5px"></div>
+  <h2>遮挡测试</h2>
+  <div class="hint">点画布元素 = 命中最上层（按 z-index）。验证按钮是否被地图/浮层盖住。</div>
+  <div id="hitTest" class="stat" style="color:var(--gold);min-height:28px;margin-top:6px">（点击画布测试）</div>
+  <h2>导出参数</h2>
+  <div class="sw2"><button id="exp" class="primary">导出</button><button id="copy">复制</button><button id="reset">重置</button></div>
+  <textarea id="json" spellcheck="false" style="margin-top:6px"></textarea>
+</aside>
+
 <script>
-// 横屏真实布局：从各组件 CSS 反算到 844x390 视口（vmin=3.9px）。
-// 公式来源见每项 note，导出 JSON 后即可按真实坐标落地。
+// 全部坐标/z 从源码 CSS 反算到 844x390 横屏（vmin=390 → 1vmin=3.9px）
 const DEFAULTS=[
-  {id:'map',      label:'小地图',        x:12,  y:14,  w:128, h:128, color:'#4ea1ff', note:'MapIndex left12 top14 128'},
-  {id:'time',     label:'世界时间',      x:12,  y:146, w:128, h:22,  color:'#9fe0b0', note:'地图下方+4'},
-  {id:'hp',       label:'血条',          x:272, y:358, w:300, h:12,  color:'#ff7a7a', note:'left50%居中 bottom8 width min(300,62vw)'},
-  {id:'star',     label:'星级(星行)',    x:272, y:340, w:300, h:16,  color:'#ffd54a', note:'血条上方'},
-  {id:'profile',  label:'用户信息(校卡)',x:12,  y:332, w:168, h:44,  color:'#4ea1ff', note:'PlayerHUD bottom14 left12 168x44'},
-  {id:'joy',      label:'移动摇杆',      x:20,  y:246, w:118, h:118, color:'#7a8fa8', note:'MobileControls left20 bottom26 118'},
-  {id:'jump',     label:'跳跃键',        x:752, y:294, w:72,  h:72,  color:'#5ce68a', note:'right20 bottom24 72'},
-  {id:'atk',      label:'攻击键',        x:766, y:226, w:58,  h:58,  color:'#ffd166', note:'right20 跳跃上方 bottom=24+72+10 58'},
-  {id:'skills',   label:'技能槽',        x:733, y:185, w:55,  h:55,  color:'#c89bff', note:'SkillSlots right56 bottom150 clamp(50,14vmin,66)=55'},
-  {id:'gear',     label:'前/倒档位',     x:150, y:285, w:47,  h:47,  color:'#ffb86c', note:'mc-gear left150 bottom58 clamp(46,12vmin,56)'},
-  {id:'viewsw',   label:'人称切换',      x:20,  y:217, w:96,  h:28,  color:'#7dd3fc', note:'mc-view left20 bottom=26+101+14'},
-  {id:'fine',     label:'扣分按钮',      x:366, y:303, w:112, h:34,  color:'#4ea1ff', note:'left50%居中 top=50%+108'},
-  {id:'pickup',   label:'拾取',          x:370, y:247, w:104, h:32,  color:'#9fe0b0', note:'left50%居中 top=50%+52'},
-  {id:'merchant', label:'找小满买东西',  x:362, y:205, w:120, h:32,  color:'#ffb86c', note:'bottom17%居中'},
-  {id:'vehicle',  label:'上下车',        x:374, y:175, w:96,  h:30,  color:'#9fe0b0', note:'底部中间按钮位'},
-  {id:'portal',   label:'召唤老师',      x:378, y:145, w:88,  h:30,  color:'#ff6b8a', note:'bottom17%居中'},
-  {id:'cross',    label:'准星',          x:412, y:185, w:20,  h:20,  color:'#ffffff', note:'屏幕正中'},
-  {id:'topbtns',  label:'背包/设置/匹配',x:204, y:12,  w:632, h:34,  color:'#9fe0b0', note:'kui-toprow left204 right8 top12'},
-  {id:'coins',    label:'学币',          x:186, y:344, w:60,  h:22,  color:'#ffd54a', note:'校卡内 miniCoin'},
-  {id:'chat',     label:'聊天消息',      x:14,  y:266, w:340, h:124, color:'#7dd3fc', note:'ChatBox left14 bottom0 width min(340,66vw) max-height32vh'},
-  {id:'chatin',   label:'聊天输入框',    x:14,  y:356, w:340, h:30,  color:'#7dd3fc', note:'ChatBox 输入行 同宽度 bottom0'},
-  {id:'bosshp',   label:'老师Boss血条',  x:272, y:56,  w:300, h:18,  color:'#ff6b8a', note:'顶部居中'},
-  {id:'combat',   label:'对战状态条',    x:302, y:12,  w:240, h:22,  color:'#ff6b8a', note:'顶部居中'},
-  {id:'gatling',  label:'加特林热量条',  x:332, y:80,  w:180, h:14,  color:'#ff9f68', note:'居中'},
-  {id:'hidearrow',label:'抓人方向箭头',  x:402, y:66,  w:40,  h:20,  color:'#c89bff', note:'顶部居中'},
-  {id:'fps',      label:'FPS/调试浮层',  x:804, y:8,   w:36,  h:18,  color:'#8fa3bb', note:'left8 top8（探针）→ 右上'},
+  {id:'map',   label:'小地图',        x:12, y:14, w:128,h:128,z:10500,skin:'skin-map',    note:'MapIndex.js left12 top14 180→128'},
+  {id:'time',  label:'世界时间',      x:12, y:146,w:128,h:22, z:10500,skin:'skin-time',   note:'地图下方+4'},
+  {id:'profile',label:'用户信息校卡',  x:12, y:332,w:168,h:44, z:900,  skin:'skin-profile',note:'PlayerHUD bottom12 left12 168x44（全屏时 z→10600）'},
+  {id:'topbtns',label:'背包/设置/匹配',x:204,y:12, w:632,h:34, z:9500, skin:'skin-toprow', note:'Game.js kui-toprow left204 right8 top12'},
+  {id:'joy',   label:'移动摇杆',      x:20, y:246,w:118,h:118,z:50,   skin:'skin-joy',    note:'MobileControls left20 bottom26 118'},
+  {id:'viewsw',label:'人称切换',      x:20, y:217,w:96, h:28, z:52,   skin:'skin-btn',    note:'mc-view left20 bottom=26+101+14'},
+  {id:'gear',  label:'前/倒档位',     x:150,y:285,w:47, h:47, z:53,   skin:'skin-round',  note:'mc-gear left150 bottom58 clamp(46,12vmin,56)'},
+  {id:'jump',  label:'跳跃键',        x:752,y:294,w:72, h:72, z:51,   skin:'skin-round',  note:'mc-jump right20 bottom24 72'},
+  {id:'atk',   label:'攻击键',        x:766,y:226,w:58, h:58, z:62,   skin:'skin-atk',    note:'mc-atk right20 15vmin=58 跳跃上方'},
+  {id:'skills',label:'技能轮盘(8槽)',  x:659,y:111,w:148,h:148,z:60,   skin:'wheel',      note:'SkillSlots right56 bottom150；轮盘半径 vmin*0.19=74，槽 12vmin=47，扇形 FAN_LO~HI'},
+  {id:'fine',  label:'扣分按钮',      x:366,y:303,w:112,h:34, z:64,   skin:'skin-btn',    note:'Game.js left50% top=50%+108 z64'},
+  {id:'pickup',label:'拾取',          x:370,y:247,w:104,h:32, z:63,   skin:'skin-btn',    note:'Game.js left50% top=50%+52 z63'},
+  {id:'merchant',label:'找小满买东西', x:362,y:205,w:120,h:32,z:62,   skin:'skin-btn',    note:'Game.js bottom17% 居中 z62'},
+  {id:'vehicle',label:'上下车',       x:374,y:175,w:96, h:30, z:62,   skin:'skin-btn',    note:'Game.js bottom17% 居中 z62'},
+  {id:'portal',label:'召唤老师',      x:378,y:145,w:88, h:30, z:62,   skin:'skin-btn',    note:'Game.js bottom17% 居中 z62'},
+  {id:'cross', label:'准星',          x:412,y:185,w:24, h:24, z:60,   skin:'skin-cross',  note:'theme.js kui-crosshair 50% z60'},
+  {id:'hp',    label:'血条',          x:272,y:350,w:300,h:14, z:53,   skin:'skin-hp',     note:'Game.js left50% bottom8 width min(300,62vw)'},
+  {id:'star',  label:'星级',          x:272,y:334,w:300,h:16, z:53,   skin:'skin-star',   note:'血条上方 ★☆'},
+  {id:'coins', label:'学币',          x:186,y:344,w:60, h:20, z:53,   skin:'skin-star',   note:'校卡内 miniCoin'},
+  {id:'chat',  label:'聊天消息',      x:14, y:266,w:340,h:124,z:64,   skin:'skin-chat',   note:'ChatBox left14 bottom0 w min(340,66vw)'},
+  {id:'chatin',label:'聊天输入框',    x:14, y:356,w:340,h:30, z:64,   skin:'skin-chat',   note:'ChatBox 输入行 bottom0'},
+  {id:'bosshp',label:'老师Boss血条',  x:272,y:56, w:300,h:18, z:58,   skin:'skin-bar',    note:'Game.js top=clamp(56,11vmin,78) z58'},
+  {id:'combat',label:'对战状态条',    x:302,y:12, w:240,h:22, z:6,    skin:'skin-bar',    note:'顶部居中'},
+  {id:'gatling',label:'加特林热量条', x:332,y:80, w:180,h:14, z:61,   skin:'skin-bar',    note:'Game.js bottom34% z61'},
+  {id:'hidearrow',label:'抓人方向箭头',x:402,y:66,w:40, h:20, z:59,   skin:'skin-time',   note:'Game.js top=clamp(96,17vmin,132) z59'},
+  {id:'redfx', label:'受伤红晕(全屏)',x:0,  y:0,  w:844,h:390,z:57,   skin:'skin-overlay',note:'Game.js inset:0 z57'},
+  {id:'fps',   label:'FPS/调试',      x:806,y:6,  w:34, h:16, z:11000,skin:'skin-time',   note:'Game.js left8 top8 z11000'},
+  {id:'bag',   label:'背包表格(3x3)', x:272,y:60, w:300,h:270,z:9700, skin:'grid',       note:'Game.js grid auto-fill minmax(150px,1fr) gap14；全屏遮罩 z9700'},
+  {id:'shop',  label:'商店表格(4列)', x:222,y:40, w:400,h:310,z:9600, skin:'grid full',  note:'ShopPanel grid auto-fill minmax(210px,1fr) gap14'},
 ];
 let items=JSON.parse(JSON.stringify(DEFAULTS));
-let sel=null,stage=document.getElementById('stage'),list=document.getElementById('list');
+let sel=null;
+const $=id=>document.getElementById(id);
+const stage=$('stage'),list=$('list');
 
 function renderList(){
   list.innerHTML='';
-  items.forEach(it=>{
+  [...items].sort((a,b)=>b.z-a.z).forEach(it=>{
     const d=document.createElement('div');
-    d.className='el-row'+(sel===it.id?' on':'');
-    d.innerHTML='<i class="sw" style="background:'+it.color+'"></i><span>'+it.label+(it.note?'<br><small style="color:#5f7590;font-size:10px">'+it.note+'</small>':'')+'</span><span class="vis">'+it.w+'x'+it.h+'</span>';
-    d.onclick=()=>{sel=it.id;renderList();renderItems();syncInputs()};
+    d.className='card'+(sel===it.id?' sel':'');
+    d.innerHTML='<div class="top"><i class="sw" style="background:'+it.skinColor+'"></i>'+
+      '<span class="nm">'+it.label+'</span><span class="z">z'+it.z+'</span></div>'+
+      '<div class="note">'+it.note+'</div>'+
+      '<div class="states"><button data-s="normal" class="'+(it.st==='normal'?'on':'')+'">显示</button>'+
+      '<button data-s="hidden" class="'+(it.st==='hidden'?'on':'')+'">隐藏</button>'+
+      '<button data-s="active" class="'+(it.st==='active'?'on':'')+'">激活</button></div>';
+    d.querySelector('.sw').style.background=it.color||'#4ea1ff';
+    d.onclick=e=>{
+      const b=e.target.closest('button[data-s]');
+      if(b){it.st=b.dataset.s;renderAll();return}
+      sel=it.id;renderAll();syncInputs();
+    };
     list.appendChild(d);
   });
 }
 function renderItems(){
-  stage.innerHTML='';
-  items.forEach(it=>{
+  stage.querySelectorAll('.item').forEach(e=>e.remove());
+  [...items].sort((a,b)=>a.z-b.z).forEach(it=>{
     const el=document.createElement('div');
-    el.className='item'+(sel===it.id?' sel':'');
+    el.className='item '+it.skin+(sel===it.id?' sel':'')+(it.st==='hidden'?' hidden':'')+(it.st==='active'?' active':'');
     el.dataset.id=it.id;
-    el.style.cssText='left:'+it.x+'px;top:'+it.y+'px;width:'+it.w+'px;height:'+it.h+'px';
-    el.textContent=it.label;
+    el.style.cssText='left:'+it.x+'px;top:'+it.y+'px;width:'+it.w+'px;height:'+it.h+'px;z-index:'+it.z;
+    if(it.st==='active')el.style.filter='brightness(1.5) saturate(1.4)';
+    if(it.skin==='wheel'){
+      // 技能轮盘：8 槽扇形（源码 FAN_LO~HI，槽 12vmin=47）
+      const R=Math.min(74,it.w/2-24);
+      for(let i=0;i<8;i++){
+        const a=(-30+i*(240/7))*Math.PI/180;
+        const s=document.createElement('div');s.className='slot';s.textContent=['跳','钩','锤','盾','药','速','飞','大'][i];
+        s.style.left=(it.w/2+Math.cos(a)*R-21)+'px';
+        s.style.top=(it.h/2-Math.sin(a)*R-21)+'px';
+        el.appendChild(s);
+      }
+    } else if(it.skin.startsWith('grid')) {
+      const full=it.skin.includes('full'),n=full?12:9;
+      for(let i=0;i<n;i++){
+        const c=document.createElement('div');c.className='cell';
+        c.innerHTML='<b>'+(i+1)+'</b>'+['药','弹','盾','速','跳','钩','锤','飞','大','币','衣','食'][i];
+        el.appendChild(c);
+      }
+    } else el.textContent=it.label;
     const g=document.createElement('div');g.className='grip';el.appendChild(g);
+    const bd=document.createElement('div');bd.className='badge';bd.textContent=it.label+' z'+it.z;el.appendChild(bd);
     stage.appendChild(el);
   });
 }
-function syncInputs(){
-  const it=items.find(x=>x.id===sel);if(!it)return;
-  px.value=it.x;py.value=it.y;pw.value=it.w;ph.value=it.h;
+function renderLayers(){
+  $('layers').innerHTML=[...items].sort((a,b)=>b.z-a.z).map(it=>
+    '<div>z'+String(it.z).padStart(5,' ')+' · '+it.label+(it.st==='hidden'?' (隐藏)':'')+'</div>').join('');
 }
-function bindDrag(){
-  stage.addEventListener('pointerdown',e=>{
-    const item=e.target.closest('.item');if(!item)return;
-    sel=item.dataset.id;renderList();renderItems();syncInputs();
-    const it=items.find(x=>x.id===sel);
-    const grip=!!e.target.closest('.grip');
-    const sx=e.clientX,sy=e.clientY,ox=it.x,oy=it.y,ow=it.w,oh=it.h;
-    const move=ev=>{
-      const dx=ev.clientX-sx,dy=ev.clientY-sy;
-      if(grip){it.w=Math.max(24,ow+dx);it.h=Math.max(20,oh+dy)}
-      else{it.x=Math.round(ox+dx);it.y=Math.round(oy+dy)}
-      renderItems();syncInputs();
-    };
-    const up=()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up);exportJSON()};
-    window.addEventListener('pointermove',move);window.addEventListener('pointerup',up);
-  });
+function renderAll(){renderList();renderItems();renderLayers()}
+function syncInputs(){
+  const it=items.find(x=>x.id===sel);
+  $('selName').textContent=it?it.label:'（未选中）';
+  $('selNote').textContent=it?(it.note||''):'';
+  if(!it)return;
+  $('px').value=it.x;$('py').value=it.y;$('pw').value=it.w;$('ph').value=it.h;$('pz').value=it.z;$('pst').value=it.st||'normal';
 }
 function exportJSON(){
-  const vp={w:stage.clientWidth,h:stage.clientHeight};
-  json.value=JSON.stringify({viewport:vp,elements:items.map(({id,x,y,w,h,note})=>({id,x,y,w,h,note:note||''}))},null,2);
+  $('json').value=JSON.stringify({viewport:{w:stage.clientWidth,h:stage.clientHeight},
+    elements:items.map(({id,x,y,w,h,z,st,note})=>({id,x,y,w,h,z,st:st||'normal',note}))},null,2);
 }
-const px=document.getElementById('px'),py=document.getElementById('py'),pw=document.getElementById('pw'),ph=document.getElementById('ph'),json=document.getElementById('json');
-[px,py,pw,ph].forEach((inp,i)=>inp.oninput=()=>{
-  const it=items.find(x=>x.id===sel);if(!it)return;
-  const v=Math.max(0,Number(inp.value)||0);
-  [it.x,it.y,it.w,it.h][i]=v;renderItems();exportJSON();
+// 拖动 + 缩放 + 点击命中测试
+stage.addEventListener('pointerdown',e=>{
+  const item=e.target.closest('.item');
+  if(!item){$('hitTest').textContent='（点到背景，无元素）';return}
+  const id=item.dataset.id,it=items.find(x=>x.id===id);
+  // 命中测试：用 elementFromPoint 拿实际最上层（含 z-index 遮挡）
+  const top=document.elementFromPoint(e.clientX,e.clientY);
+  const topItem=top&&top.closest('.item');
+  $('hitTest').textContent='命中: '+(topItem?topItem.dataset.id+' (z'+items.find(x=>x.id===topItem.dataset.id).z+')':'背景');
+  sel=id;renderAll();syncInputs();
+  const grip=!!e.target.closest('.grip');
+  const sx=e.clientX,sy=e.clientY,ox=it.x,oy=it.y,ow=it.w,oh=it.h;
+  const move=ev=>{
+    const dx=ev.clientX-sx,dy=ev.clientY-sy;
+    if(grip){it.w=Math.max(16,ow+dx);it.h=Math.max(14,oh+dy)}
+    else{it.x=Math.round(ox+dx);it.y=Math.round(oy+dy)}
+    renderItems();syncInputs();
+  };
+  const up=()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up);exportJSON()};
+  window.addEventListener('pointermove',move);window.addEventListener('pointerup',up);
 });
-document.getElementById('applyVP').onclick=()=>{
-  stage.style.width=vw.value+'px';stage.style.height=vh.value+'px';renderItems();exportJSON();
-};
-document.getElementById('preset').onchange=e=>{
-  if(e.target.value==='custom')return;
-  const [w,h]=e.target.value.split('x').map(Number);
-  vw.value=w;vh.value=h;document.getElementById('applyVP').click();
-};
-document.getElementById('add').onclick=()=>{
-  const id='el'+Date.now();
-  items.push({id,label:'新元素 '+(items.length+1),x:40,y:300,w:80,h:40,color:'#ff9f68'});
-  sel=id;renderList();renderItems();syncInputs();exportJSON();
-};
-document.getElementById('del').onclick=()=>{
-  if(!sel)return;items=items.filter(x=>x.id!==sel);sel=null;renderList();renderItems();exportJSON();
-};
-document.getElementById('exp').onclick=exportJSON;
-document.getElementById('copy').onclick=()=>{json.select();document.execCommand('copy')};
-document.getElementById('reset').onclick=()=>{items=JSON.parse(JSON.stringify(DEFAULTS));sel=null;renderList();renderItems();exportJSON()};
-renderList();renderItems();bindDrag();exportJSON();
+// 选中元素参数编辑
+['px','py','pw','ph','pz'].forEach(id=>$(id).oninput=()=>{
+  const it=items.find(x=>x.id===sel);if(!it)return;
+  const v=Number($(id).value);if(!Number.isFinite(v))return;
+  [it.x,it.y,it.w,it.h,it.z][['px','py','pw','ph','pz'].indexOf(id)]=v;
+  renderAll();exportJSON();
+});
+$('pst').onchange=e=>{const it=items.find(x=>x.id===sel);if(it){it.st=e.target.value;renderAll();exportJSON()}};
+// 视口
+$('applyVP').onclick=()=>{stage.style.width=$('vw').value+'px';stage.style.height=$('vh').value+'px';renderItems();exportJSON()};
+$('preset').onchange=e=>{if(e.target.value==='custom')return;const[w,h]=e.target.value.split('x').map(Number);$('vw').value=w;$('vh').value=h;$('applyVP').click()};
+// 工具按钮
+$('exp').onclick=exportJSON;
+$('copy').onclick=()=>{$('json').select();document.execCommand('copy')};
+$('reset').onclick=()=>{items=JSON.parse(JSON.stringify(DEFAULTS));sel=null;renderAll();exportJSON()};
+renderAll();exportJSON();
 </script>
 </body>
 </html>
