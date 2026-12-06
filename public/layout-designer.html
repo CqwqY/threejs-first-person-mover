@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>真实 UI 布局设计器</title>
+<style>
+  :root{--bg:#0d1420;--panel:#151f2d;--line:#27384f;--ink:#e8edf5;--mute:#8fa3bb;--accent:#4ea1ff;--gold:#ffd166}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:12px/1.5 system-ui,"Microsoft YaHei",sans-serif;height:100vh;display:flex;overflow:hidden}
+  aside{width:280px;flex:0 0 280px;background:var(--panel);border-right:1px solid var(--line);padding:12px;overflow:auto}
+  aside.right{width:250px;flex-basis:250px;border-left:1px solid var(--line);border-right:none}
+  main{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:12px;gap:8px;min-width:0}
+  h1{font-size:14px;margin:0 0 2px}h2{font-size:11px;color:var(--mute);margin:12px 0 6px;font-weight:600;letter-spacing:.04em}
+  .hint{font-size:10px;color:var(--mute);line-height:1.5}
+  button{background:#22334a;color:var(--ink);border:1px solid var(--line);border-radius:5px;padding:5px 8px;cursor:pointer;font-size:11px}
+  button:hover{background:#2c4260}button.on{background:var(--accent);color:#061324;border-color:var(--accent)}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#061324;font-weight:700}
+  input[type=number]{background:#0b1220;color:var(--ink);border:1px solid var(--line);border-radius:4px;padding:3px 5px;font-size:11px;width:100%}
+  .row{display:flex;gap:4px;align-items:center;margin-bottom:4px}.row .t{font-size:10px;color:var(--mute);width:22px;flex:0 0 22px}
+  .card{background:#111b29;border:1px solid var(--line);border-radius:5px;padding:5px 6px;margin-bottom:4px;cursor:pointer}
+  .card.sel{border-color:var(--gold);box-shadow:0 0 0 1px var(--gold) inset}
+  .card .nm{font-size:11px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .card .meta{font-size:9px;color:var(--mute);font-family:monospace;margin-top:2px}
+  .card .st{display:flex;gap:3px;margin-top:4px}.card .st button{flex:1;padding:2px;font-size:9px}
+  .bar{display:flex;gap:5px;flex-wrap:wrap;justify-content:center}
+  #frameWrap{position:relative;width:844px;height:390px;flex:0 0 auto;border:2px solid #3a5575;border-radius:14px;overflow:hidden;background:#12203a}
+  iframe{width:844px;height:390px;border:0;display:block;transform-origin:top left}
+  textarea{width:100%;height:100px;background:#0b1220;color:#9fe0b0;border:1px solid var(--line);border-radius:4px;font:10px/1.4 monospace;padding:6px;resize:vertical}
+  #status{font-size:10px;color:var(--gold);text-align:center;min-height:14px}
+</style>
+</head>
+<body>
+<aside>
+  <h1>真实 UI 布局设计器</h1>
+  <div class="hint">内嵌的是真实游戏。先在右边画面里<b>点击进入游戏</b>，再点「扫描真实 UI」。拖动/显隐都直接改真实元素。</div>
+  <h2>操作</h2>
+  <div class="bar"><button id="scan" class="primary">扫描真实 UI</button><button id="enter">尝试进入游戏</button></div>
+  <div class="bar" style="margin-top:5px"><button id="all">显示全部</button><button id="restore">恢复原样</button></div>
+  <div class="bar" style="margin-top:5px"><button id="pure" class="on">纯 UI 模式（隐藏 3D）</button></div>
+  <h2>视口</h2>
+  <div class="bar"><button data-vp="844x390" class="on">844x390</button><button data-vp="800x360">800x360</button><button data-vp="896x414">896x414</button></div>
+  <h2>真实元素列表（按 z 排序）</h2>
+  <div id="list"></div>
+</aside>
+
+<main>
+  <div id="status">等待扫描…</div>
+  <div id="frameWrap"><iframe id="game" src="/?designer=1" allow="autoplay;fullscreen"></iframe></div>
+</main>
+
+<aside class="right">
+  <h2>选中元素</h2>
+  <div id="selName" style="font-size:12px;font-weight:700;margin-bottom:7px">（未选中）</div>
+  <div class="row"><span class="t">x</span><input type="number" id="px"><span class="t">y</span><input type="number" id="py"></div>
+  <div class="row"><span class="t">宽</span><input type="number" id="pw"><span class="t">高</span><input type="number" id="ph"></div>
+  <div class="row"><span class="t">z</span><input type="number" id="pz"><span class="t">透明</span><input type="number" id="po" step="0.05" min="0" max="1"></div>
+  <div class="row"><span class="t">显示</span><select id="pd"><option value="">跟随原样</option><option value="none">隐藏 none</option><option value="block">显示 block</option><option value="flex">显示 flex</option></select></div>
+  <div class="hint" id="selMeta" style="margin-top:6px;word-break:break-all"></div>
+  <h2>层级（高→低）</h2>
+  <div id="layers" style="font:9px/1.5 monospace;color:#9fb6d0;max-height:150px;overflow:auto;border:1px solid var(--line);border-radius:4px;padding:5px"></div>
+  <h2>导出真实参数</h2>
+  <div class="bar"><button id="exp" class="primary">导出</button><button id="copy">复制</button></div>
+  <textarea id="json" spellcheck="false" style="margin-top:6px"></textarea>
+</aside>
+
+<script>
+const $=id=>document.getElementById(id);
+const frame=$('game');
+let items=[];       // {el, sel, name, x,y,w,h,z, orig:{...}}
+let sel=null;
+let pureOn=true;
+
+function doc(){try{return frame.contentDocument}catch(e){return null}}
+function win(){try{return frame.contentWindow}catch(e){return null}}
+
+// 纯 UI 模式：把游戏画面换成纯色底，只留 UI 层（不碰任何 UI 元素，便于设计）
+function applyPureUI(){
+  const d=doc();if(!d)return;
+  let st=d.getElementById('__designer_pure_style');
+  if(!st){st=d.createElement('style');st.id='__designer_pure_style';d.head.appendChild(st)}
+  st.textContent=pureOn
+    ? 'html,body{background:#16243a!important}' +
+      'canvas{visibility:hidden!important}' +
+      '#app,#game-root,[data-renderer]{background:#16243a!important}' +
+      'img{opacity:.06!important}' +
+      '.mc-zone{background:transparent!important}'
+    : '';
+}
+
+// 生成稳定选择器
+function selectorOf(el){
+  if(el.id)return '#'+el.id;
+  const cls=[...el.classList].filter(c=>!/^is-|^kui-(btn|panel|bar|iconbtn)$/.test(c)).slice(0,2);
+  let s=el.tagName.toLowerCase()+(cls.length?'.'+cls.join('.'):'');
+  const par=el.parentElement;
+  if(par&&par.className&&String(par.className).includes('kui-')) s=String(par.className).split(' ')[0]+' > '+s;
+  return s;
+}
+function nameOf(el){
+  const t=(el.textContent||'').trim().slice(0,12);
+  const c=[...el.classList].find(x=>/mc-|kui-|sk-|hp-|idc/i.test(x));
+  return (c||el.tagName.toLowerCase())+(t?'「'+t+'」':'');
+}
+
+function scan(){
+  const d=doc();if(!d){$('status').textContent='无法访问 iframe（跨域？请从 localhost:5173 打开本页）';return}
+  items=[];
+  const all=d.querySelectorAll('*');
+  for(const el of all){
+    const cs=d.defaultView.getComputedStyle(el);
+    if(cs.position!=='fixed'&&cs.position!=='absolute')continue;
+    const r=el.getBoundingClientRect();
+    if(r.width<8||r.height<8)continue;
+    if(r.width>innerWidth*2||r.height>innerHeight*2)continue; // 跳过全屏遮罩
+    items.push({
+      el, sel:selectorOf(el), name:nameOf(el),
+      x:Math.round(r.left),y:Math.round(r.top),w:Math.round(r.width),h:Math.round(r.height),
+      z:cs.zIndex==='auto'?0:Number(cs.zIndex)||0,
+      orig:{left:el.style.left,top:el.style.top,right:el.style.right,bottom:el.style.bottom,
+            transform:el.style.transform,display:el.style.display,opacity:el.style.opacity,zIndex:el.style.zIndex},
+    });
+  }
+  items.sort((a,b)=>b.z-a.z);
+  render();
+  $('status').textContent='扫描到 '+items.length+' 个真实 UI 元素'+(items.length?'（点列表选中，可直接拖画面里的元素）':'（先在游戏里点击进入游戏）');
+}
+
+function outline(it,on){
+  if(!it)return;
+  it.el.style.outline=on?'2px solid #ffd166':'';
+  it.el.style.outlineOffset=on?'2px':'';
+}
+function render(){
+  const L=$('list');L.innerHTML='';
+  for(const it of items){
+    const d=document.createElement('div');d.className='card'+(sel===it.sel?' sel':'');
+    d.innerHTML='<div class="nm">'+it.name+'</div><div class="meta">z'+it.z+' · '+it.x+','+it.y+' '+it.w+'x'+it.h+'</div>'+
+      '<div class="st"><button data-a="show">显示</button><button data-a="hide">隐藏</button><button data-a="focus">定位</button></div>';
+    d.onclick=e=>{
+      const b=e.target.closest('button[data-a]');
+      if(b){
+        const a=b.dataset.a;
+        if(a==='show'){it.el.style.display=it.orig.display||'block';it.el.style.visibility='visible'}
+        if(a==='hide')it.el.style.display='none';
+        if(a==='focus'){sel=it.sel;doc().defaultView.scrollTo(0,0)}
+        exportJSON();render();return;
+      }
+      if(sel&&sel!==it.sel)outline(items.find(x=>x.sel===sel),false);
+      sel=it.sel;outline(it,true);syncInputs();render();
+    };
+    L.appendChild(d);
+  }
+  $('layers').innerHTML=items.map(it=>'z'+String(it.z).padStart(5,' ')+' · '+it.name).join('<br>');
+}
+
+function current(){return items.find(x=>x.sel===sel)}
+function syncInputs(){
+  const it=current();$('selName').textContent=it?it.name:'（未选中）';
+  $('selMeta').textContent=it?('选择器: '+it.sel):'';
+  if(!it)return;
+  const r=it.el.getBoundingClientRect();
+  $('px').value=Math.round(r.left);$('py').value=Math.round(r.top);
+  $('pw').value=Math.round(r.width);$('ph').value=Math.round(r.height);
+  $('pz').value=it.z;$('po').value=it.el.style.opacity||'1';
+  $('pd').value=it.el.style.display||'';
+}
+function applyInput(id){
+  const it=current();if(!it)return;
+  const v=Number($(id).value);if(!Number.isFinite(v))return;
+  const st=it.el.style;
+  // 真实生效：清掉 right/bottom/transform，改用 left/top 绝对定位
+  if(id==='px'){st.right='auto';st.left=v+'px'}
+  if(id==='py'){st.bottom='auto';st.top=v+'px'}
+  if(id==='pw')st.width=v+'px';
+  if(id==='ph')st.height=v+'px';
+  if(id==='pz')st.zIndex=String(v);
+  if(id==='po')st.opacity=String(v);
+  const r=it.el.getBoundingClientRect();
+  it.x=Math.round(r.left);it.y=Math.round(r.top);it.w=Math.round(r.width);it.h=Math.round(r.height);
+  render();exportJSON();
+}
+['px','py','pw','ph','pz','po'].forEach(id=>$(id).oninput=()=>applyInput(id));
+$('pd').onchange=e=>{const it=current();if(it){it.el.style.display=e.target.value;exportJSON()}};
+
+// 在 iframe 内拖动真实元素
+function bindFrameDrag(){
+  const d=doc(),w=win();if(!d)return;
+  d.addEventListener('pointerdown',e=>{
+    const el=e.target.closest('[style*="position: fixed"],[style*="position:fixed"],.mc-jump,.mc-joy,.mc-atk,.sk-box,.hp-box,.idc,.kui-toprow');
+    if(!el)return;
+    // 找到列表里对应的项
+    const it=items.find(x=>x.el===el)||items.find(x=>el.contains(x.el));
+    if(!it)return;
+    if(sel&&sel!==it.sel)outline(items.find(x=>x.sel===sel),false);
+    sel=it.sel;outline(it,true);syncInputs();render();
+    const sx=e.clientX,sy=e.clientY;
+    const r=el.getBoundingClientRect(),ox=r.left,oy=r.top;
+    const st=el.style;
+    const move=ev=>{
+      st.right='auto';st.bottom='auto';st.transform='none';
+      st.left=(ox+ev.clientX-sx)+'px';st.top=(oy+ev.clientY-sy)+'px';
+      const nr=el.getBoundingClientRect();
+      it.x=Math.round(nr.left);it.y=Math.round(nr.top);
+      $('px').value=it.x;$('py').value=it.y;
+    };
+    const up=()=>{w.removeEventListener('pointermove',move);w.removeEventListener('pointerup',up);exportJSON()};
+    w.addEventListener('pointermove',move);w.addEventListener('pointerup',up);
+  },true);
+}
+
+function exportJSON(){
+  const data={viewport:{w:frame.clientWidth,h:frame.clientHeight},elements:items.map(it=>{
+    const r=it.el.getBoundingClientRect();
+    return {sel:it.sel,name:it.name,x:Math.round(r.left),y:Math.round(r.top),
+      w:Math.round(r.width),h:Math.round(r.height),z:it.z,
+      display:it.el.style.display||'',opacity:it.el.style.opacity||'1'};
+  })};
+  $('json').value=JSON.stringify(data,null,2);
+}
+
+$('pure').onclick=()=>{pureOn=!pureOn;$('pure').classList.toggle('on',pureOn);applyPureUI()};
+$('scan').onclick=()=>{applyPureUI();scan();bindFrameDrag()};
+$('enter').onclick=()=>{
+  const d=doc();if(!d)return;
+  const btn=[...d.querySelectorAll('button,div')].find(x=>/点击进入游戏|进入游戏/.test(x.textContent||'')&&x.offsetParent);
+  if(btn){btn.click();$('status').textContent='已点击「进入游戏」，等加载完再扫描'}else $('status').textContent='没找到进入按钮，可能已在游戏内';
+};
+$('all').onclick=()=>{for(const it of items){it.el.style.display=it.orig.display||'block';it.el.style.visibility='visible'}render();exportJSON()};
+$('restore').onclick=()=>{
+  for(const it of items){for(const k in it.orig)it.el.style[k]=it.orig[k]}
+  $('status').textContent='已恢复全部元素原始样式';render();exportJSON();
+};
+document.querySelectorAll('[data-vp]').forEach(b=>b.onclick=()=>{
+  const[w,h]=b.dataset.vp.split('x').map(Number);
+  frameWrap.style.width=w+'px';frameWrap.style.height=h+'px';
+  frame.style.width=w+'px';frame.style.height=h+'px';
+  document.querySelectorAll('[data-vp]').forEach(x=>x.classList.remove('on'));b.classList.add('on');
+  scan();
+});
+$('exp').onclick=exportJSON;
+$('copy').onclick=()=>{$('json').select();document.execCommand('copy')};
+// iframe 加载完自动尝试扫描（可能还在登录页，用户可再点扫描）
+frame.addEventListener('load',()=>setTimeout(()=>{applyPureUI();scan();bindFrameDrag()},1500));
+</script>
+</body>
+</html>
