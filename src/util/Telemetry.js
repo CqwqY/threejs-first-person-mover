@@ -101,6 +101,9 @@ export function startRenderSample(game, seconds) {
     curSec: 0,
     curMs: [],
     callsAcc: 0, trisAcc: 0, scaleAcc: 0, scaleN: 0,
+    // CPU 分段：Game 每帧写 _lastFrameCost {phys,render,total}。
+    // ⚠ 帧间隔(p50Ms)含 vsync 阻塞，不能区分 CPU/GPU；这三个才是真耗时。
+    physAcc: 0, renderAcc: 0, cpuAcc: 0, costN: 0,
     maxMs: 0,
     game,
   };
@@ -135,6 +138,10 @@ export function sampleFrame(dt, game) {
     if (Number.isFinite(g._sceneCalls)) rs.callsAcc += g._sceneCalls;
     if (Number.isFinite(g._sceneTris)) rs.trisAcc += g._sceneTris;
     if (Number.isFinite(g._dynScale)) { rs.scaleAcc += g._dynScale; rs.scaleN++; }
+    const c = g._lastFrameCost;
+    if (c && Number.isFinite(c.phys) && Number.isFinite(c.render) && Number.isFinite(c.total)) {
+      rs.physAcc += c.phys; rs.renderAcc += c.render; rs.cpuAcc += c.total; rs.costN++;
+    }
   }
 
   if (now >= rs.endAtMs) finishRenderSample();
@@ -179,6 +186,10 @@ function finishRenderSample() {
     avgCalls: rs.frames ? Math.round(rs.callsAcc / rs.frames) : 0,
     avgTris: rs.frames ? Math.round(rs.trisAcc / rs.frames) : 0,
     avgScale: rs.scaleN ? Math.round((rs.scaleAcc / rs.scaleN) * 100) / 100 : null,
+    // CPU/物理/渲染三段真耗时（ms）：p50Ms 是 rAF 间隔含 vsync，这两个才能定位瓶颈
+    avgCpuMs: rs.costN ? Math.round((rs.cpuAcc / rs.costN) * 100) / 100 : null,
+    avgPhysMs: rs.costN ? Math.round((rs.physAcc / rs.costN) * 100) / 100 : null,
+    avgRenderMs: rs.costN ? Math.round((rs.renderAcc / rs.costN) * 100) / 100 : null,
   };
   _rs = null;
   const ws = _rsWaiters.slice();

@@ -8838,7 +8838,7 @@ export class Game {
 
     // 计算本帧时间间隔；clamp 到 MAX_DELTA_TIME，防止切后台恢复时瞬间跳帧导致角色瞬移
     const dt = Math.min(this.clock.getDelta(), Config.MAX_DELTA_TIME);
-    const _pt0 = this._perf ? performance.now() : 0; // 性能 HUD 采样起点（关闭时零开销）
+    const _pt0 = performance.now(); // 帧分段起点：perf HUD 与遥测共用
 
     // 昼夜循环：先更新太阳角度与光照，后面阴影定位要用到最新的 _sunOffset
     this._updateDayNight(dt);
@@ -8849,7 +8849,7 @@ export class Game {
 
     // 更新玩家逻辑（本地玩家 + 远程玩家插值）
     // 灵魂出窍时冻结肉身：跳过本地玩家更新，鼠标/键位交给灵魂相机
-    const _pt1 = this._perf ? performance.now() : 0;
+    const _pt1 = performance.now();
     // 场景运动器（编辑器配的摆件运动）：事件触发后每帧推进（pingpong/rotate）。
     // ⚠ 必须排在玩家物理**之前**：配了运动器的物件是活动物体，碰撞体随动在这一次调用里刷好，
     //   玩家本帧解算才能用上「门现在的位置」（放在后面会慢一帧，快速升降/关门时会出现穿模）。
@@ -8890,7 +8890,7 @@ export class Game {
       }
       this._sanitizeLocalState(); // NaN 防线：坐标坏了会让相机 NaN → 整个场景消失
     }
-    const _pt2 = this._perf ? performance.now() : 0; // 物理（含 trimesh 解算）耗时
+    const _pt2 = performance.now(); // 物理（含 trimesh 解算）耗时
     this.playerManager.update(dt);
     // 建造模式：对准高亮 + 编辑中的家具跟随准星（在相机/玩家更新之后跑）
     if (this._buildTool) this._buildTool.update();
@@ -9080,7 +9080,7 @@ export class Game {
         this._shadowLastZ = this.localState.z;
       }
     }
-    const _pt3 = this._perf ? performance.now() : 0;
+    const _pt3 = performance.now(); // 遥测采样需要它（_perf 关闭时也要有）
     // 超分：分辨率被压低时，先渲进低分辨率 RT，再用锐化着色器放大到屏幕
     this._renderFrame();
     // 距离分级材质 LOD：每 6 帧评估一次（内部节流），远处换廉价副本砍片元成本
@@ -9097,9 +9097,12 @@ export class Game {
     }
 
     // 性能 HUD（#perf）：把一帧拆成 物理 / 渲染 / 其他 三段，每 0.25s 刷一次
+    // ⚠ 不论 HUD 是否打开都把本帧分段写进 _lastFrameCost：遥测采样要读它区分 CPU/GPU 瓶颈，
+    //   之前只上报 rAF 帧间隔（含 vsync 阻塞），无法判断"卡在物理还是渲染"。
+    const _ptEnd = performance.now();
+    this._lastFrameCost = { phys: _pt2 - _pt1, render: _ptEnd - _pt3, total: _ptEnd - _pt0 };
     if (this._perf) {
-      const now = performance.now();
-      this._updatePerfHud(dt, _pt2 - _pt1, now - _pt3, now - _pt0);
+      this._updatePerfHud(dt, _pt2 - _pt1, _ptEnd - _pt3, _ptEnd - _pt0);
     }
 
     // 数据采集：正在采样时每帧喂一次（未采样时 sampleFrame 内部立刻 return，零开销）
