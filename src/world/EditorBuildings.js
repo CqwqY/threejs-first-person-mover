@@ -307,8 +307,13 @@ export function buildEditorBuildings(scene, roots, dataOverride, outColliders) {
     };
 
     // 模型加载完成后的统一处理：合并静态子网格 → 开阴影 → 按需烘焙 trimesh
-    const setupModel = (m) => {
-      holder.add(m);
+      const setupModel = (m) => {
+        holder.add(m);
+        // 交互玩具的稳定 id：必须用 placed 初始位置算（抱起后会移动，重算会让远端匹配不到）
+        if (/^builtin:(hydrant|trashbin|desk)$/.test(it.url || '')) {
+          const prefix = it.url === 'builtin:hydrant' ? 'h' : it.url === 'builtin:trashbin' ? 'b' : 'd';
+          m.userData.__toyId = prefix + '_' + Math.round((it.x || 0) * 10) + '_' + Math.round((it.z || 0) * 10);
+        }
       // 篮球架：把编辑器两点选出的世界矩形写进 userData（判定与可视化由 Basketball.js 读）
       if (it.url === 'builtin:hoop' && it.court) {
         const c = it.court;
@@ -337,7 +342,11 @@ export function buildEditorBuildings(scene, roots, dataOverride, outColliders) {
       const lightmaps = (it.lightmaps && it.lightmaps.length) ? it.lightmaps : null;
       // ⚠ 烘焙过的物体：绝不做跨子网格合并 —— 合并会把网格名改掉，烘焙按「网格名」存的 key 就对不上了。
       //   保留原始网格结构，烘焙结果才能按名套回；同时静态体改走 lightMap（关第 1 层、收实时太阳）。
-      const doMerge = !lightmaps;
+      // ⚠ builtin 交互摆件必须跳过合并：mergeStaticMeshes 会把被合并的 mesh removeFromParent，
+      //   userData 里持有的 screen/lid/lens 引用会变成游离节点（不渲染、matrixWorld 停在旧值），
+      //   导致售货机屏幕不亮、桶盖不透明、摄像头视角偏到原点。这些模型本来就十几个网格，合并收益为零。
+      const isInteractiveBuiltin = /^builtin:(hydrant|trashbin|trampoline|desk|vending|securitycam|monitor)$/.test(it.url || '');
+      const doMerge = !lightmaps && !isInteractiveBuiltin;
       if (doMerge) {
         const st = mergeStaticMeshes(m);
         if (st.after < st.before) {

@@ -43,6 +43,17 @@ export function createSceneToys(opts = {}) {
   const _camQuat = new THREE.Quaternion();
   const _camPos = new THREE.Vector3();
   const _np = new THREE.Vector3();
+  const _wp = new THREE.Vector3();
+
+  // ⚠ builtin 模型是 holder 的子节点（holder.position 才是 placed 的世界坐标），
+  //   直接用 group.position 全是 (0,0,0) → 交互判定只在原点附近生效。
+  //   统一走这两个 helper：读世界坐标、写世界坐标（内部转回父级局部）。
+  function wx(g) { g.getWorldPosition(_wp); return _wp; }
+  function setWorldPos(g, x, y, z) {
+    _wp.set(x, y, z);
+    if (g.parent) { g.parent.worldToLocal(_wp); g.position.copy(_wp); }
+    else g.position.copy(_wp);
+  }
 
   // 水柱视觉：一根半透明圆柱 + 若干水滴粒子（点精灵），都挂在场景上，关水时移除
   function makeSpray(origin, dir) {
@@ -72,7 +83,7 @@ export function createSceneToys(opts = {}) {
     if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.z)) return null;
     let best = null, bd = REACH;
     for (const g of getHydrants()) {
-      const d = Math.hypot(g.position.x - p.x, g.position.z - p.z);
+      const w = wx(g); const d = Math.hypot(w.x - p.x, w.z - p.z);
       if (d < bd) { bd = d; best = g; }
     }
     return best;
@@ -83,7 +94,7 @@ export function createSceneToys(opts = {}) {
     let best = null, bd = BIN_R + 1.4;
     for (const g of getTrashBins()) {
       if (g.userData.__trashbin && g.userData.__trashbin.occupied) continue;
-      const d = Math.hypot(g.position.x - p.x, g.position.z - p.z);
+      const w = wx(g); const d = Math.hypot(w.x - p.x, w.z - p.z);
       if (d < bd) { bd = d; best = g; }
     }
     return best;
@@ -96,7 +107,7 @@ export function createSceneToys(opts = {}) {
     for (const g of list()) {
       const d = dataKey ? g.userData[dataKey] : null;
       if (skipOccupied && d && d.occupied) continue;
-      const dist = Math.hypot(g.position.x - p.x, g.position.z - p.z);
+      const w = wx(g); const dist = Math.hypot(w.x - p.x, w.z - p.z);
       if (dist < bd) { bd = dist; best = g; }
     }
     return best;
@@ -111,11 +122,15 @@ export function createSceneToys(opts = {}) {
 
   // 物件 id 用格子坐标哈希：两端对同一个 placed 物件算出的 id 必然一致（无需存服务端场景 id）。
   function toyId(group) {
-    const x = Math.round(group.position.x * 10), z = Math.round(group.position.z * 10);
-    if (group.userData.__hydrant) return 'h_' + x + '_' + z;
-    if (group.userData.__trashbin) return 'b_' + x + '_' + z;
-    if (group.userData.__desk) return 'd_' + x + '_' + z;
-    return 'x_' + x + '_' + z;
+    // ⚠ 必须在首次（物件还在初始 placed 位置）算一次并缓存：
+    //   课桌/垃圾桶被抱起后会跟着玩家移动，重算 id 会让远端找不到同一个物件。
+    if (group.userData.__toyId) return group.userData.__toyId;
+    const wp = wx(group); const x = Math.round(wp.x * 10), z = Math.round(wp.z * 10);
+    const prefix = group.userData.__hydrant ? 'h' : group.userData.__trashbin ? 'b'
+      : group.userData.__desk ? 'd' : 'x';
+    const id = prefix + '_' + x + '_' + z;
+    group.userData.__toyId = id;
+    return id;
   }
   function selfOwner() {
     const p = getPlayer();
@@ -143,7 +158,7 @@ export function createSceneToys(opts = {}) {
     const data = g && g.userData.__hydrant;
     if (data && data.active !== undefined) data.active = false;
     activeHydrant = null;
-    if (!remote && g) sendToy('hydrant', { id: toyId(g), on: 0, owner: selfOwner(), x: g.position.x, y: g.position.y, z: g.position.z });
+    if (!remote && g) sendToy('hydrant', { id: toyId(g), on: 0, owner: selfOwner(), x: wx(g).x, y: wx(g).y, z: wx(g).z });
   }
 
   function enterBin(group, remote) {
@@ -153,7 +168,7 @@ export function createSceneToys(opts = {}) {
     d.occupied = true;
     if (d.lid) { d.lid.material = d.lid.material.clone(); d.lid.material.transparent = true; d.lid.material.opacity = 0.28; }
     if (!remote) {
-      sendToy('bin', { id: toyId(group), on: 1, owner: selfOwner(), x: group.position.x, y: group.position.y, z: group.position.z });
+      sendToy('bin', { id: toyId(group), on: 1, owner: selfOwner(), x: wx(group).x, y: wx(group).y, z: wx(group).z });
       onToast('已藏进垃圾桶 · 移动照常，F 出来');
     }
   }
@@ -165,7 +180,7 @@ export function createSceneToys(opts = {}) {
     if (d.lid) { d.lid.material.dispose(); d.lid.material = new THREE.MeshStandardMaterial({ color: 0x1f5c3d, roughness: 0.65, metalness: 0.2 }); }
     hiddenBin = null;
     if (!remote) {
-      sendToy('bin', { id: toyId(g), on: 0, owner: selfOwner(), x: g.position.x, y: g.position.y, z: g.position.z });
+      sendToy('bin', { id: toyId(g), on: 0, owner: selfOwner(), x: wx(g).x, y: wx(g).y, z: wx(g).z });
       onToast('已从垃圾桶出来');
     }
   }
@@ -177,7 +192,7 @@ export function createSceneToys(opts = {}) {
     const d = group.userData.__desk || {};
     d.carried = true;
     if (!remote) {
-      sendToy('desk', { id: toyId(group), on: 1, owner: selfOwner(), x: group.position.x, y: group.position.y, z: group.position.z });
+      sendToy('desk', { id: toyId(group), on: 1, owner: selfOwner(), x: wx(group).x, y: wx(group).y, z: wx(group).z });
       onToast('抱起课桌 · 左键砸人 / F 放下');
     }
   }
@@ -188,7 +203,7 @@ export function createSceneToys(opts = {}) {
     d.carried = false;
     carriedDesk = null;
     if (!remote) {
-      sendToy('desk', { id: toyId(g), on: 0, owner: selfOwner(), x: g.position.x, y: g.position.y, z: g.position.z });
+      sendToy('desk', { id: toyId(g), on: 0, owner: selfOwner(), x: wx(g).x, y: wx(g).y, z: wx(g).z });
       onToast('放下课桌');
     }
   }
@@ -370,10 +385,10 @@ export function createSceneToys(opts = {}) {
       const vy = phys.velocity ? phys.velocity.y : 0;
       if (vy < -0.4) for (const pad of getTrampolines()) {
         const d = pad.userData.__trampoline || {};
-        const top = (d.top || 0.41) + (pad.position.y || 0);
+        const pw = wx(pad); const top = (d.top || 0.41) + pw.y;
         const r = (d.radius || 1) * (pad.scale.x || 1);
-        if (Math.abs(p.x - pad.position.x) > r + 0.3) continue;
-        if (Math.abs(p.z - pad.position.z) > r + 0.3) continue;
+        if (Math.abs(p.x - pw.x) > r + 0.3) continue;
+        if (Math.abs(p.z - pw.z) > r + 0.3) continue;
         if (feet > top + 0.55 || feet < top - 0.9) continue;
         const boost = Math.min(Config.PROP_TRAMP_MAX,
           Math.max(Config.PROP_TRAMP_MIN, Math.abs(vy) * Config.PROP_TRAMP_BOOST));
@@ -389,7 +404,7 @@ export function createSceneToys(opts = {}) {
       let dx = 0, dz = -1;
       if (cam) { const dir = cam.getWorldDirection(new THREE.Vector3()); dx = dir.x; dz = dir.z; }
       const len = Math.hypot(dx, dz) || 1;
-      carriedDesk.position.set(p.x + (dx / len) * 1.1, (p.y || 0) - Config.PLAYER_HEIGHT, p.z + (dz / len) * 1.1);
+      setWorldPos(carriedDesk, p.x + (dx / len) * 1.1, (p.y || 0) - Config.PLAYER_HEIGHT, p.z + (dz / len) * 1.1);
       if (carriedDesk.userData.__desk) carriedDesk.userData.__desk.carried = true;
       hintText = '抱着课桌 · 左键砸人 / F 放下';
     }
@@ -400,7 +415,7 @@ export function createSceneToys(opts = {}) {
       if (!ownerId || g === carriedDesk) continue;
       const rp = getPlayerById(ownerId);
       if (rp && Number.isFinite(rp.x) && Number.isFinite(rp.z)) {
-        g.position.set(rp.x - 1.1, (rp.y || 0) - Config.PLAYER_HEIGHT, rp.z);
+        setWorldPos(g, rp.x - 1.1, (rp.y || 0) - Config.PLAYER_HEIGHT, rp.z);
       }
     }
 
@@ -443,7 +458,7 @@ export function createSceneToys(opts = {}) {
       const p = getPlayer();
       if (p && Number.isFinite(p.x) && Number.isFinite(p.z)) {
         // 桶体跟随玩家（保留原点在脚底），相机降低由 Game 的 _cameraOffset 处理
-        hiddenBin.position.set(p.x, p.y || 0, p.z);
+        setWorldPos(hiddenBin, p.x, p.y || 0, p.z);
       }
       hintText = '藏在垃圾桶里 · F 出来';
     }
@@ -453,7 +468,7 @@ export function createSceneToys(opts = {}) {
       const ownerId = g._remoteOwner;
       if (!ownerId || g === hiddenBin) continue;
       const rp = getPlayerById(ownerId);
-      if (rp && Number.isFinite(rp.x) && Number.isFinite(rp.z)) g.position.set(rp.x, rp.y || 0, rp.z);
+      if (rp && Number.isFinite(rp.x) && Number.isFinite(rp.z)) setWorldPos(g, rp.x, rp.y || 0, rp.z);
     }
 
     if (!hintText) {
@@ -474,7 +489,7 @@ export function createSceneToys(opts = {}) {
     if (msg.ev === 'desk') {
       const list = getDesks();
       const group = list.find((g) => toyId(g) === msg.id) || list.find((g) =>
-        Math.hypot(g.position.x - msg.x, g.position.z - msg.z) < 1.5);
+        Math.hypot(wx(g).x - msg.x, wx(g).z - msg.z) < 1.5);
       if (!group) return;
       const d = group.userData.__desk || {};
       if (msg.on) {
@@ -484,13 +499,13 @@ export function createSceneToys(opts = {}) {
       } else {
         d.carried = false;
         group._remoteOwner = null;
-        if (Number.isFinite(msg.x) && Number.isFinite(msg.z)) group.position.set(msg.x, msg.y || 0, msg.z);
+        if (Number.isFinite(msg.x) && Number.isFinite(msg.z)) setWorldPos(group, msg.x, msg.y || 0, msg.z);
       }
       return;
     }
     const list = msg.ev === 'hydrant' ? getHydrants() : getTrashBins();
     const group = list.find((g) => toyId(g) === msg.id) || list.find((g) =>
-      Math.hypot(g.position.x - msg.x, g.position.z - msg.z) < 1.5);
+      Math.hypot(wx(g).x - msg.x, wx(g).z - msg.z) < 1.5);
     if (!group) return;
     if (msg.ev === 'hydrant') {
       if (msg.on) {
