@@ -2254,10 +2254,13 @@ export class Game {
         break;
       }
       case 'patrolEscape': {
-        // 成功甩掉老师：服务端已权威降一级，这里同步本地星级 + 提示
+        // 成功甩掉老师：服务端已权威清星，本地立即清星级 + 清老师渲染 + 提示
         if (msg.id === this.network.selfId) {
-          if (this.schoolNpc) this.schoolNpc.setWant(this.schoolNpc.wantLevel - 1);
-          this._toast('甩掉了老师 · 星级 -1');
+          if (this.schoolNpc) {
+            this.schoolNpc.setWant(0);
+            this.schoolNpc.applyTeacherSnapshot([]); // 立刻消失，不等下一帧快照
+          }
+          this._toast('甩掉了老师 · 星级清零');
         }
         break;
       }
