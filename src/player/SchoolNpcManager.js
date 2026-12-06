@@ -15,10 +15,13 @@ import * as THREE from 'three';
 import { createPlayerModel } from './PlayerModel.js';
 import { enableDynamicLighting } from '../world/Lights.js';
 import { moveSphereWorld } from '../world/collision/worldQuery.js';
+import { instantiate } from '../world/AssetLoader.js';
+import { Config } from '../config.js';
 
 const REACH = 8;          // 交互/扣分距离（米）
 const BUBBLE_REACH = 10;  // 头顶气泡显示距离（米）
 const NPC_RADIUS = 0.38;  // NPC 碰撞半径（米）
+const PATROL_REACH = 30;  // 巡视老师气泡显示距离（米，比学生远，方便看见追捕者）
 
 // 违纪中文名（面板与气泡用）
 export const VIOL_LABEL = { 1: '没戴红领巾', 2: '没戴校卡', 4: '穿奇怪衣服' };
@@ -27,10 +30,12 @@ export class SchoolNpcManager {
   constructor(scene, opts = {}) {
     this.scene = scene;
     this.npcs = new Map();     // id -> { model, viol, x, y, z, target:Vector3, bubble }
+    this.teachers = new Map(); // 巡视老师：id -> { model, x, y, z, target, yaw, bubble }
     this.getPlayer = opts.getPlayer || (() => null);
     this.getColliders = opts.getColliders || (() => []);
     this.onFineResult = opts.onFineResult || (() => {});
     this.sendFine = opts.sendFine || (() => {});
+    this.onTeacherAlert = opts.onTeacherAlert || (() => {});
     this.wantLevel = 0;
     this._miss = new Map();
     this._sel = null;          // 当前靠近的 NPC（面板用）
@@ -105,14 +110,101 @@ export class SchoolNpcManager {
     return sp;
   }
 
+  // 巡视老师气泡：红底白字「老师 · 抓违纪」，让人一眼认出是来抓自己的
+  _makeTeacherBubble() {
+    const cv = typeof document !== 'undefined' && document.createElement
+      ? document.createElement('canvas') : null;
+    if (!cv) return null;
+    cv.width = 256; cv.height = 72;
+    const ctx = cv.getContext('2d');
+    ctx.clearRect(0, 0, 256, 72);
+    ctx.fillStyle = 'rgba(120,18,18,.94)';
+    ctx.beginPath(); ctx.roundRect(4, 4, 248, 56, 12); ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 30px system-ui,"Microsoft YaHei",sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('老师 · 抓违纪', 128, 32);
+    ctx.beginPath(); ctx.moveTo(120, 60); ctx.lineTo(136, 60); ctx.lineTo(128, 70); ctx.fill();
+    const tex = new THREE.CanvasTexture(cv);
+    tex.minFilter = THREE.LinearFilter;
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false }));
+    sp.scale.set(2.8, 0.79, 1);
+    sp.position.y = 2.7;
+    sp.renderOrder = 13;
+    sp.name = 'teacherBubble';
+    sp.visible = false;
+    return sp;
+  }
+
+  _addTeacher(id, data) {
+    if (this.teachers.has(id)) return this.teachers.get(id);
+    // 用现成的老师模型（与传送门 Boss 同一个 teacher.glb），按 BOSS_HEIGHT 归一化。
+    // 加载是异步的：先立一个 group 占位，模型到了再挂进去 —— 避免首帧无模型。
+    const model = new THREE.Group();
+    model.position.set(data.x || 0, data.y || 0, data.z || 0);
+    instantiate(Config.BOSS_MODEL).then((glb) => {
+      const box = new THREE.Box3();
+      glb.traverse((o) => {
+        if (o.isMesh) { o.geometry.computeBoundingBox(); box.expandByObject(o); }
+      });
+      const h = box.max.y - box.min.y;
+      const s = h > 1e-4 ? Config.BOSS_HEIGHT / h : 1;
+      glb.scale.setScalar(s);
+      glb.position.y = -box.min.y * s; // 脚底压到 y=0
+      glb.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+      model.add(glb);
+      enableDynamicLighting(glb); // 模型异步到达，灯光层要在这时候开
+    }).catch((e) => {
+      console.warn('[patrol] 老师模型加载失败，用占位身体:', e);
+      const body = new THREE.Mesh(
+        new THREE.BoxGeometry(0.7, Config.BOSS_HEIGHT, 0.45),
+        new THREE.MeshBasicMaterial({ color: 0xb03a55 }),
+      );
+      body.position.y = Config.BOSS_HEIGHT / 2;
+      model.add(body);
+    });
+    const bubble = this._makeTeacherBubble();
+    if (bubble) model.add(bubble);
+    this.scene.add(model);
+    const t = {
+      id, model, bubble,
+      x: data.x || 0, y: data.y || 0, z: data.z || 0,
+      yaw: data.yaw || 0,
+      target: new THREE.Vector3(data.x || 0, data.y || 0, data.z || 0),
+    };
+    this.teachers.set(id, t);
+    return t;
+  }
+
+  applyTeacherSnapshot(list) {
+    const seen = new Set();
+    for (const d of list || []) {
+      if (!d || !d.id) continue;
+      seen.add(d.id);
+      let t = this.teachers.get(d.id) || this._addTeacher(d.id, d);
+      if (Number.isFinite(d.x) && Number.isFinite(d.z)) {
+        t.x = d.x; t.y = d.y || 0; t.z = d.z;
+        t.target.set(d.x, d.y || 0, d.z);
+      }
+      if (Number.isFinite(d.yaw)) t.yaw = d.yaw;
+    }
+    for (const [id, t] of this.teachers) {
+      if (!seen.has(id)) {
+        this.scene.remove(t.model);
+        this.teachers.delete(id);
+      }
+    }
+  }
+
   add(id, data) {
     if (this.npcs.has(id)) return this.npcs.get(id);
     const viol = data.viol | 0;
     const model = createPlayerModel('', 'boy', '#ffd166');
     model.position.set(data.x || 0, data.y || 0, data.z || 0);
     const acc = this._makeAccessories(viol);
+    acc.name = 'npcAccessories';
     model.add(acc);
-    if (acc.userData.oddClothes) this._rainbow(model);
+    if (acc.userData.oddClothes) { this._rainbow(model); model.userData.oddApplied = true; }
     enableDynamicLighting(model);
     const bubble = this._makeBubble(viol);
     if (bubble) model.add(bubble);
@@ -141,6 +233,24 @@ export class SchoolNpcManager {
         npc.target.set(d.x, d.y || 0, d.z);
       }
       if (Number.isFinite(d.yaw)) npc.yaw = d.yaw;
+      // 违纪状态变了（比如刚被扣分纠正）→ 重建挂件/气泡，让外观跟着快照走
+      const nv = d.viol | 0;
+      if (nv !== npc.viol) {
+        npc.viol = nv;
+        const acc = this._makeAccessories(nv);
+        const old = npc.model.children.find((c) => c.name === 'npcAccessories');
+        if (old) npc.model.remove(old);
+        acc.name = 'npcAccessories';
+        npc.model.add(acc);
+        // 奇装变化需重涂彩虹：简单起见换回基础色（原模型自带贴图色），再从 acc 标记决定
+        if (!npc.model.userData.oddApplied && acc.userData.oddClothes) {
+          this._rainbow(npc.model);
+          npc.model.userData.oddApplied = true;
+        }
+        const nb = this._makeBubble(nv);
+        if (npc.bubble) npc.model.remove(npc.bubble);
+        if (nb) { npc.model.add(nb); npc.bubble = nb; }
+      }
     }
     for (const [id, npc] of this.npcs) {
       if (seen.has(id)) { this._miss.set(id, 0); continue; }
@@ -170,11 +280,28 @@ export class SchoolNpcManager {
           m.position.x = s.x; m.position.z = s.z;
         }
       }
-      m.rotation.y = npc.yaw;
+      // 模型 faceHolder 内已转 180°（student.glb 面朝 +Z，要朝 -Z 移动方向），
+      // 服务端 yaw 是朝 +Z 的方位角 atan2(dx,dz)，这里 +π 才让脸朝前进方向。
+      m.rotation.y = npc.yaw + Math.PI;
       // 头顶气泡：靠近才显示
       if (npc.bubble && p && Number.isFinite(p.x) && Number.isFinite(p.z)) {
         const d = Math.hypot(npc.x - p.x, npc.z - p.z);
         npc.bubble.visible = d < BUBBLE_REACH;
+      }
+    }
+    // 巡视老师：朝服务端权威位置插值 + 靠近才显示气泡（不走场景碰撞，避免卡在建筑外追不到）
+    for (const t of this.teachers.values()) {
+      const m = t.model;
+      m.position.lerp(t.target, Math.min(1, dt * 10));
+      m.rotation.y = t.yaw + Math.PI; // 同学生：faceHolder 内 180°，这里补回来
+      if (t.bubble && p && Number.isFinite(p.x) && Number.isFinite(p.z)) {
+        const td = Math.hypot(t.x - p.x, t.z - p.z);
+        t.bubble.visible = td < PATROL_REACH;
+        // 老师逼近到 18m 内提醒一次（每轮只报一次，避免刷屏）
+        if (td < 18 && !t._alerted) {
+          t._alerted = true;
+          this.onTeacherAlert();
+        } else if (td > 26) t._alerted = false;
       }
     }
   }
@@ -217,7 +344,9 @@ export class SchoolNpcManager {
 
   clear() {
     for (const npc of this.npcs.values()) this.scene.remove(npc.model);
+    for (const t of this.teachers.values()) this.scene.remove(t.model);
     this.npcs.clear();
+    this.teachers.clear();
     this._miss.clear();
     this._sel = null;
   }

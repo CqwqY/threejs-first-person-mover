@@ -413,6 +413,7 @@ export class Game {
       getPlayer: () => this.localState,
       getColliders: () => this.colliders,
       sendFine: (npcId) => { if (this.network) this.network.send({ t: 'fine', npc: npcId }); },
+      onTeacherAlert: () => this._toast('老师来抓违纪学生了 · 快跑'),
       onFineResult: (r) => {
         if (!r) return;
         if (r.ok) {
@@ -2149,6 +2150,7 @@ export class Game {
         this._pendingProps = Array.isArray(msg.props) ? msg.props : [];
         // 学生 NPC：welcome 补发当前列表，别等第一帧快照（否则刚进游戏看到空校园）
         if (this.schoolNpc && Array.isArray(msg.npcs)) this.schoolNpc.applySnapshot(msg.npcs);
+        if (this.schoolNpc && Array.isArray(msg.teachers)) this.schoolNpc.applyTeacherSnapshot(msg.teachers);
         // ⚠ 不读 welcome 的 want：违纪等级条本地攒、退出清零（用户定）
         this.playerManager.setLocal(msg.id);
         // 本地名牌：登录了用昵称，否则游客样式
@@ -2209,6 +2211,7 @@ export class Game {
         if (this.network) this.network.setScope((msg.players || []).map((p) => p.id));
         // 学生 NPC：独立字段，不混进 players（避免破坏快照增量）。对战房服务端不发。
         if (this.schoolNpc && msg.npcs) this.schoolNpc.applySnapshot(msg.npcs);
+        if (this.schoolNpc && msg.teachers) this.schoolNpc.applyTeacherSnapshot(msg.teachers);
         if (!this._trainLocal) {
           // 已直连的玩家交给 P2P 更新，快照里跳过他们（但 applySnapshot 仍会把他们记为「见过」，不会误删）
           this.playerManager.applySnapshot(this._resolveMountedPlayers(msg.players), this._directIds);
@@ -2238,6 +2241,43 @@ export class Game {
           this._lastHitAt = performance.now();
           this._changeHealth(-dmg);
           this._toast('受到 ' + dmg + ' 点伤害');
+        }
+        break;
+      }
+      case 'patrolCatch': {
+        // 被巡视老师抓到（服务端权威）：抬到头顶 → 扣血 → 朝远离老师的方向抛飞
+        if (msg.id === this.network.selfId) {
+          const st = this.localState;
+          const phys = this.localPlayer && this.localPlayer.physics;
+          const tx = Number(msg.x), tz = Number(msg.z);
+          // ⚠ 方向必须在瞬移之前算：瞬移后 st.x===tx，差值恒 0（真 bug，曾导致甩不出去）
+          let dx = st.x - tx, dz = st.z - tz;
+          let len = Math.hypot(dx, dz);
+          if (!Number.isFinite(len) || len < 0.001) {
+            dx = -Math.sin(st.yaw || 0); dz = -Math.cos(st.yaw || 0); // 正前方
+          } else { dx /= len; dz /= len; }
+
+          // ① 抬到老师头顶（先钉住 0.45s，视觉上「被拎起来」）
+          if (Number.isFinite(tx) && Number.isFinite(tz)) {
+            st.x = THREE.MathUtils.clamp(tx, -Config.GROUND_WIDTH / 2, Config.GROUND_WIDTH / 2);
+            st.z = THREE.MathUtils.clamp(tz, -Config.GROUND_DEPTH / 2, Config.GROUND_DEPTH / 2);
+          }
+          st.y = Config.BOSS_HEIGHT + 0.6;
+          if (phys && phys.velocity) phys.velocity.set(0, 0, 0);
+          if (phys) phys.velocityHold = { x: 0, y: 0, z: 0, t: 0.45 }; // 举在空中
+          this._markTeleport();
+          // ② 扣血 + 星级 -1（与服务端降级一致）
+          this._changeHealth(-60);
+          if (this.schoolNpc) this.schoolNpc.setWant(this.schoolNpc.wantLevel - 1);
+          // ③ 0.45s 后甩飞：朝远离老师的方向 + 向上（复用现有速度覆盖机制，时长 1s 足够飞出去）
+          setTimeout(() => {
+            if (this._dead) return; // 期间死了就让重生流程接管
+            const p = this.localPlayer && this.localPlayer.physics;
+            if (!p) return;
+            p.velocityHold = { x: dx * 14, y: 14, z: dz * 14, t: 1.0 };
+            this._toast('被老师扔飞了');
+          }, 450);
+          this._toast('被老师拎起来了 · 血量 -60 · 星级 -1');
         }
         break;
       }
@@ -2991,12 +3031,12 @@ export class Game {
     ov.className = 'kui-panel';
     ov.style.cssText =
       'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:9800;display:none;' +
-      'width:min(360px,88vw);box-sizing:border-box;padding:18px 20px;color:var(--kui-ink,#fff);' +
-      'background:var(--kui-panel,rgba(18,26,40,.96));border:1px solid rgba(255,255,255,.14);' +
+      'width:min(360px,88vw);box-sizing:border-box;padding:18px 20px;color:#fff;' +
+      'background:rgba(18,26,40,.97);border:1px solid rgba(255,255,255,.22);' +
       'border-radius:14px;box-shadow:0 18px 60px rgba(0,0,0,.6);text-align:center;';
     ov.innerHTML =
-      '<div style="font-size:19px;font-weight:800;margin-bottom:10px">学生状况</div>' +
-      '<div data-k="status" style="font-size:15px;line-height:1.6;margin-bottom:16px"></div>' +
+      '<div style="font-size:19px;font-weight:800;margin-bottom:10px;color:#fff">学生状况</div>' +
+      '<div data-k="status" style="font-size:15px;line-height:1.6;margin-bottom:16px;color:#e8edf5"></div>' +
       '<div style="display:flex;gap:10px;justify-content:center">' +
       '<button class="kui-btn kui-btn--primary" data-k="fine" style="flex:1">扣分 (+2学币)</button>' +
       '<button class="kui-btn" data-k="close" style="flex:1">离开</button></div>';

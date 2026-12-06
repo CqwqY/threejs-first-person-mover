@@ -335,6 +335,8 @@ export class Network {
   get assetTag() { return this._assetTag || 'dev'; }
 
   // 告诉网格「我是谁」（收到 welcome 后调用）
+  get selfId() { return this._selfId; }
+
   setSelfId(id) {
     this._selfId = String(id || '');
     if (this._mesh) this._mesh.setSelfId(this._selfId);
