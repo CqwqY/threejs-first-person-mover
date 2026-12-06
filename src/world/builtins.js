@@ -16,6 +16,11 @@ export const ZIPLINE_URL = 'builtin:zipline';
 export const HOOP_URL = 'builtin:hoop';
 export const HYDRANT_URL = 'builtin:hydrant';
 export const TRASHBIN_URL = 'builtin:trashbin';
+export const TRAMPOLINE_URL = 'builtin:trampoline';
+export const DESK_URL = 'builtin:desk';
+export const VENDING_URL = 'builtin:vending';
+export const CAMERA_URL = 'builtin:securitycam';
+export const MONITOR_URL = 'builtin:monitor';
 
 const ZIP_LEN = 15;    // 水平跨距（米）
 const ZIP_HI = 9;      // 近端柱高
@@ -30,7 +35,16 @@ export function getZiplines() {
   }
   return _zips;
 }
-export function clearBuiltinInstances() { _zips.length = 0; _zones.length = 0; _hoops.length = 0; _hydrants.length = 0; _bins.length = 0; }
+const _tramps = [], _desks = [], _vendings = [], _cameras = [], _monitors = [];
+export function clearBuiltinInstances() {
+  _zips.length = 0; _zones.length = 0; _hoops.length = 0; _hydrants.length = 0; _bins.length = 0;
+  _tramps.length = 0; _desks.length = 0; _vendings.length = 0; _cameras.length = 0; _monitors.length = 0;
+}
+export function getTrampolines() { return _tramps; }
+export function getDesks() { return _desks; }
+export function getVendings() { return _vendings; }
+export function getCameras() { return _cameras; }
+export function getMonitors() { return _monitors; }
 
 // 两条线段间最近点投影（纯函数，供运行时定位 + 探针单测）。
 // 返回 { t: 0..1, x,y,z 投影点, dist: 玩家到线段距离 }
@@ -110,6 +124,11 @@ export function createBuiltin(kind) {
   if (kind === 'hoop') return buildHoop();
   if (kind === 'hydrant') return buildHydrant();
   if (kind === 'trashbin') return buildTrashBin();
+  if (kind === 'trampoline') return buildTrampoline();
+  if (kind === 'desk') return buildDesk();
+  if (kind === 'vending') return buildVending();
+  if (kind === 'securitycam') return buildSecurityCam();
+  if (kind === 'monitor') return buildMonitor();
   return new THREE.Group();
 }
 
@@ -335,5 +354,144 @@ function buildTrashBin() {
   g.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
   g.userData.__trashbin = { lid, occupied: false };
   _bins.push(g);
+  return g;
+}
+
+// ---------------------------------------------------------------------------
+// 弹跳垫 / 可搬课桌 / 自动售货机 / 监控摄像头 / 监控终端
+// 约定同上：原点在地面，朝向 -Z，所有运行时字段挂 userData。
+//   弹跳垫：踏板中心 y=0.35、半宽 1.0m；踩上去按落速弹起（Game 端判定）。
+//   课桌：桌面 y=0.76，占地 1.1×0.62m；可抱起跟随玩家（toy 同步 owner）。
+//   售货机：柜体 1.0×2.0×0.7m，屏幕朝 -Z；F 买回血/道具（学币本机扣）。
+//   摄像头：挂在柱顶 y=2.6，镜头朝 -Z，视锥 70°、射程 22m；看到违纪学生涨星。
+//   监控终端：屏幕中心 y=1.5、朝 -Z；F 打开多路监控画面（RenderTarget）。
+// ---------------------------------------------------------------------------
+function buildTrampoline() {
+  const g = new THREE.Group();
+  g.name = '弹跳垫';
+  const frame = new THREE.MeshStandardMaterial({ color: 0x33404a, roughness: 0.5, metalness: 0.6 });
+  const cloth = new THREE.MeshStandardMaterial({ color: 0x2f6b5f, roughness: 0.62, metalness: 0.05,
+    emissive: 0x14332e, emissiveIntensity: 0.35 });
+  const pad = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.0, 0.12, 20), cloth);
+  pad.position.y = 0.35;
+  g.add(pad);
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 0.34, 6), frame);
+    leg.position.set(Math.cos(a) * 0.78, 0.17, Math.sin(a) * 0.78);
+    leg.rotation.z = Math.cos(a) * 0.18;
+    leg.rotation.x = -Math.sin(a) * 0.18;
+    g.add(leg);
+  }
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(1.0, 0.045, 6, 24), frame);
+  ring.position.y = 0.35; ring.rotation.x = Math.PI / 2;
+  g.add(ring);
+  g.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  g.userData.__trampoline = { top: 0.41, radius: 1.0 };
+  _tramps.push(g);
+  return g;
+}
+
+function buildDesk() {
+  const g = new THREE.Group();
+  g.name = '课桌';
+  const wood = new THREE.MeshStandardMaterial({ color: 0x8a6a45, roughness: 0.82 });
+  const metal = new THREE.MeshStandardMaterial({ color: 0x55606a, roughness: 0.6, metalness: 0.4 });
+  const top = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.07, 0.62), wood);
+  top.position.y = 0.74;
+  g.add(top);
+  for (const x of [-0.48, 0.48]) for (const z of [-0.25, 0.25]) {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.71, 6), metal);
+    leg.position.set(x, 0.355, z);
+    g.add(leg);
+  }
+  const shelf = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.03, 0.5), wood);
+  shelf.position.y = 0.3;
+  g.add(shelf);
+  g.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  g.userData.__desk = { carried: false };
+  _desks.push(g);
+  return g;
+}
+
+function buildVending() {
+  const g = new THREE.Group();
+  g.name = '自动售货机';
+  const shell = new THREE.MeshStandardMaterial({ color: 0x1b4a7a, roughness: 0.45, metalness: 0.35 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x122c47, roughness: 0.7 });
+  const body = new THREE.Mesh(new THREE.BoxGeometry(1.0, 2.0, 0.7), shell);
+  body.position.y = 1.0;
+  g.add(body);
+  // 屏幕朝 -Z，发光青蓝；运行时可换色表示"可购买/学币不足"
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.74, 0.52), new THREE.MeshBasicMaterial({ color: 0x35c8ff }));
+  screen.position.set(0, 1.55, -0.356);
+  g.add(screen);
+  const glass = new THREE.Mesh(new THREE.PlaneGeometry(0.78, 0.92), new THREE.MeshStandardMaterial({
+    color: 0x9fd8ff, transparent: true, opacity: 0.28, roughness: 0.15, metalness: 0.1,
+  }));
+  glass.position.set(0, 0.78, -0.356);
+  g.add(glass);
+  // 货物格子（纯装饰）
+  const goodsMat = new THREE.MeshStandardMaterial({ color: 0xff7b5b, roughness: 0.55 });
+  const drinkMat = new THREE.MeshStandardMaterial({ color: 0xffd05b, roughness: 0.4 });
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) {
+    const item = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.22, 0.06), (r + c) % 2 ? goodsMat : drinkMat);
+    item.position.set(-0.26 + c * 0.26, 1.05 - r * 0.27, -0.3);
+    g.add(item);
+  }
+  const slot = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.12, 0.04), dark);
+  slot.position.set(0, 0.22, -0.36);
+  g.add(slot);
+  g.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  g.userData.__vending = { screen, price: 30, heal: 40 };
+  _vendings.push(g);
+  return g;
+}
+
+function buildSecurityCam() {
+  const g = new THREE.Group();
+  g.name = '监控摄像头';
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0x66727e, roughness: 0.55, metalness: 0.55 });
+  const camMat = new THREE.MeshStandardMaterial({ color: 0xd8dde3, roughness: 0.5 });
+  const lensMat = new THREE.MeshStandardMaterial({ color: 0x1a1d22, roughness: 0.25, metalness: 0.7,
+    emissive: 0x220000, emissiveIntensity: 0.4 });
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 2.6, 8), poleMat);
+  pole.position.y = 1.3;
+  g.add(pole);
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.09, 0.5), poleMat);
+  arm.position.set(0, 2.55, -0.22);
+  g.add(arm);
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.2, 0.42), camMat);
+  head.position.set(0, 2.5, -0.48);
+  g.add(head);
+  const lens = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 8), lensMat);
+  lens.position.set(0, 2.5, -0.7);
+  g.add(lens);
+  g.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  g.userData.__securitycam = { lens: new THREE.Vector3(0, 2.5, -0.7), range: 22, fov: 70 };
+  _cameras.push(g);
+  return g;
+}
+
+function buildMonitor() {
+  const g = new THREE.Group();
+  g.name = '监控终端';
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x2a333d, roughness: 0.6, metalness: 0.25 });
+  const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 0.1, 12), bodyMat);
+  stand.position.y = 0.05;
+  g.add(stand);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.7, 8), bodyMat);
+  neck.position.y = 0.42;
+  g.add(neck);
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.94, 0.12), bodyMat);
+  frame.position.y = 1.15;
+  g.add(frame);
+  // 屏幕：运行时贴 WebGLRenderTarget 的画面（初始为暗蓝）
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(1.32, 0.81), new THREE.MeshBasicMaterial({ color: 0x0b2233 }));
+  screen.position.set(0, 1.15, -0.065);
+  g.add(screen);
+  g.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  g.userData.__monitor = { screen };
+  _monitors.push(g);
   return g;
 }

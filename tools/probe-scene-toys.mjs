@@ -62,9 +62,9 @@ ok(toys2.eyeHeight(1.7) === 1.7, '出来恢复眼高');
 console.log('\n== Game 接线 ==');
 const g = src('../src/core/Game.js');
 ok(/createSceneToys\(/.test(g), 'Game 创建 toys');
-ok(/this\.toys\.interact\(\)/.test(g), 'F 键分派调用 toys');
+ok(/this\.toys\.interact\(this\._monitorCtx\)/.test(g), 'F 键分派调用 toys（含监控画面 ctx）');
 ok(/this\.toys\.update\(dt\)/.test(g), '主循环每帧推进 toys');
-ok(/退出玩具/.test(g) && /拉水管/.test(g) && /藏进桶/.test(g), '标准互动按钮接入');
+ok(/退出玩具|关闭监控/.test(g) && /this\.toys\.getHint\(\)/.test(g) && /this\.toys\.interact\(this\._monitorCtx\)/.test(g), '标准互动按钮接入（动态提示）');
 
 console.log('\n结果: ' + pass + ' pass, ' + fail + ' fail');
 if (fail) process.exit(1);

@@ -457,6 +457,19 @@ export class Game {
         const rp = this.playerManager.players.get(id);
         return rp ? rp.state : null;
       },
+      renderer: this.renderer,
+      getNpcs: () => this.schoolNpc ? [...this.schoolNpc.npcs.values()] : [],
+      onWitness: (npcId) => { // 摄像头目击违纪：本地涨一星（上限由 setWant 钳制）
+        if (this.schoolNpc && this.schoolNpc.wantLevel < 4) {
+          this.schoolNpc.setWant(this.schoolNpc.wantLevel + 1);
+          this._toast('监控摄像头拍到违纪 · 通缉星级 +1');
+        }
+      },
+      addCoins: (profile, n) => addCoins(profile, n),
+      heal: (n) => this._changeHealth(n),
+      getHealth: () => this.localState && this.localState.health,
+      getProfile: () => this._profile,
+      sendHurtNpc: (npc, damage) => { if (this.network) this.network.sendHurtNpc(npc, damage); },
     });
 
     // ---- 地图索引追踪（I 键）：索引非平地楼房 + 俯视平面地图，为 NPC 寻路留数据 ----
@@ -866,6 +879,7 @@ export class Game {
     this._fineHint = this._createFineHint(); // 靠近学生 NPC 的「扣分」按钮（手机端必用，PC 也可点）
     this._aimNpcHint = this._createAimNpcHint(); // PC 准星指着学生时的信息提示（独占，不叠加按钮）
     this._npcPanel = this._createNpcPanel(); // 学生状况面板（F 打开）
+    this._monitorPanel = this._createMonitorPanel(); // 监控终端画面（F 打开）
     // 「拾取」按钮：走到别人（或自己）丢在地上的物品旁边就冒出来，手机点它 / PC 按 E 都能捡
     this._pickupHint = this._createPickupHint();
     // PC：靠近掉落物时按 E 拾取（鼠标被指针锁定，点不到 DOM 按钮）
@@ -1044,6 +1058,8 @@ export class Game {
         this.schoolNpc.tryFine();
         return;
       }
+      // 抱着课桌时左键砸人（优先于枪/踢道具）
+      if (this.toys && this.toys.smash()) return;
       if (this._gatlingOn) { this._gatlingHeld = true; return; }
       if (this._ctrlOn) { this._fireCtrlGun(); return; }
       if (this._tryKickProp()) return; // 准星对着物理道具时，左键优先踢它
@@ -3173,6 +3189,35 @@ export class Game {
     const on = show === undefined ? this._npcPanel.style.display === 'none' : !!show;
     this._npcPanel.style.display = on ? 'block' : 'none';
     if (on && info) this._npcPanel.querySelector('[data-k=status]').textContent = info.status || '';
+  }
+
+  // 监控终端画面：4 路摄像头拼图（Toys.renderMonitor 每 0.2s 写一次这个 canvas）。
+  _createMonitorPanel() {
+    const ov = document.createElement('div');
+    ov.className = 'kui-panel';
+    ov.style.cssText =
+      'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:9800;display:none;' +
+      'width:min(720px,92vw);box-sizing:border-box;padding:14px 16px;color:#fff;' +
+      'background:rgba(12,20,32,.98);border:1px solid rgba(120,200,255,.35);' +
+      'border-radius:12px;box-shadow:0 18px 60px rgba(0,0,0,.7);text-align:center;';
+    ov.innerHTML =
+      '<div style="font-size:16px;font-weight:800;margin-bottom:10px;color:#8fd8ff">校园监控终端 · 最近 4 路</div>' +
+      '<canvas data-k="feed" width="640" height="400" style="width:100%;height:auto;display:block;' +
+      'background:#0a1520;border:1px solid rgba(120,200,255,.25);border-radius:6px"></canvas>' +
+      '<button class="kui-btn" data-k="close" style="margin-top:12px;width:100%">关闭监控（F）</button>';
+    ov.querySelector('[data-k=close]').addEventListener('pointerdown', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      this._closeMonitor();
+    });
+    document.body.appendChild(ov);
+    this._monitorCanvas = ov.querySelector('[data-k=feed]');
+    this._monitorCtx = this._monitorCanvas.getContext('2d', { alpha: false });
+    return ov;
+  }
+  _closeMonitor() {
+    if (!this._monitorPanel) return;
+    this._monitorPanel.style.display = 'none';
+    if (this.toys) this.toys.closeMonitor();
   }
 
   // GTA 式违纪星：直接画在 UI 血条上方的星行（本地攒、退出清零）。
@@ -8044,8 +8089,8 @@ export class Game {
   _interactKey() {
     if (this._soul || this._dead) return;
     // 学生状况面板已移除：扣分走左键（PC）/蓝色按钮（手机），F 交还给场景互动。
-    // 0) 场景玩具：喷水/藏桶时优先退出，靠近时开启（消火栓/垃圾桶）
-    if (this.toys && this.toys.interact()) return;
+    // 0) 场景玩具：监控面板/喷水/藏桶/抱桌时优先退出，靠近时开启（5 类交互物）
+    if (this.toys && this.toys.interact(this._monitorCtx)) return;
     // 1) 挂在索上：这一下是松手
     if (this._zip) { this._exitZipline(); return; }
     // 2) 锁在球里：这一下是出来
@@ -8200,11 +8245,13 @@ export class Game {
       }
     }
     // 场景玩具：F 分派的最优先项，按钮也排最前（喷水/藏桶时显示退出）
-    if (this.toys && this.toys.isActive()) out.push(markF({ text: '退出玩具', fn: () => this.toys.interact() }));
+    if (this.toys && this.toys.isActive()) out.push(markF({ text: this.toys.isMonitorOpen() ? '关闭监控' : '退出玩具', fn: () => this.toys.interact(this._monitorCtx) }));
     else if (this.toys) {
       const hint = this.toys.getHint();
-      if (hint === 'F 拉出水管喷水') out.push(markF({ text: '拉水管', fn: () => this.toys.interact() }));
-      else if (hint === 'F 藏进垃圾桶') out.push(markF({ text: '藏进桶', fn: () => this.toys.interact() }));
+      if (hint && hint.indexOf('F ') === 0) {
+        const label = hint.slice(2).split('（')[0];
+        out.push(markF({ text: label, fn: () => this.toys.interact(this._monitorCtx) }));
+      }
     }
     const tab = this._zoneTabActive;
     if (tab && tab.event) out.push(markF({ text: tab.text || '互动', fn: () => this._fireZoneTab() }));
@@ -8925,7 +8972,14 @@ export class Game {
     //   玩家本帧解算才能用上「门现在的位置」（放在后面会慢一帧，快速升降/关门时会出现穿模）。
     updateSceneMovers(dt);
     // 场景玩具：先算喷水冲走（写 velocityHold），本帧玩家物理就能用上
-    if (this.toys) this.toys.update(dt);
+    if (this.toys) {
+      this.toys.update(dt);
+      // 监控面板 DOM 与 Toys 内部状态同步（F 键/按钮/失能清理都能正确显隐）
+      const open = this.toys.isMonitorOpen();
+      if (this._monitorPanel && (this._monitorPanel.style.display === 'none') === open) {
+        this._monitorPanel.style.display = open ? 'block' : 'none';
+      }
+    }
     // 每 3s 上报一次运动器全量姿态。服务端只放行房间内编号最小的那条并广播全房间，
     // 后进来的人因此能对齐已升起的平台，长期漂移也被周期性校正。
     // 事件同步负责「什么时候动」，快照负责「现在在哪」——两者缺一不可。

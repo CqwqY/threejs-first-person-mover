@@ -114,6 +114,13 @@ const LIBRARY = [
   // 场景玩具：消火栓（拉水管喷水冲人）/ 垃圾桶（钻进去移动）
   { label: '消火栓', url: 'builtin:hydrant' },
   { label: '垃圾桶', url: 'builtin:trashbin' },
+  // 场景交互物：弹跳垫（踩上去弹飞）/ 可搬课桌（F 抱起、左键砸人）/ 自动售货机（学币换血）
+  // 监控摄像头（看到违纪涨星）/ 监控终端（F 查看多路画面）
+  { label: '弹跳垫', url: 'builtin:trampoline' },
+  { label: '课桌', url: 'builtin:desk' },
+  { label: '自动售货机', url: 'builtin:vending' },
+  { label: '监控摄像头', url: 'builtin:securitycam' },
+  { label: '监控终端', url: 'builtin:monitor' },
   ...[
     'building-small-a.glb', 'building-small-b.glb', 'building-small-c.glb', 'building-small-d.glb',
     'building-garage.glb', 'watertower.glb', 'fountain.glb', 'bench.glb', 'lamp.glb', 'tree.glb', 'bush.glb',
@@ -124,6 +131,11 @@ const ZONE_URL = 'builtin:zone';
 const HOOP_URL = 'builtin:hoop';
 const HYDRANT_URL = 'builtin:hydrant';
 const TRASHBIN_URL = 'builtin:trashbin';
+const TRAMPOLINE_URL = 'builtin:trampoline';
+const DESK_URL = 'builtin:desk';
+const VENDING_URL = 'builtin:vending';
+const CAMERA_URL = 'builtin:securitycam';
+const MONITOR_URL = 'builtin:monitor';
 
 // 已导入模型（存进游戏 assets 目录），持久化在 localStorage
 const IMPORT_KEY = 'city.builder.imports.v1';

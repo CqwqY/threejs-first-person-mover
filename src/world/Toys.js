@@ -7,22 +7,42 @@
 //   · F 交互由 Game._interactKey() 调 interact()，返回 true 表示已消费该次按键。
 //   · 全部状态字段构造期给初值（静默失效 #2：累加字段未初始化 → NaN 恒 false）。
 import * as THREE from 'three';
-import { getHydrants, getTrashBins } from './builtins.js';
+import { getHydrants, getTrashBins, getTrampolines, getDesks, getVendings, getCameras, getMonitors } from './builtins.js';
+import { Config } from '../config.js';
 
 const SPRAY_LEN = 9;        // 水柱长度（米）
 const SPRAY_RADIUS = 0.75;  // 水柱命中半径（米）
 const FLOW_SPEED = 9;       // 冲走速度（米/秒）
 const REACH = 3.2;          // 交互距离（米）
 const BIN_R = 0.9;          // 垃圾桶交互半径
+const CAM_RANGE = 22;       // 监控摄像头射程（米）
+const CAM_FOV_COS = 0.66;   // 视锥半角 cos ≈ 49°（70° 全角）
+const MONITOR_RT_W = 320, MONITOR_RT_H = 200; // 监控画面 RT 尺寸（4 路拼一张）
+const MONITOR_REFRESH = 0.25; // 监控画面单路刷新间隔（秒）：4 路轮转，一圈 1s 才读回一次像素
 
 export function createSceneToys(opts = {}) {
   const { scene, getPlayer = () => null, getPhysics = () => null,
     getCamera = () => null, onToast = () => {}, isEnabled = () => true,
-    sendToy = () => {}, getPlayerById = () => null } = opts;
+    sendToy = () => {}, getPlayerById = () => null,
+    renderer = null, getNpcs = () => [], onWitness = () => {},
+    addCoins = () => 0, heal = () => {}, getProfile = () => null,
+    getHealth = () => 100, sendHurtNpc = () => {} } = opts;
 
   let activeHydrant = null;  // { group, mesh, dir:Vector3, origin:Vector3, t:Number }
   let hiddenBin = null;      // 藏身中的垃圾桶 group
   let hintText = '';
+  let carriedDesk = null;    // 抱起的课桌 group（跟随玩家）
+  let monitorOpen = false;   // 监控面板是否打开
+  let monitorRT = null;      // 4 路画面 RT
+  let monitorCtx = null;     // 面板 canvas 2D context（Game 提供）
+  let monitorT = 0;          // 画面刷新计时
+  let monitorCamIdx = 0;     // 轮转中的摄像头序号
+  let monitorPaints = 0;     // 已画过的路数（满 4 才 readPixels）
+  const camSeen = new Map(); // camId:npcId -> 上次告警时刻（防每帧涨星）
+  const _camMatrix = new THREE.Matrix4();
+  const _camQuat = new THREE.Quaternion();
+  const _camPos = new THREE.Vector3();
+  const _np = new THREE.Vector3();
 
   // 水柱视觉：一根半透明圆柱 + 若干水滴粒子（点精灵），都挂在场景上，关水时移除
   function makeSpray(origin, dir) {
@@ -69,10 +89,33 @@ export function createSceneToys(opts = {}) {
     return best;
   }
 
+  function nearestBy(list, dataKey, radius, skipOccupied) {
+    const p = getPlayer();
+    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.z)) return null;
+    let best = null, bd = radius;
+    for (const g of list()) {
+      const d = dataKey ? g.userData[dataKey] : null;
+      if (skipOccupied && d && d.occupied) continue;
+      const dist = Math.hypot(g.position.x - p.x, g.position.z - p.z);
+      if (dist < bd) { bd = dist; best = g; }
+    }
+    return best;
+  }
+  function nearestTrampoline() { return nearestBy(getTrampolines, '__trampoline', REACH, false); }
+  function nearestDesk() {
+    if (carriedDesk) return null;
+    return nearestBy(getDesks, '__desk', REACH + 0.4, false);
+  }
+  function nearestVending() { return nearestBy(getVendings, '__vending', REACH, false); }
+  function nearestMonitor() { return nearestBy(getMonitors, '__monitor', REACH, false); }
+
   // 物件 id 用格子坐标哈希：两端对同一个 placed 物件算出的 id 必然一致（无需存服务端场景 id）。
   function toyId(group) {
     const x = Math.round(group.position.x * 10), z = Math.round(group.position.z * 10);
-    return (group.userData.__hydrant ? 'h' : 'b') + '_' + x + '_' + z;
+    if (group.userData.__hydrant) return 'h_' + x + '_' + z;
+    if (group.userData.__trashbin) return 'b_' + x + '_' + z;
+    if (group.userData.__desk) return 'd_' + x + '_' + z;
+    return 'x_' + x + '_' + z;
   }
   function selfOwner() {
     const p = getPlayer();
@@ -127,21 +170,242 @@ export function createSceneToys(opts = {}) {
     }
   }
 
-  // F 交互：优先级 被冲水时退出 > 藏桶中退出 > 消火栓开/关 > 垃圾桶钻入
-  function interact() {
+  // ---- 可搬课桌：抱起跟随玩家、放下固定、左键砸人 ----
+  function carryDesk(group, remote) {
+    if (carriedDesk) return;
+    carriedDesk = group;
+    const d = group.userData.__desk || {};
+    d.carried = true;
+    if (!remote) {
+      sendToy('desk', { id: toyId(group), on: 1, owner: selfOwner(), x: group.position.x, y: group.position.y, z: group.position.z });
+      onToast('抱起课桌 · 左键砸人 / F 放下');
+    }
+  }
+  function dropDesk(remote) {
+    if (!carriedDesk) return;
+    const g = carriedDesk;
+    const d = g.userData.__desk || {};
+    d.carried = false;
+    carriedDesk = null;
+    if (!remote) {
+      sendToy('desk', { id: toyId(g), on: 0, owner: selfOwner(), x: g.position.x, y: g.position.y, z: g.position.z });
+      onToast('放下课桌');
+    }
+  }
+  // 左键砸人：抱桌时消费该次点击，朝视线方向砸最近学生（3m 内）
+  function smash() {
+    if (!isEnabled() || !carriedDesk) return false;
+    const p = getPlayer();
+    const cam = getCamera();
+    if (!p || !cam) return false;
+    const dir = cam.getWorldDirection(new THREE.Vector3());
+    dir.y = 0; dir.normalize();
+    let best = null, bd = 3.4;
+    for (const npc of getNpcs()) {
+      const dx = npc.x - p.x, dz = npc.z - p.z;
+      const d = Math.hypot(dx, dz);
+      if (d > bd || d < 0.01) continue;
+      if ((dx / d) * dir.x + (dz / d) * dir.z < 0.35) continue; // 视野前方 70°
+      bd = d; best = npc;
+    }
+    if (!best) { onToast('课桌砸空了（朝学生砸）'); return true; }
+    sendHurtNpc(best, 35);
+    onToast('课桌砸中学生 · 违纪 +1');
+    return true;
+  }
+
+  // ---- 自动售货机：本机扣学币、回血（服务端不模拟钱包，学币本来就是本地存档）----
+  function buyFromVending(group) {
+    const d = group.userData.__vending || {};
+    const price = Number(d.price) || 30, healAmount = Number(d.heal) || 40;
+    const before = addCoins(getProfile(), 0);
+    if (before < price) { onToast('学币不足（还差 ' + (price - before) + '）'); return true; }
+    if (Number(opts.getHealth && opts.getHealth()) >= 100) { onToast('血量已满，不用买饮料'); return true; }
+    addCoins(getProfile(), -price);
+    heal(healAmount);
+    if (d.screen) {
+      const old = d.screen.material.color.getHex();
+      d.screen.material.color.setHex(0x5bff9a);
+      setTimeout(() => { if (d.screen) d.screen.material.color.setHex(old); }, 450);
+    }
+    onToast('买下饮料 · 血量 +' + healAmount + '（-' + price + ' 学币）');
+    return true;
+  }
+
+  // ---- 监控：摄像头看到违纪学生 → 涨星；终端 F 打开多路画面 ----
+  function cameraSees(group, npc) {
+    group.updateWorldMatrix(true, false);
+    _camMatrix.copy(group.matrixWorld);
+    _camPos.setFromMatrixPosition(_camMatrix);
+    _camQuat.setFromRotationMatrix(_camMatrix);
+    const lens = (group.userData.__securitycam || {}).lens;
+    if (lens) _np.copy(lens).applyMatrix4(_camMatrix); else _np.copy(_camPos);
+    const dx = npc.x - _np.x, dy = (npc.y || 1) - _np.y, dz = npc.z - _np.z;
+    const d = Math.hypot(dx, dy, dz);
+    if (d > CAM_RANGE || d < 0.01) return false;
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(_camQuat);
+    return (dx * forward.x + dy * forward.y + dz * forward.z) / d > CAM_FOV_COS;
+  }
+  function updateCameras(now) {
+    const cams = getCameras();
+    if (!cams.length) return;
+    const npcs = getNpcs() || [];
+    for (const cam of cams) {
+      const camId = toyId(cam);
+      for (const npc of npcs) {
+        if (!npc.viol) continue;
+        if (!cameraSees(cam, npc)) continue;
+        const key = camId + ':' + npc.id;
+        const last = camSeen.get(key) || 0;
+        if (now - last < 8000) continue; // 同一学生同一摄像头 8s 只报一次
+        camSeen.set(key, now);
+        onWitness(npc.id);
+      }
+    }
+    if (camSeen.size > 128) { // 防无限增长：丢最早的一批
+      const keys = [...camSeen.keys()].sort((a, b) => camSeen.get(a) - camSeen.get(b));
+      for (let i = 0; i < 32; i++) camSeen.delete(keys[i]);
+    }
+  }
+
+  function openMonitor(ctx) {
+    if (!renderer || !ctx) { onToast('监控画面不可用（渲染器未就绪）'); return; }
+    monitorOpen = true;
+    monitorCtx = ctx;
+    if (!monitorRT) monitorRT = new THREE.WebGLRenderTarget(MONITOR_RT_W * 2, MONITOR_RT_H * 2, {
+      minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true,
+    });
+    monitorCamIdx = 0; monitorPaints = 0; monitorT = 0;
+    renderMonitor(0, true);
+    onToast('监控终端已打开 · 显示最近 4 路摄像头（F 关闭）');
+  }
+  function closeMonitor() { monitorOpen = false; monitorCtx = null; }
+  // 4 路摄像头拼图。GT640 弱机不能每 0.2s 渲染 4 趟全场景 → 改为单路轮转：
+  // 每 0.25s 只渲染 1 路到 RT 对应象限，满 4 路再 readPixels 一次（约 1s 刷新整屏）。
+  // ⚠ 恢复 scissor / viewport / renderTarget / clearColor，绝不污染主渲染与遥测统计。
+  function renderMonitor(dt, force) {
+    if (!monitorOpen || !monitorCtx || !renderer || !monitorRT) return;
+    monitorT += dt;
+    if (!force && monitorT < MONITOR_REFRESH) return;
+    monitorT = 0;
+    const cams = getCameras().slice(0, 4);
+    const w = MONITOR_RT_W, h = MONITOR_RT_H;
+    const i = monitorCamIdx % 4;
+    const ox = (i % 2) * w, oy = (i < 2 ? h : 0); // GL 原点在左下
+    const prevTarget = renderer.getRenderTarget();
+    const prevClear = renderer.getClearColor(new THREE.Color()).clone();
+    const prevAlpha = renderer.getClearAlpha();
+    const tmpCam = new THREE.PerspectiveCamera(70, w / h, 0.1, CAM_RANGE);
+    renderer.setRenderTarget(monitorRT);
+    renderer.setViewport(ox, oy, w, h);
+    renderer.setScissor(ox, oy, w, h);
+    renderer.setScissorTest(true);
+    renderer.setClearColor(0x08131e, 1);
+    renderer.clear(true, true, false); // 只清当前象限的颜色/深度
+    const cam = cams[i];
+    if (cam) {
+      cam.updateWorldMatrix(true, false);
+      const lens = (cam.userData.__securitycam || {}).lens || new THREE.Vector3(0, 2.5, -0.7);
+      tmpCam.position.copy(lens).applyMatrix4(cam.matrixWorld);
+      tmpCam.quaternion.setFromRotationMatrix(cam.matrixWorld);
+      tmpCam.updateMatrixWorld();
+      renderer.render(scene, tmpCam);
+    }
+    renderer.setScissorTest(false);
+    renderer.setRenderTarget(prevTarget);
+    renderer.setViewport(0, 0, renderer.domElement.width, renderer.domElement.height);
+    renderer.setClearColor(prevClear, prevAlpha);
+
+    monitorCamIdx++;
+    monitorPaints++;
+    if (!force && monitorPaints < 4 && cams.length > 1) return; // 未画满一圈：暂不读回
+    monitorPaints = 0;
+
+    // WebGL 左下原点 → canvas 左上原点：逐行翻转
+    const buf = new Uint8Array(monitorRT.width * monitorRT.height * 4);
+    renderer.readRenderTargetPixels(monitorRT, 0, 0, monitorRT.width, monitorRT.height, buf);
+    const img = monitorCtx.createImageData(monitorRT.width, monitorRT.height);
+    const row = monitorRT.width * 4;
+    for (let y = 0; y < monitorRT.height; y++) {
+      const src = (monitorRT.height - 1 - y) * row;
+      img.data.set(buf.subarray(src, src + row), y * row);
+    }
+    monitorCtx.putImageData(img, 0, 0);
+  }
+
+  // F 交互：优先级 监控面板关闭 > 被冲水时退出 > 藏桶中退出 > 抱桌放下
+  //         > 售货机 > 弹跳垫(无操作) > 消火栓 > 垃圾桶 > 课桌 > 终端
+  function interact(ctx) {
     if (!isEnabled()) return false;
+    if (monitorOpen) { closeMonitor(); return true; }
     if (activeHydrant) { stopSpray(); onToast('水龙头已关闭'); return true; }
     if (hiddenBin) { exitBin(); return true; }
+    if (carriedDesk) { dropDesk(); return true; }
+    const v = nearestVending();
+    if (v) return buyFromVending(v);
+    const m = nearestMonitor();
+    if (m) { openMonitor(ctx); return true; }
     const h = nearestHydrant();
     if (h) { startSpray(h); return true; }
     const b = nearestBin();
     if (b) { enterBin(b); return true; }
+    const d = nearestDesk();
+    if (d) { carryDesk(d); return true; }
     return false;
   }
 
   function update(dt) {
     hintText = '';
-    if (!isEnabled()) { if (activeHydrant) stopSpray(); if (hiddenBin) exitBin(); return; }
+    if (!isEnabled()) {
+      if (activeHydrant) stopSpray(); if (hiddenBin) exitBin(); if (carriedDesk) dropDesk();
+      if (monitorOpen) closeMonitor();
+      return;
+    }
+
+    // 弹跳垫：脚底落在踏板范围内且在下落 → 按落速弹起（复用 PROP_TRAMP_* 常量）
+    const p = getPlayer();
+    const phys = getPhysics();
+    if (p && phys && Number.isFinite(p.x) && Number.isFinite(p.z)) {
+      const feet = (p.y || 0) - Config.PLAYER_HEIGHT;
+      const vy = phys.velocity ? phys.velocity.y : 0;
+      if (vy < -0.4) for (const pad of getTrampolines()) {
+        const d = pad.userData.__trampoline || {};
+        const top = (d.top || 0.41) + (pad.position.y || 0);
+        const r = (d.radius || 1) * (pad.scale.x || 1);
+        if (Math.abs(p.x - pad.position.x) > r + 0.3) continue;
+        if (Math.abs(p.z - pad.position.z) > r + 0.3) continue;
+        if (feet > top + 0.55 || feet < top - 0.9) continue;
+        const boost = Math.min(Config.PROP_TRAMP_MAX,
+          Math.max(Config.PROP_TRAMP_MIN, Math.abs(vy) * Config.PROP_TRAMP_BOOST));
+        phys.velocityHold = { x: null, y: boost, z: null, t: 0.14 };
+        hintText = '弹跳垫 · 起跳';
+        break;
+      }
+    }
+
+    // 课桌跟随玩家：抱起时放到身前 1.1m（保留玩家移动/物理，桌子是视觉）
+    if (carriedDesk && p && Number.isFinite(p.x)) {
+      const cam = getCamera();
+      let dx = 0, dz = -1;
+      if (cam) { const dir = cam.getWorldDirection(new THREE.Vector3()); dx = dir.x; dz = dir.z; }
+      const len = Math.hypot(dx, dz) || 1;
+      carriedDesk.position.set(p.x + (dx / len) * 1.1, (p.y || 0) - Config.PLAYER_HEIGHT, p.z + (dz / len) * 1.1);
+      if (carriedDesk.userData.__desk) carriedDesk.userData.__desk.carried = true;
+      hintText = '抱着课桌 · 左键砸人 / F 放下';
+    }
+
+    // 别人抱起的课桌：跟随那个玩家
+    for (const g of getDesks()) {
+      const ownerId = g._remoteOwner;
+      if (!ownerId || g === carriedDesk) continue;
+      const rp = getPlayerById(ownerId);
+      if (rp && Number.isFinite(rp.x) && Number.isFinite(rp.z)) {
+        g.position.set(rp.x - 1.1, (rp.y || 0) - Config.PLAYER_HEIGHT, rp.z);
+      }
+    }
+
+    updateCameras(performance.now() / 1000);
+    if (monitorOpen) renderMonitor(dt, false);
 
     if (activeHydrant) {
       const m = activeHydrant.mesh;
@@ -193,8 +457,12 @@ export function createSceneToys(opts = {}) {
     }
 
     if (!hintText) {
-      if (nearestHydrant()) hintText = 'F 拉出水管喷水';
+      if (nearestVending()) hintText = 'F 自动售货机（30 学币 · 回血 40）';
+      else if (nearestMonitor()) hintText = 'F 查看监控画面';
+      else if (nearestHydrant()) hintText = 'F 拉出水管喷水';
       else if (nearestBin()) hintText = 'F 藏进垃圾桶';
+      else if (nearestDesk()) hintText = 'F 抱起课桌';
+      else if (nearestTrampoline()) hintText = '踩上弹跳垫可弹飞';
     }
   }
 
@@ -202,7 +470,24 @@ export function createSceneToys(opts = {}) {
   // 远端激活只做视觉（水流/盖子），不抢本机 F 交互状态：
   // 别人藏进的桶我们把它标记占用，避免本机也钻进去。
   function applyRemote(msg) {
-    if (!msg || (msg.ev !== 'hydrant' && msg.ev !== 'bin')) return;
+    if (!msg || (msg.ev !== 'hydrant' && msg.ev !== 'bin' && msg.ev !== 'desk')) return;
+    if (msg.ev === 'desk') {
+      const list = getDesks();
+      const group = list.find((g) => toyId(g) === msg.id) || list.find((g) =>
+        Math.hypot(g.position.x - msg.x, g.position.z - msg.z) < 1.5);
+      if (!group) return;
+      const d = group.userData.__desk || {};
+      if (msg.on) {
+        if (carriedDesk === group) return;
+        d.carried = true;
+        if (msg.owner && selfOwner() !== msg.owner) group._remoteOwner = msg.owner;
+      } else {
+        d.carried = false;
+        group._remoteOwner = null;
+        if (Number.isFinite(msg.x) && Number.isFinite(msg.z)) group.position.set(msg.x, msg.y || 0, msg.z);
+      }
+      return;
+    }
     const list = msg.ev === 'hydrant' ? getHydrants() : getTrashBins();
     const group = list.find((g) => toyId(g) === msg.id) || list.find((g) =>
       Math.hypot(g.position.x - msg.x, g.position.z - msg.z) < 1.5);
@@ -245,8 +530,13 @@ export function createSceneToys(opts = {}) {
     return hiddenBin ? Math.min(defaultHeight, 0.78) : defaultHeight;
   }
 
-  function clear() { stopSpray(true); exitBin(true); }
-  function isActive() { return !!(activeHydrant || hiddenBin); }
+  function clear() {
+    stopSpray(true); exitBin(true); dropDesk(true); closeMonitor();
+    if (monitorRT) { monitorRT.dispose(); monitorRT = null; }
+    camSeen.clear();
+  }
+  function isActive() { return !!(activeHydrant || hiddenBin || carriedDesk || monitorOpen); }
   function getHint() { return hintText; }
-  return { update, interact, clear, isActive, getHint, eyeHeight, applyRemote };
+  return { update, interact, smash, clear, isActive, getHint, eyeHeight, applyRemote,
+    openMonitor, closeMonitor, isMonitorOpen: () => monitorOpen };
 }
