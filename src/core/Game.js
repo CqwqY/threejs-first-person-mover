@@ -68,7 +68,14 @@ import { applyMipBiasToScene, mipBiasFor, setMipBias, getMipBias } from '../worl
 // game 用于把场景里保存的 boundary（编辑器「边界」模式调出来的空气墙）应用到物理与场景上。
 async function _fetchRemoteScene(game, scene, roots, target) {
   const data = await fetchRemoteScene();
-  if (!data) return; // 拉取失败：保持打包的 editorMapData 兜底
+  if (!data) {
+    // ⚠ 拉取失败会静默回退到打包的 editorMapData（那是一份空场景），表现为"楼突然没了"。
+    // 必须出声，否则用户以为服务端数据丢了。
+    console.error('[场景同步] 远端 /api/scene 拉取失败，当前显示的是打包兜底场景（可能缺少新建建筑）');
+    if (game._toast) game._toast('场景同步失败：显示的是本地兜底地图，部分建筑可能缺失');
+    return;
+  }
+  console.info('[场景同步] 远端场景已加载，建筑 ' + ((data.placed || data.items || []).length) + ' 项');
   try {
     target.length = 0;
     buildEditorBuildings(scene, roots, data, target);
@@ -2234,6 +2241,14 @@ export class Game {
       case 'fine': {
         // 扣分结果：服务端权威判定（真违纪给学分 / 误扣涨违纪等级）
         if (this.schoolNpc && this.schoolNpc.onFineResult) this.schoolNpc.onFineResult(msg);
+        break;
+      }
+      case 'hurtNpc': {
+        // 打中学生：服务端权威确认受惊逃跑 + 涨通缉。本地星级同步（与误扣一致），让老师立刻来抓。
+        if (msg.ok && msg.fleeing) {
+          if (this.schoolNpc) this.schoolNpc.setWant(this.schoolNpc.wantLevel + 1);
+          this._toast('打伤学生 · 对方惊慌逃跑 · 违纪等级 ' + (msg.level || 1));
+        }
         break;
       }
       case 'want': {
@@ -4705,8 +4720,19 @@ export class Game {
     const probe = Number.isFinite(hitT) ? Math.min(Config.GATLING_RANGE, hitT + 1) : Config.GATLING_RANGE;
     const clear = this._gatlingClearDistance(s.x, s.y, s.z, dx, dy, dz, probe);
 
-    if (Number.isFinite(hitT) && hitT <= clear) {
-      if (hitBoss) {
+    // 学生 NPC：射线沿线找最近的（比玩家/Boss 更近就改打学生，GTA 式误伤平民会涨通缉）
+    let hitNpc = null;
+    if (this.schoolNpc) {
+      const travelEnd = Math.min(clear, Number.isFinite(hitT) ? hitT : Config.GATLING_RANGE);
+      for (let t = 0.5; t <= travelEnd; t += 0.6) {
+        const id = this.schoolNpc.hitAt(s.x + dx * t, s.y + dy * t, s.z + dz * t, 0.55);
+        if (id) { hitNpc = id; break; }
+      }
+    }
+    if (Number.isFinite(hitT) && hitT <= clear || hitNpc) {
+      if (hitNpc) {
+        this.network.sendHurtNpc(hitNpc, Config.GATLING_DAMAGE);
+      } else if (hitBoss) {
         this.boss.hurtBy(Config.GATLING_DAMAGE);
         this._addSuperCharge(Config.GATLING_DAMAGE);
       } else if (hitId) {
@@ -5391,6 +5417,12 @@ export class Game {
     if (p.damage && this.boss && this.boss.hitsAt(c.x, c.y, c.z, radius)) {
       this.boss.hurtBy(p.damage);
       this._addSuperCharge(p.damage); // 打在她身上的伤害同时给超级激光充能
+    }
+
+    // 1.6) 学生 NPC：爆炸半径内的也受惊逃跑 + 涨通缉（服务端权威，重复命中由冷却挡住）
+    if (p.damage && this.schoolNpc) {
+      const npcId = this.schoolNpc.hitAt(c.x, c.y, c.z, radius);
+      if (npcId) this.network.sendHurtNpc(npcId, p.damage);
     }
 
     // 2) 范围效果：半径内的玩家获得 onHit 指定的增益（治疗/加速/跳高/飞行/体型）
@@ -7923,11 +7955,7 @@ export class Game {
   // （三维区域的选项卡不走 F：它是玩家 UI 面板，数字键 1-9 或直接点击触发，见 _updateZoneUI）
   _interactKey() {
     if (this._soul || this._dead) return;
-    // 0) 靠近学生 NPC：查看状况（扣分/离开）。优先级最高——这是唯一的"对人"互动。
-    if (this.schoolNpc && this.schoolNpc.nearest()) {
-      const info = this.schoolNpc.inspect();
-      if (info) { this._toggleNpcPanel(true, info); return; }
-    }
+    // 学生状况面板已移除：扣分走左键（PC）/蓝色按钮（手机），F 交还给场景互动。
     // 1) 挂在索上：这一下是松手
     if (this._zip) { this._exitZipline(); return; }
     // 2) 锁在球里：这一下是出来
@@ -8059,13 +8087,7 @@ export class Game {
     if (this._soul || this._dead) return out;
     let fTaken = false;
     const markF = (a) => { if (!fTaken) { a.f = true; fTaken = true; } return a; };
-    // 0) 靠近学生：查看状况（手机端这里给按钮，F 键分派同优先级）
-    if (this.schoolNpc && this.schoolNpc.nearest()) {
-      out.push(markF({ text: '查看学生', fn: () => {
-        const info = this.schoolNpc.inspect();
-        if (info) this._toggleNpcPanel(true, info);
-      } }));
-    }
+    // 学生详情已移除（左键/手机按钮直接扣分），不再占 F Hint 位。
     if (this._zip) { out.push(markF({ text: '松手', fn: () => this._exitZipline() })); return out; }
     if (!this._propsOff && this.props && this.props.ridingBall) {
       out.push(markF({ text: '出来', fn: () => this._toggleBallEnter() }));

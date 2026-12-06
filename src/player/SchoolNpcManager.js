@@ -218,6 +218,26 @@ export class SchoolNpcManager {
     }
   }
 
+  // 惊慌气泡（被攻击后 GTA 式反应）：替换违纪气泡，告诉玩家"你把它吓跑了"
+  _makeFleeBubble() {
+    const cv = typeof document !== 'undefined' && document.createElement ? document.createElement('canvas') : null;
+    if (!cv) return null;
+    cv.width = 256; cv.height = 72;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = 'rgba(180,40,40,.94)';
+    ctx.beginPath(); ctx.roundRect(4, 4, 248, 56, 12); ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 30px system-ui,"Microsoft YaHei",sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('! 惊慌逃跑', 128, 32);
+    const tex = new THREE.CanvasTexture(cv);
+    tex.minFilter = THREE.LinearFilter;
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false }));
+    sp.scale.set(2.4, 0.68, 1); sp.position.y = 2.7; sp.renderOrder = 13; sp.name = 'fleeBubble';
+    sp.visible = false;
+    return sp;
+  }
+
   add(id, data) {
     if (this.npcs.has(id)) return this.npcs.get(id);
     const viol = data.viol | 0;
@@ -230,9 +250,11 @@ export class SchoolNpcManager {
     enableDynamicLighting(model);
     const bubble = this._makeBubble(viol);
     if (bubble) model.add(bubble);
+    const fleeBubble = this._makeFleeBubble();
+    if (fleeBubble) model.add(fleeBubble);
     this.scene.add(model);
     const npc = {
-      id, model, viol, bubble,
+      id, model, viol, bubble, fleeBubble,
       x: data.x || 0, y: data.y || 0, z: data.z || 0,
       yaw: data.yaw || 0,
       target: new THREE.Vector3(data.x || 0, data.y || 0, data.z || 0),
@@ -255,6 +277,12 @@ export class SchoolNpcManager {
         npc.target.set(d.x, d.y || 0, d.z);
       }
       if (Number.isFinite(d.yaw)) npc.yaw = d.yaw;
+      // 受惊逃跑（被攻击后）：切到惊慌气泡，玩家能看到"你把它吓跑了"
+      const fleeing = !!d.flee;
+      if (npc.fleeBubble && npc.bubble) {
+        npc.fleeBubble.visible = fleeing;
+        npc.bubble.userData.fleeing = fleeing;
+      }
       // 违纪状态变了（比如刚被扣分纠正）→ 重建挂件/气泡，让外观跟着快照走
       const nv = d.viol | 0;
       if (nv !== npc.viol) {
@@ -297,10 +325,13 @@ export class SchoolNpcManager {
       // 物理修正：把显示位置推出碰撞体（避免穿墙）。moveSphereWorld 原地改 s。
       if (colliders && colliders.length) {
         const s = { x: m.position.x, y: m.position.y + 0.9, z: m.position.z, vx: 0, vy: 0, vz: 0, grounded: true };
-        moveSphereWorld(colliders, s, dt, NPC_RADIUS, { climb: false });
+        // floorY 用服务端权威的台阶高度：NPC 在楼梯上时不会被隐式地面拽回 y=0（"跳不上坎"真因）
+        const floorY = npc.y || 0;
+        moveSphereWorld(colliders, s, dt, NPC_RADIUS, { floorY });
         if (Number.isFinite(s.x) && Number.isFinite(s.z)) {
           m.position.x = s.x; m.position.z = s.z;
         }
+        if (Number.isFinite(s.y)) m.position.y = s.y - 0.9;
       }
       // 模型 faceHolder 内已转 180°（student.glb 面朝 +Z，要朝 -Z 移动方向），
       // 服务端 yaw 是朝 +Z 的方位角 atan2(dx,dz)，这里 +π 才让脸朝前进方向。
@@ -308,7 +339,9 @@ export class SchoolNpcManager {
       // 头顶气泡：靠近才显示
       if (npc.bubble && p && Number.isFinite(p.x) && Number.isFinite(p.z)) {
         const d = Math.hypot(npc.x - p.x, npc.z - p.z);
-        npc.bubble.visible = d < BUBBLE_REACH;
+        const near = d < BUBBLE_REACH;
+        npc.bubble.visible = near && !npc.bubble.userData.fleeing;
+        if (npc.fleeBubble) npc.fleeBubble.visible = near && !!npc.bubble.userData.fleeing;
       }
     }
     // 巡视老师：朝服务端权威位置插值 + 靠近才显示气泡（不走场景碰撞，避免卡在建筑外追不到）
@@ -338,6 +371,20 @@ export class SchoolNpcManager {
     }
     return best ? { id: best.id, dist: bestD, viol: best.viol,
       missing: [1, 2, 4].filter((b) => best.viol & b).map((b) => VIOL_LABEL[b]) } : null;
+  }
+
+  // 范围伤害命中检测（枪/手雷/球）：返回半径内最近的 NPC id。
+  // y 也参与判定（2m 高），这样楼上打不到楼下的人。
+  hitAt(x, y, z, radius) {
+    let best = null, bd = Infinity;
+    for (const npc of this.npcs.values()) {
+      const d = Math.hypot(npc.x - x, npc.z - z);
+      if (d > radius || d >= bd) continue;
+      const dy = Math.abs((npc.y || 0) - (y || 0));
+      if (dy > 2.2) continue;
+      bd = d; best = npc.id;
+    }
+    return best;
   }
 
   // 打开状况面板（由 Game 调）：返回该校的违纪信息

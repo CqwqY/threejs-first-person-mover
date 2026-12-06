@@ -685,6 +685,12 @@ export class Network {
     this.send({ t: 'hit', target, damage });
   }
 
+  // 学生受击：枪/手雷/球打中学生时上报，服务端判定惊慌逃跑+涨通缉（权威）
+  sendHurtNpc(npcId, damage) {
+    if (!npcId) return;
+    this.send({ t: 'hurtNpc', npc: npcId, damage });
+  }
+
   // 范围效果上报：把投掷物附带的范围增益发给服务器，转发给被覆盖的玩家
   sendFx(target, effect) {
     if (!target || !effect) return;
