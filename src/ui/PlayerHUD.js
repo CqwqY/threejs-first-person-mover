@@ -274,8 +274,12 @@ export function createPlayerHUD(profile, hasToken) {
     if (cells.coins) cells.coins.textContent = v;
   }
 
-  // 全屏地图时才显示个人信息：小地图态隐藏
-  function setVisible(v) { root.style.display = v ? '' : 'none'; }
+  // 全屏地图时才显示个人信息：小地图态隐藏。
+  // 全屏地图 canvas 是 z-index 10500，HUD 默认 900 会被彻底盖住 —— 全屏时提到 10600。
+  function setVisible(v) {
+    root.style.display = v ? '' : 'none';
+    root.style.zIndex = v ? '10600' : '';
+  }
 
   return { root, setProfile, setTime, setCoins, setVisible };
 }
