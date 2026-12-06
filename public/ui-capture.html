@@ -42,10 +42,14 @@ initMobileControls(stubInput, { onToggleView() {}, isThirdPerson: () => false, o
 const slots = createSkillSlots({});
 for (let i = 0; i < 8; i++) slots.assign(i, { label: ['追踪弹', '护盾', '冲刺', '加特林', '治疗', '隐身', '跳斩', '雷击'][i], onActivate() {} });
 
-// 校卡 / 聊天 / 地图：真实模块
-createPlayerHUD({ name: '玩家', level: 1 }, true);
-createChatBox({});
-createMapIndex(null, { getPlayer: () => ({ x: 0, z: 0, yaw: 0 }), getColliders: () => [] });
+// 校卡 / 聊天 / 地图：真实模块。聊天保留句柄供「交互模式」点击展开
+const chat = createChatBox({});
+const hud = createPlayerHUD({ name: '玩家', level: 1 }, true);
+// 全屏地图开关：切 hud 可见性（与正式游戏 onFullscreen 一致）
+createMapIndex(null, {
+  getPlayer: () => ({ x: 0, z: 0, yaw: 0 }), getColliders: () => [],
+  onToggle: (e) => { if (e && e.type === 'full' && hud.setVisible) hud.setVisible(!hud._designerFull); hud._designerFull = !hud._designerFull; },
+});
 
 // Game 实例方法创建的 UI：用 Object.create(Game.prototype) + stub this，不跑构造函数
 const g = Object.create(Game.prototype);
@@ -55,6 +59,22 @@ Object.assign(g, {
   _profile: { name: '玩家' }, _token: 'stub',
   boss: { mode: 'idle', summon() {} },
   settings: {}, _combat: false, _soul: false, _ride: false,
+});
+// 交互模式需要的 stub 回调：让真实按钮点击不报错，并触发对应面板显隐
+Object.assign(g, {
+  _toast() {}, _isBuildActive: () => false,
+  _primaryAttack() {}, _fireCtrlGun() {}, _combatAttack() {}, _attackBoss() {},
+  _toggleNpcPanel: function (show, info) {
+    if (!this._npcPanel) return;
+    const on = show === undefined ? this._npcPanel.style.display === 'none' : !!show;
+    this._npcPanel.style.display = on ? 'block' : 'none';
+    if (on && info) { const s = this._npcPanel.querySelector('[data-k=status]'); if (s) s.textContent = info.status || ''; }
+  },
+  schoolNpc: {
+    wantLevel: 0,
+    tryFine() {},
+    inspect() { return { status: '红领巾 ✓<br>校卡 ✓<br>仪容规范 · 守纪学生' }; },
+  },
 });
 const calls = [
   '_createTopButtons', '_createVehicleHint', '_createPortalHint', '_createCrosshair',
@@ -66,6 +86,30 @@ const calls = [
 ];
 for (const m of calls) { try { if (typeof g[m] === 'function') g[m].call(g); } catch (e) { console.warn('[ui-capture] skip', m, e.message); } }
 try { g._updateHealthBar && g._updateHealthBar.call(g); } catch (e) {}
+
+// 显隐触发器：交互模式下由设计器调用。暴露真实面板/元素，保证改的是真实 DOM
+function byClass(c) { return document.querySelector('.' + c); }
+const triggers = {
+  npcPanel: (v) => { const el = byClass('kui-panel'); if (el) el.style.display = v ? 'block' : 'none'; },
+  chat: (v) => { if (v) chat.open && chat.open(); else chat.close && chat.close(); },
+  fine: (v) => { const el = [...document.querySelectorAll('.kui-btn--primary')].find(x => x.textContent.trim() === '扣分'); if (el) el.style.display = v ? 'block' : 'none'; },
+  pickup: (v) => { const el = [...document.querySelectorAll('.kui-btn--primary')].find(x => /拾取/.test(x.textContent)); if (el) el.style.display = v ? 'block' : 'none'; },
+  crosshair: (v) => { const el = byClass('kui-crosshair'); if (el) el.style.display = v ? 'block' : 'none'; },
+  skillWheel: (v) => { const w = byClass('sk-wheel'); if (w) w.style.display = v ? 'block' : 'none'; },
+  hud: (v) => { if (hud.setVisible) hud.setVisible(v); },
+  bossBar: (v) => { const el = byClass('kui-bossbar') || byClass('boss-bar'); if (el) el.style.display = v ? 'flex' : 'none'; },
+};
+window.__UI_TRIGGERS__ = triggers;
+
+// 真实按钮点击 → 面板显隐（交互模式下生效，与正式游戏行为一致）
+function bindClick(el, fn) {
+  if (!el) return;
+  el.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); fn(); }, true);
+}
+bindClick([...document.querySelectorAll('.kui-btn')].find(x => /查看学生|状况/.test(x.textContent)), () => g._toggleNpcPanel(true, g.schoolNpc.inspect())); // 查看学生
+bindClick([...document.querySelectorAll('[data-k=close]')][0], () => g._toggleNpcPanel(false));
+bindClick([...document.querySelectorAll('.chat-fab, .chat-btn')][0] || [...document.querySelectorAll('.kui-btn')].find(x => /聊天/.test(x.textContent)), () => chat.toggle && chat.toggle());
+bindClick([...document.querySelectorAll('canvas')].find(c => c.parentElement && c.parentElement.style && /map/i.test(c.parentElement.className)), () => { /* 地图点击由 MapIndex 内部处理 */ });
 
 // 标记就绪：设计器扫这个标志
 window.__UI_CAPTURE_READY__ = true;

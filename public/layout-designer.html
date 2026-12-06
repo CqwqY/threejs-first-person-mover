@@ -41,8 +41,12 @@
   <div class="bar"><button id="mMobile" class="on">手机横屏（触屏）</button><button id="mDesktop">电脑（鼠标）</button></div>
   <h2>操作</h2>
   <div class="bar"><button id="scan" class="primary">重新扫描 UI</button><button id="refresh">重载 UI 快照</button></div>
-  <div class="bar" style="margin-top:5px"><button id="force" class="on">强制显示隐藏态</button><button id="lock" class="on">编辑锁（防误触）</button></div>
-  <div class="bar" style="margin-top:5px"><button id="showSub">展开子控件</button><button id="restore">恢复原样</button></div>
+  <div class="bar" style="margin-top:5px"><button id="modeEdit" class="on">编辑模式（拖布局）</button><button id="modePlay">交互模式（点按钮）</button></div>
+  <div class="bar" style="margin-top:5px"><button id="force" class="on">强制显示隐藏态</button><button id="showSub">展开子控件</button></div>
+  <div class="bar" style="margin-top:5px"><button id="restore">恢复原样</button></div>
+  <h2>点击显隐关系（交互模式）</h2>
+  <div class="bar" id="triggers"></div>
+  <div class="hint" style="margin-top:4px">交互模式下可直接点画面里的按钮，触发对应面板显隐；再点扫描记录状态。</div>
   <div class="bar" style="margin-top:5px"><button id="pure" class="on">纯 UI（隐藏 3D）</button></div>
   <h2>视口</h2>
   <div class="bar"><button data-vp="844x390" class="on">844x390</button><button data-vp="800x360">800x360</button><button data-vp="896x414">896x414</button></div>
@@ -75,7 +79,8 @@
 <script>
 const $=id=>document.getElementById(id);
 const frame=$('game'), frameWrap=$('frameWrap');
-let items=[], sel=null, pureOn=true, mode='mobile', editing=true, forceOn=true, showSub=false, forced=[];
+let items=[], sel=null, pureOn=true, mode='mobile', editing=true, forceOn=true, showSub=false, forced=[], playMode=false;
+const TRIGGER_LABELS={npcPanel:'学生面板',chat:'聊天框',fine:'扣分按钮',pickup:'拾取提示',crosshair:'准星',skillWheel:'技能轮盘',hud:'校卡',bossBar:'Boss条'};
 
 function doc(){try{return frame.contentDocument}catch(e){return null}}
 function win(){try{return frame.contentWindow}catch(e){return null}}
@@ -94,11 +99,15 @@ function applyLock(){
   const d=doc();if(!d)return;
   let st=d.getElementById('__designer_lock_style');
   if(!st){st=d.createElement('style');st.id='__designer_lock_style';d.head.appendChild(st)}
-  st.textContent=editing?'body > :not(#app){pointer-events:none!important}':'';
-  if(editing&&!d.__designerEventsBound){
+  // 交互模式：放开真实按钮点击（纯 UI 快照，无游戏逻辑，点不坏任何东西）
+  st.textContent=(editing&&!playMode)?'body > :not(#app){pointer-events:none!important}':'';
+  if(!d.__designerEventsBound){
     d.__designerEventsBound=true;
+    // 动态判断：编辑模式吞事件，交互模式放行（绑定只做一次）
     for(const t of ['pointerdown','pointerup','pointermove','click','mousedown','mouseup','dblclick','contextmenu']){
-      d.addEventListener(t,e=>{e.preventDefault();e.stopPropagation()},true);
+      d.addEventListener(t,e=>{
+        if(editing&&!playMode){e.preventDefault();e.stopPropagation()}
+      },true);
     }
   }
 }
@@ -263,7 +272,7 @@ function hitTest(x,y){
 function bindFrameDrag(){
   const d=doc(),w=win();if(!d||!w)return;
   d.addEventListener('pointerdown',e=>{
-    if(!editing)return;
+    if(!editing||playMode)return;
     const it=hitTest(e.clientX,e.clientY);
     if(!it)return;
     e.preventDefault();e.stopPropagation();
@@ -296,11 +305,35 @@ function exportJSON(){
 }
 
 function reload(src){
-  restoreForced();items=[];sel=null;$('list').innerHTML='';$('layers').innerHTML='';
+  restoreForced();items=[];sel=null;$('list').innerHTML='';$('layers').innerHTML='';$('triggers').innerHTML='';
   frame.src=src;
 }
 $('pure').onclick=()=>{pureOn=!pureOn;$('pure').classList.toggle('on',pureOn);applyPureUI()};
-$('lock').onclick=()=>{editing=!editing;$('lock').classList.toggle('on',editing);applyLock();$('status').textContent=editing?'编辑锁已开：拖动不触发游戏交互':'编辑锁已关：可正常点游戏按钮'};
+function setPlayMode(on){
+  playMode=on;editing=!on;
+  $('modePlay').classList.toggle('on',on);$('modeEdit').classList.toggle('on',!on);
+  applyLock();
+  $('status').textContent=on?'交互模式：点画面按钮触发真实显隐（拖不动）':'编辑模式：拖动改布局，不触发交互';
+  renderTriggers();
+}
+$('modeEdit').onclick=()=>setPlayMode(false);
+$('modePlay').onclick=()=>setPlayMode(true);
+function renderTriggers(){
+  const box=$('triggers');box.innerHTML='';
+  const w=win();const tr=w&&w.__UI_TRIGGERS__;
+  for(const [key,label] of Object.entries(TRIGGER_LABELS)){
+    const b=document.createElement('button');b.textContent=label;
+    b.onclick=()=>{
+      if(!tr||!tr[key]){$('status').textContent='触发器未就绪，点「重载 UI 快照」';return}
+      const host=[...doc().body.children].find(el=>el.className&&String(el.className).includes('kui-panel'));
+      const el=key==='npcPanel'?host:null;
+      const v=el?(el.style.display==='none'):true;
+      tr[key](v);scan();
+      $('status').textContent=label+(v?' 显示':' 隐藏');
+    };
+    box.appendChild(b);
+  }
+}
 $('force').onclick=()=>{forceOn=!forceOn;$('force').classList.toggle('on',forceOn);forceShow();scan()};
 $('showSub').onclick=()=>{showSub=!showSub;$('showSub').classList.toggle('on',showSub);scan()};
 $('scan').onclick=()=>{applyPureUI();applyLock();forceShow();scan();bindFrameDrag()};
@@ -323,7 +356,7 @@ document.querySelectorAll('[data-vp]').forEach(b=>b.onclick=()=>{
 });
 $('exp').onclick=exportJSON;
 $('copy').onclick=()=>{$('json').select();document.execCommand('copy')};
-frame.addEventListener('load',()=>setTimeout(()=>{applyPureUI();applyLock();forceShow();scan();bindFrameDrag()},1800));
+frame.addEventListener('load',()=>setTimeout(()=>{applyPureUI();applyLock();forceShow();scan();bindFrameDrag();renderTriggers()},1800));
 </script>
 </body>
 </html>
