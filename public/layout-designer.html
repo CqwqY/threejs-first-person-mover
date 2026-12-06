@@ -36,11 +36,11 @@
 <body>
 <aside>
   <h1>真实 UI 布局设计器</h1>
-  <div class="hint">内嵌真实游戏（移动端模拟壳）。进入游戏 → 扫描。拖动只改布局，<b>不会触发游戏交互</b>。</div>
-  <h2>模式（切换会重载）</h2>
+  <div class="hint">直接 import 真实 UI 模块生成的 DOM/CSS（源码原样），<b>不走游戏流程、不连服务器、不加载 3D</b>。打开即全部 UI，拖动只改布局。</div>
+  <h2>模式</h2>
   <div class="bar"><button id="mMobile" class="on">手机横屏（触屏）</button><button id="mDesktop">电脑（鼠标）</button></div>
   <h2>操作</h2>
-  <div class="bar"><button id="scan" class="primary">扫描真实 UI</button><button id="enter">进入游戏</button></div>
+  <div class="bar"><button id="scan" class="primary">重新扫描 UI</button><button id="refresh">重载 UI 快照</button></div>
   <div class="bar" style="margin-top:5px"><button id="force" class="on">强制显示隐藏态</button><button id="lock" class="on">编辑锁（防误触）</button></div>
   <div class="bar" style="margin-top:5px"><button id="showSub">展开子控件</button><button id="restore">恢复原样</button></div>
   <div class="bar" style="margin-top:5px"><button id="pure" class="on">纯 UI（隐藏 3D）</button></div>
@@ -52,7 +52,7 @@
 
 <main>
   <div id="status">等待扫描…</div>
-  <div id="frameWrap"><iframe id="game" src="/designer-game.html?touch=1" allow="autoplay;fullscreen"></iframe></div>
+  <div id="frameWrap"><iframe id="game" src="/ui-capture.html" allow="autoplay;fullscreen"></iframe></div>
 </main>
 
 <aside class="right">
@@ -304,13 +304,7 @@ $('lock').onclick=()=>{editing=!editing;$('lock').classList.toggle('on',editing)
 $('force').onclick=()=>{forceOn=!forceOn;$('force').classList.toggle('on',forceOn);forceShow();scan()};
 $('showSub').onclick=()=>{showSub=!showSub;$('showSub').classList.toggle('on',showSub);scan()};
 $('scan').onclick=()=>{applyPureUI();applyLock();forceShow();scan();bindFrameDrag()};
-$('enter').onclick=()=>{
-  const d=doc();if(!d)return;
-  const was=editing;if(was){editing=false;applyLock()}
-  const btn=[...d.querySelectorAll('button,div')].find(x=>/点击进入游戏|进入游戏/.test(x.textContent||'')&&x.offsetParent);
-  if(btn){btn.click();$('status').textContent='已进入游戏，等加载完再点扫描'}else $('status').textContent='没找到进入按钮，可能已在游戏内';
-  setTimeout(()=>{editing=was;applyLock()},1500);
-};
+$('refresh').onclick=()=>{reload('/ui-capture.html')};
 $('restore').onclick=()=>{
   restoreForced();
   for(const it of items)for(const k in it.orig){
@@ -318,8 +312,8 @@ $('restore').onclick=()=>{
   }
   $('status').textContent='已恢复全部元素原始样式';scan();
 };
-$('mMobile').onclick=()=>{mode='mobile';$('mMobile').classList.add('on');$('mDesktop').classList.remove('on');reload('/designer-game.html?touch=1')};
-$('mDesktop').onclick=()=>{mode='desktop';$('mDesktop').classList.add('on');$('mMobile').classList.remove('on');reload('/?touch=0')};
+$('mMobile').onclick=()=>{mode='mobile';$('mMobile').classList.add('on');$('mDesktop').classList.remove('on');reload('/ui-capture.html?touch=1')};
+$('mDesktop').onclick=()=>{mode='desktop';$('mDesktop').classList.add('on');$('mMobile').classList.remove('on');reload('/ui-capture.html?touch=0')};
 document.querySelectorAll('[data-vp]').forEach(b=>b.onclick=()=>{
   const[w,h]=b.dataset.vp.split('x').map(Number);
   frameWrap.style.width=w+'px';frameWrap.style.height=h+'px';

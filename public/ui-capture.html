@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UI 代码快照（真实模块，无游戏流程）</title>
+<!--
+  纯 UI 快照：import 游戏真实 UI 模块 + 用 stub 上下文调 Game 的 UI 方法，
+  生成的 DOM 与样式和正式游戏逐字节一致。
+ ⚠ 不 import main.js、不 new Game、不连服务端、不加载 3D 模型。
+-->
+<script type="module">
+import { ensureTheme } from '/src/ui/theme.js';
+import { initMobileControls } from '/src/ui/MobileControls.js';
+import { createSkillSlots } from '/src/ui/SkillSlots.js';
+import { createPlayerHUD } from '/src/ui/PlayerHUD.js';
+import { createChatBox } from '/src/ui/ChatBox.js';
+import { createMapIndex } from '/src/world/MapIndex.js';
+import { Game } from '/src/core/Game.js';
+import { Config } from '/src/config.js';
+
+// 触屏 mock：?touch=0 强制电脑，其余默认手机（设计器默认 UI 快照就是手机横屏）
+const forceDesktop = new URLSearchParams(location.search).get('touch') === '0';
+if (!window.matchMedia) window.matchMedia = () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} });
+const nativeMq = window.matchMedia.bind(window);
+window.matchMedia = (q) => {
+  if (forceDesktop) return nativeMq(q);
+  if (/pointer\s*:\s*fine/i.test(q) || /hover\s*:\s*hover/i.test(q))
+    return { media: q, matches: false, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false };
+  if (/pointer\s*:\s*coarse/i.test(q) || /hover\s*:\s*none/i.test(q))
+    return { media: q, matches: true, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false };
+  return nativeMq(q);
+};
+
+ensureTheme();
+
+// stub 输入：MobileControls 只往里塞 look/move 回调，不给真游戏用
+const stubInput = { addLookDelta() {}, setMove() {}, setSprint() {}, setCrouch() {}, setJump() {} };
+initMobileControls(stubInput, { onToggleView() {}, isThirdPerson: () => false, onReset() {} });
+
+// 技能槽：给几个技能，避免真逻辑「手机无技能 → 整块 display:none」把控件藏掉
+const slots = createSkillSlots({});
+for (let i = 0; i < 8; i++) slots.assign(i, { label: ['追踪弹', '护盾', '冲刺', '加特林', '治疗', '隐身', '跳斩', '雷击'][i], onActivate() {} });
+
+// 校卡 / 聊天 / 地图：真实模块
+createPlayerHUD({ name: '玩家', level: 1 }, true);
+createChatBox({});
+createMapIndex(null, { getPlayer: () => ({ x: 0, z: 0, yaw: 0 }), getColliders: () => [] });
+
+// Game 实例方法创建的 UI：用 Object.create(Game.prototype) + stub this，不跑构造函数
+const g = Object.create(Game.prototype);
+Object.assign(g, {
+  _coarsePointer: true, _attackCoarse: true,
+  localState: { health: Config.HEALTH_MAX, maxHealth: Config.HEALTH_MAX },
+  _profile: { name: '玩家' }, _token: 'stub',
+  boss: { mode: 'idle', summon() {} },
+  settings: {}, _combat: false, _soul: false, _ride: false,
+});
+const calls = [
+  '_createTopButtons', '_createVehicleHint', '_createPortalHint', '_createCrosshair',
+  '_createAttackButton', '_createShieldButton', '_createBossBar',
+  '_createRedOverlay', '_createHurtOverlay', '_createFlashOverlay', '_createCtrlOverlay',
+  '_createMerchantHint', '_createFineHint', '_createNpcPanel', '_createPickupHint',
+  '_createGatlingBar', '_createHidePanel', '_createInvitePanel', '_createTpConfirm',
+  '_createHideArrow', '_createStdHint', '_createHealthBar', '_createFpsBadge',
+];
+for (const m of calls) { try { if (typeof g[m] === 'function') g[m].call(g); } catch (e) { console.warn('[ui-capture] skip', m, e.message); } }
+try { g._updateHealthBar && g._updateHealthBar.call(g); } catch (e) {}
+
+// 标记就绪：设计器扫这个标志
+window.__UI_CAPTURE_READY__ = true;
+window.__UI_CAPTURE_COUNT__ = document.body.children.length;
+</script>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#16243a}#app{display:none}</style>
+</head>
+<body><div id="app"></div></body>
+</html>
