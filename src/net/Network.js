@@ -740,6 +740,18 @@ export class Network {
     this.send(out);
   }
 
+  // 场景玩具同步：消火栓喷水（hydrant）/ 垃圾桶藏身（bin）。
+  // 服务端只钳字段 + 房间广播 + 缓存，各端本地复现水流视觉与冲走判定。
+  sendToy(ev, info) {
+    if (!ev || !info || !info.id) return;
+    this.send({
+      t: 'toy', ev, id: String(info.id).slice(0, 40),
+      on: info.on ? 1 : 0, owner: String(info.owner || '').slice(0, 24),
+      x: info.x, y: info.y, z: info.z,
+      dx: info.dx, dy: info.dy, dz: info.dz,
+    });
+  }
+
   // 邀请传送：请 target 传送到我这里。带上**我此刻的坐标**（他要落在这儿），
   // 服务器只做转发与钳制 —— 真正瞬移由对方客户端执行。
   sendTpInvite(target, x, y, z) {

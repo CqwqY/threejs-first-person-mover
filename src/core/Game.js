@@ -451,6 +451,12 @@ export class Game {
       getCamera: () => this.camera,
       onToast: (m) => this._toast(m),
       isEnabled: () => !this._soul && !this._dead && !this._combat && !this._isBuildActive(),
+      sendToy: (ev, info) => { if (this.network) this.network.sendToy(ev, info); },
+      getPlayerById: (id) => {
+        if (!this.playerManager || !this.playerManager.players) return null;
+        const rp = this.playerManager.players.get(id);
+        return rp ? rp.state : null;
+      },
     });
 
     // ---- 地图索引追踪（I 键）：索引非平地楼房 + 俯视平面地图，为 NPC 寻路留数据 ----
@@ -2210,6 +2216,8 @@ export class Game {
         // 学生 NPC：welcome 补发当前列表，别等第一帧快照（否则刚进游戏看到空校园）
         if (this.schoolNpc && Array.isArray(msg.npcs)) this.schoolNpc.applySnapshot(msg.npcs);
         if (this.schoolNpc && Array.isArray(msg.teachers)) this.schoolNpc.applyTeacherSnapshot(msg.teachers);
+        // 场景玩具补发：后进房的人也要看到正在喷的水流 / 已藏人的桶
+        if (this.toys && Array.isArray(msg.toys)) for (const t of msg.toys) this.toys.applyRemote(t);
         // ⚠ 不读 welcome 的 want：违纪等级条本地攒、退出清零（用户定）
         this.playerManager.setLocal(msg.id);
         // 本地名牌：登录了用昵称，否则游客样式
@@ -2393,6 +2401,11 @@ export class Game {
       case 'prop': {
         // 物理可交互物：别人施加的冲量 / 位置校正（服务端只转发，本地复现）
         if (this.props) this.props.applyRemote(msg.ev, msg);
+        break;
+      }
+      case 'toy': {
+        // 场景玩具状态（消火栓喷水 / 垃圾桶藏身）：服务端已钳字段并房间广播（含自己）
+        if (this.toys) this.toys.applyRemote(msg);
         break;
       }
       case 'scene_event': {
