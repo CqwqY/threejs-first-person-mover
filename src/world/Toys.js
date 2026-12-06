@@ -442,7 +442,7 @@ export function createSceneToys(opts = {}) {
     }
 
     updateCameras(performance.now() / 1000);
-    if (monitorOpen) { pollMonitorKeys(); applyMonitorCamera(); }
+    if (monitorOpen) pollMonitorKeys();
 
     if (activeHydrant) {
       const m = activeHydrant.mesh;
@@ -616,6 +616,6 @@ export function createSceneToys(opts = {}) {
   function isActive() { return !!(activeHydrant || hiddenBin || carriedDesk || monitorOpen); }
   function getHint() { return hintText; }
   return { update, interact, smash, clear, isActive, getHint, eyeHeight, applyRemote,
-    openMonitor, closeMonitor, cycleMonitor, isMonitorOpen: () => monitorOpen,
+    openMonitor, closeMonitor, cycleMonitor, applyMonitorCamera, isMonitorOpen: () => monitorOpen,
     monitorInfo: () => ({ idx: monitorCamIdx, total: getCameras().length, open: monitorOpen }) };
 }

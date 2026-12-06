@@ -59,23 +59,25 @@ toys.interact(); // 关水
 // ③ 监控：相机挪到摄像头 + 左右切换
 player.z = 20; player.x = 20;
 toys.openMonitor();
-toys.update(0.016);
+toys.update(0.016); toys.applyMonitorCamera();
 const info0 = toys.monitorInfo();
 ok(info0.open && info0.total === 2 && info0.idx === 0, '监控打开，2 路');
 const lens0 = new THREE.Vector3(0, 2.5, -0.7).applyMatrix4(getCameras()[0].matrixWorld);
 ok(cam.position.distanceTo(lens0) < 0.01, '相机挪到第 1 路摄像头镜头位置');
 ok(physics.controlLock === true, '监控中锁住玩家移动');
 input._k.add('ArrowRight'); // 模拟按 →
-toys.update(0.016);
+toys.update(0.016); toys.applyMonitorCamera();
 ok(toys.monitorInfo().idx === 1, '→ 键切到第 2 路（轮询边沿）');
 const lens1 = new THREE.Vector3(0, 2.5, -0.7).applyMatrix4(getCameras()[1].matrixWorld);
 ok(cam.position.distanceTo(lens1) < 0.01, '相机挪到第 2 路位置');
 input._k.delete('ArrowRight'); toys.update(0.016); // 松手
-input._k.add('KeyD'); toys.update(0.016);
+input._k.add('KeyD'); toys.update(0.016); toys.applyMonitorCamera();
 ok(toys.monitorInfo().idx === 0, 'D 键切回第 1 路');
 input._k.delete('KeyD'); toys.update(0.016);
 toys.closeMonitor();
 ok(physics.controlLock === false, '退出监控恢复操控');
+const gs = readFileSync(new URL('../src/core/Game.js', import.meta.url), 'utf8');
+ok(/_sanitizeLocalState\(\);[^}]*applyMonitorCamera\(\)/s.test(gs), 'Game 在玩家更新之后接管相机');
 
 console.log('结果: ' + pass + '/' + (pass + fail));
 process.exit(fail ? 1 : 0);

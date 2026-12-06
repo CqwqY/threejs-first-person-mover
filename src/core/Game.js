@@ -9011,6 +9011,8 @@ export class Game {
         else this.localPlayer.update(dt);
       }
       this._sanitizeLocalState(); // NaN 防线：坐标坏了会让相机 NaN → 整个场景消失
+      // 监控：必须在 localPlayer.update 之后接管相机，否则会被它每帧写回玩家眼位（"切换没反应/镜头没变"）
+      if (this.toys && this.toys.isMonitorOpen()) this.toys.applyMonitorCamera();
     }
     const _pt2 = performance.now(); // 物理（含 trimesh 解算）耗时
     this.playerManager.update(dt);
