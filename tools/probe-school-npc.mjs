@@ -117,13 +117,13 @@ ok(/VIOL_LABEL/.test(sm)&&/没戴红领巾/.test(sm)&&/没戴校卡/.test(sm)&&/
 ok(/_makeBubble\(viol\)/.test(sm)&&/violBubble/.test(sm),'头顶气泡生成');
 ok(/missing\.join/.test(sm)&&/✕/.test(sm),'气泡显示叉叉+缺失物');
 ok(/✓ 仪容规范/.test(sm),'守纪显示对勾');
-ok(/bubble\.visible = d < BUBBLE_REACH/.test(sm),'只在靠近时显示气泡');
+ok(/bubble\.visible = near && !npc\.bubble\.userData\.fleeing/.test(sm),'气泡只在靠近且未逃跑时显示（逃跑切惊慌气泡）');
 ok(/_rainbow\(model\)/.test(sm)&&/hue = \(i\+\+ \* 0\.173\) % 1/.test(sm),'奇装=每网格不同hue彩虹多色');
 ok(/moveSphereWorld\(colliders, s, dt, NPC_RADIUS/.test(sm),'NPC用物理碰撞修正位置');
 ok(/getColliders: \(\) => this\.colliders/.test(gsrc),'Game注入碰撞体给NPC');
 ok(/inspect\(\)/.test(sm)&&/status:/.test(sm),'inspect返回学生状况');
-ok(/case.*查看学生|text: '查看学生'/.test(gsrc),'F分派/手机按钮有查看学生');
-ok(/_createNpcPanel\(\)/.test(gsrc)&&/扣分 \(\+2学币\)/.test(gsrc),'状况面板有扣分与离开按钮');
+ok(!/查看学生/.test(gsrc),'学生详情面板已移除（用户要求；左键/手机按钮扣分即入口）');
+ok(/_createNpcPanel\(\)/.test(gsrc)&&/扣分 \(\+100学币\)/.test(gsrc),'状况面板有扣分与离开按钮');
 ok(/this\._hpStars = stars/.test(gsrc)&&/box\.insertBefore\(stars, row\)/.test(gsrc),'星画在UI血条上方(非3D头顶血条)');
 ok(/'★'\.repeat\(lv\) \+ '☆'\.repeat\(4 - lv\)/.test(gsrc),'GTA实心星+空心星4格');
 ok(!/setWantedStars/.test(gsrc),'不再往3D头顶血条画星');

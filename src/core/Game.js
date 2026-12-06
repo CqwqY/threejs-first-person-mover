@@ -428,10 +428,10 @@ export class Game {
           // 查实违纪 → 加学分（走现有客户端钱包；服务端只判定、不记余额）
           import('../player/Shop.js').then((m) => {
             const profile = this._profile;
-            if (profile) m.addCoins(profile, 2);
+            if (profile) m.addCoins(profile, 100);
             this._refreshCoins();
           }).catch((e) => console.warn('[NPC] 加学分失败:', e));
-          this._toast('查实违纪 · 学分 +2');
+          this._toast('查实违纪 · 学分 +100');
         } else {
           this._toast(r.reason || '扣分失败');
           // ⚠ 违纪等级条是**本地攒的、退出游戏就清零**（用户定）：不读服务端的 level，
@@ -3079,7 +3079,7 @@ export class Game {
     return el;
   }
 
-  // 学生状况面板：靠近按 F / 点「查看学生」打开，显示违纪详情 + 扣分/离开。
+  // 学生状况面板：保留面板本体供内部流程调用；靠近键与手机详情入口已按用户要求撤掉，扣分走左键/手机按钮。
   _createNpcPanel() {
     const ov = document.createElement('div');
     ov.className = 'kui-panel';
@@ -3092,7 +3092,7 @@ export class Game {
       '<div style="font-size:19px;font-weight:800;margin-bottom:10px;color:#fff">学生状况</div>' +
       '<div data-k="status" style="font-size:15px;line-height:1.6;margin-bottom:16px;color:#e8edf5"></div>' +
       '<div style="display:flex;gap:10px;justify-content:center">' +
-      '<button class="kui-btn kui-btn--primary" data-k="fine" style="flex:1">扣分 (+2学币)</button>' +
+      '<button class="kui-btn kui-btn--primary" data-k="fine" style="flex:1">扣分 (+100学币)</button>' +
       '<button class="kui-btn" data-k="close" style="flex:1">离开</button></div>';
     ov.querySelector('[data-k=fine]').addEventListener('pointerdown', (e) => {
       e.preventDefault(); e.stopPropagation();
