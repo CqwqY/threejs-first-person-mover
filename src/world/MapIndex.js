@@ -84,6 +84,9 @@ export function createMapIndex(scene, opts = {}) {
     mapCanvas.style.top = fullscreen ? '0' : 'calc(env(safe-area-inset-top,0px) + 14px)';
     mapCanvas.style.left = fullscreen ? '0' : 'calc(env(safe-area-inset-left,0px) + 12px)';
     mapCanvas.style.boxShadow = fullscreen ? 'none' : '0 4px 24px rgba(0,0,0,.45)';
+    // ⚠ 小地图常驻时不能压在设置/商店面板上（它们 z≈9999）；只有全屏地图才是覆盖层。
+    mapCanvas.style.zIndex = fullscreen ? '10500' : '62';
+    timeLabel.style.zIndex = fullscreen ? '10500' : '62';
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     // 时间：小态在地图下方；全屏态放底部中间（个人信息之上），始终无背景
     timeLabel.style.width = fullscreen ? '100%' : (w + 'px');
