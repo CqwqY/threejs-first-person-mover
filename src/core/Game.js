@@ -816,6 +816,7 @@ export class Game {
     this.scene.add(this.merchant.group);
     this._merchantHint = this._createMerchantHint();
     this._fineHint = this._createFineHint(); // 靠近学生 NPC 的「扣分」按钮（手机端必用，PC 也可点）
+    this._aimNpcHint = this._createAimNpcHint(); // PC 准星指着学生时的信息提示（独占，不叠加按钮）
     this._npcPanel = this._createNpcPanel(); // 学生状况面板（F 打开）
     // 「拾取」按钮：走到别人（或自己）丢在地上的物品旁边就冒出来，手机点它 / PC 按 E 都能捡
     this._pickupHint = this._createPickupHint();
@@ -3064,6 +3065,20 @@ export class Game {
     return el;
   }
 
+  // PC 准星指向学生时的提示条：显示违纪状态 + 左键扣分说明。
+  // 只做显示，不接指针事件（PC 左键直接扣分，跟准星提示不冲突）。
+  _createAimNpcHint() {
+    const el = document.createElement('div');
+    el.style.cssText =
+      'position:fixed;left:50%;top:calc(50% + 34px);transform:translateX(-50%);z-index:63;' +
+      'display:none;pointer-events:none;white-space:nowrap;text-align:center;' +
+      'padding:4px 10px;border-radius:8px;font-size:13px;line-height:1.35;' +
+      'color:#fff;background:rgba(12,20,32,.82);border:1px solid rgba(255,255,255,.24);' +
+      'text-shadow:0 1px 2px rgba(0,0,0,.8);';
+    document.body.appendChild(el);
+    return el;
+  }
+
   // 学生状况面板：靠近按 F / 点「查看学生」打开，显示违纪详情 + 扣分/离开。
   _createNpcPanel() {
     const ov = document.createElement('div');
@@ -3861,7 +3876,14 @@ export class Game {
     if (!this.scene || !Number.isFinite(msg.x) || !Number.isFinite(msg.z)) return;
     const s = this.localState;
     const from = new THREE.Vector3(msg.x, Number(msg.y) || 1.2, msg.z);
-    const to = new THREE.Vector3(s.x, s.y - Config.PLAYER_HEIGHT * 0.4, s.z);
+    // 服务端 12-06 起广播 sx/sy/sz = 发射瞬间目标位置：所有客户端看到同一条弹道。
+    // 老服务端没带时回退本机位置，保证协议前后兼容。
+    const hasAim = Number.isFinite(msg.sx) && Number.isFinite(msg.sy) && Number.isFinite(msg.sz);
+    const to = new THREE.Vector3(
+      hasAim ? msg.sx : s.x,
+      (hasAim ? msg.sy : s.y) - Config.PLAYER_HEIGHT * 0.4,
+      hasAim ? msg.sz : s.z
+    );
     const dir = to.clone().sub(from);
     const dist = dir.length();
     if (dist < 0.01) return;
@@ -3869,12 +3891,12 @@ export class Game {
     const mesh = this._obtainProjMesh(0xff3344);
     mesh.position.copy(from);
     const speed = 18;
-    const mine = msg.target === this.network.selfId;
     this._projectiles.push({
       mesh, vel: dir.multiplyScalar(speed), life: dist / speed + 0.2,
       damage: 0, radius: 0, onHit: null, id: '', visualOnly: true, gravity: 0,
-      // 到达目标附近（或超时）时：本人扣血 + 红晕
-      patrolTarget: mine ? { x: s.x, y: s.y - Config.PLAYER_HEIGHT * 0.4, z: s.z } : null,
+      // 只有目标本人参与命中判定；判定改为「弹丸与当前身体真实接触」，
+      // 不再用发射瞬间的位置快照 + 1.2m 大半径（玩家躲开了还扣血）。
+      patrolMine: msg.target === this.network.selfId,
     });
   }
 
@@ -5314,10 +5336,15 @@ export class Game {
       p.life -= dt;
       const pos = p.mesh.position;
       let hit = p.life <= 0 || pos.y <= 0.12;
-      // 老师远程弹幕：飞到目标附近就结算（本人扣血 25 + 红晕）
-      if (!hit && p.patrolTarget) {
-        const t = p.patrolTarget;
-        if (Math.hypot(pos.x - t.x, pos.y - t.y, pos.z - t.z) < 1.2) {
+      // 老师远程弹幕：弹丸与玩家当前身体真正接触才结算（本人扣血 25 + 红晕）。
+      // ⚠ 旧版拿「发射瞬间的位置快照」+1.2m 半径判定：玩家横向躲开后，
+      //    弹丸仍飞向旧点、到点就扣血 =「没达到也判定」。现在按实时身体圆柱判定。
+      if (!hit && p.patrolMine) {
+        const me = this.localState;
+        const dx = pos.x - me.x, dz = pos.z - me.z;
+        // 玩家身体：水平半径 0.55m（略宽于胶囊，保证视觉接触即中），竖直脚底~头顶。
+        const bodyDY = pos.y - (me.y - Config.PLAYER_HEIGHT * 0.4);
+        if (Math.hypot(dx, dz) < 0.55 && Math.abs(bodyDY) < Config.PLAYER_HEIGHT * 0.5) {
           hit = true;
           this._changeHealth(-25);
           this._toast('被老师的粉笔弹击中 · 血量 -25');
@@ -8889,6 +8916,22 @@ export class Game {
         if (this._fineHint) {
           if (this._fineHintShown !== showFine) { this._fineHintShown = showFine; this._fineHint.style.display = showFine ? '' : 'none'; }
           if (showFine) this._fineHint.textContent = near.viol > 0 ? '扣分 (违纪)' : '扣分 (守纪？)';
+        }
+        // PC 准星指向提示：只在非触屏（指针锁定）时出，不跟手机扣分按钮抢位置
+        if (this._aimNpcHint) {
+          const aimed = !this._attackCoarse && !this._combat && !this._isBuildActive() &&
+            (this.input && this.input.locked) ? this.schoolNpc.aimed(this.localState.yaw) : null;
+          const showAim = !!aimed;
+          if (this._aimNpcHintShown !== showAim) {
+            this._aimNpcHintShown = showAim;
+            this._aimNpcHint.style.display = showAim ? '' : 'none';
+          }
+          if (showAim) {
+            const txt = aimed.viol > 0
+              ? '学生 · 违纪(' + aimed.missing.join('/') + ') · 左键扣分'
+              : '学生 · 仪容规范 · 左键扣分=误扣涨星';
+            if (this._aimNpcHint.textContent !== txt) this._aimNpcHint.textContent = txt;
+          }
         }
         this._updateWantBar();
       }

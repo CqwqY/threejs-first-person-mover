@@ -373,6 +373,27 @@ export class SchoolNpcManager {
       missing: [1, 2, 4].filter((b) => best.viol & b).map((b) => VIOL_LABEL[b]) } : null;
   }
 
+  // PC 准星指向的学生：yaw 是 three 相机约定（0 朝 -Z），
+  // 水平朝向向量 = (-sin(yaw), -cos(yaw))；夹角小于阈值且距离够近才算「指着」。
+  // 不用射线：NPC 是 SkinnedMesh 动态体，射线会被场景遮挡/骨骼误判（静默失效 #6）。
+  aimed(yaw, maxDist = REACH, cosMin = Math.cos(0.26)) {
+    const p = this.getPlayer();
+    if (!Number.isFinite(yaw) || !p || !Number.isFinite(p.x) || !Number.isFinite(p.z)) return null;
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+    let best = null, bestScore = -Infinity;
+    for (const npc of this.npcs.values()) {
+      const dx = npc.x - p.x, dz = npc.z - p.z;
+      const d = Math.hypot(dx, dz);
+      if (d > maxDist || d < 0.05) continue;
+      const cos = (fx * dx + fz * dz) / d;
+      if (cos < cosMin) continue;
+      const score = cos * 2 - d / maxDist; // 先取最正对，再取最近
+      if (score > bestScore) { bestScore = score; best = npc; }
+    }
+    return best ? { id: best.id, dist: Math.hypot(best.x - p.x, best.z - p.z), viol: best.viol,
+      missing: [1, 2, 4].filter((b) => best.viol & b).map((b) => VIOL_LABEL[b]) } : null;
+  }
+
   // 范围伤害命中检测（枪/手雷/球）：返回半径内最近的 NPC id。
   // y 也参与判定（2m 高），这样楼上打不到楼下的人。
   hitAt(x, y, z, radius) {
