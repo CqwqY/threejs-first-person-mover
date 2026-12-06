@@ -14,6 +14,8 @@ import * as THREE from 'three';
 
 export const ZIPLINE_URL = 'builtin:zipline';
 export const HOOP_URL = 'builtin:hoop';
+export const HYDRANT_URL = 'builtin:hydrant';
+export const TRASHBIN_URL = 'builtin:trashbin';
 
 const ZIP_LEN = 15;    // 水平跨距（米）
 const ZIP_HI = 9;      // 近端柱高
@@ -28,7 +30,7 @@ export function getZiplines() {
   }
   return _zips;
 }
-export function clearBuiltinInstances() { _zips.length = 0; _zones.length = 0; _hoops.length = 0; }
+export function clearBuiltinInstances() { _zips.length = 0; _zones.length = 0; _hoops.length = 0; _hydrants.length = 0; _bins.length = 0; }
 
 // 两条线段间最近点投影（纯函数，供运行时定位 + 探针单测）。
 // 返回 { t: 0..1, x,y,z 投影点, dist: 玩家到线段距离 }
@@ -106,6 +108,8 @@ export function createBuiltin(kind) {
   if (kind === 'zipline') return buildZipline();
   if (kind === 'zone') return buildZone();
   if (kind === 'hoop') return buildHoop();
+  if (kind === 'hydrant') return buildHydrant();
+  if (kind === 'trashbin') return buildTrashBin();
   return new THREE.Group();
 }
 
@@ -257,4 +261,79 @@ export function courtFromPoints(x1, z1, x2, z2, minSide = 4) {
   if (maxX - minX < minSide) { const c = (minX + maxX) / 2; minX = c - minSide / 2; maxX = c + minSide / 2; }
   if (maxZ - minZ < minSide) { const c = (minZ + maxZ) / 2; minZ = c - minSide / 2; maxZ = c + minSide / 2; }
   return { minX, maxX, minZ, maxZ };
+}
+
+// ---------------------------------------------------------------------------
+// 消火栓 / 垃圾桶（builtin:hydrant / builtin:trashbin）：场景玩具。
+// 消火栓：柱子 + 出水口，运行时由 Game 拉出一根水管持续喷水（水流/冲走逻辑在 Game）。
+//   局部约定：原点在地面，出水口朝 -Z，口径半径 0.16m，出水点 (0,1.05,-0.42)。
+// 垃圾桶：圆筒 + 盖，玩家 F 钻进去后本体跟随玩家移动（Game 驱动），盖在藏身时半透明。
+//   局部约定：原点在地面，桶高 1.2m，内部中心 (0,0.6,0)。
+// ---------------------------------------------------------------------------
+const _hydrants = [];
+const _bins = [];
+// ⚠ 不能像 zipline 那样"没 parent 就剪掉"：createBuiltin 返回后、调用方 add 到场景前，
+//   实例本来就没有 parent —— 那一瞬 getHydrants() 会把它永久剪掉（编辑器预览 hover 常触发）。
+//   这两个表由 clearBuiltinInstances() 在场景重建时统一清空。
+export function getHydrants() { return _hydrants; }
+export function getTrashBins() { return _bins; }
+
+function buildHydrant() {
+  const g = new THREE.Group();
+  g.name = '消火栓';
+  const red = new THREE.MeshStandardMaterial({ color: 0xd62828, roughness: 0.45, metalness: 0.35 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x8a1c1c, roughness: 0.6, metalness: 0.3 });
+  const steel = new THREE.MeshStandardMaterial({ color: 0xb8bec6, roughness: 0.4, metalness: 0.6 });
+
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.4, 0.12, 12), dark);
+  base.position.y = 0.06;
+  g.add(base);
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.3, 0.95, 14), red);
+  body.position.y = 0.6;
+  g.add(body);
+  const cap = new THREE.Mesh(new THREE.SphereGeometry(0.28, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), red);
+  cap.position.y = 1.07;
+  g.add(cap);
+  // 两侧出水口（只 -Z 那个接水管，另一个是装饰）
+  for (const z of [-0.42, 0.42]) {
+    const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 0.28, 10), steel);
+    nozzle.rotation.x = Math.PI / 2;
+    nozzle.position.set(0, 0.72, z);
+    g.add(nozzle);
+  }
+  // 顶部阀门（十字）
+  const valve = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.035, 6, 14), steel);
+  valve.position.y = 1.32; valve.rotation.x = Math.PI / 2;
+  g.add(valve);
+
+  g.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  g.userData.__hydrant = {
+    outlet: new THREE.Vector3(0, 0.72, -0.56), // 出水点（局部）
+    active: false,
+  };
+  _hydrants.push(g);
+  return g;
+}
+
+function buildTrashBin() {
+  const g = new THREE.Group();
+  g.name = '垃圾桶';
+  const green = new THREE.MeshStandardMaterial({ color: 0x2e7d55, roughness: 0.75, metalness: 0.1 });
+  const rimMat = new THREE.MeshStandardMaterial({ color: 0x1f5c3d, roughness: 0.65, metalness: 0.2 });
+
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.38, 1.05, 16, 1, true), green);
+  body.position.y = 0.53;
+  body.material.side = THREE.DoubleSide;
+  g.add(body);
+  const bottom = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.06, 16), rimMat);
+  bottom.position.y = 0.03;
+  g.add(bottom);
+  const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.47, 0.47, 0.08, 16), rimMat);
+  lid.position.y = 1.09;
+  g.add(lid);
+
+  g.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  g.userData.__trashbin = { lid, occupied: false };
+  _bins.push(g);
+  return g;
 }

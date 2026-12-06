@@ -111,6 +111,9 @@ const LIBRARY = [
   { label: '三维区域', url: 'builtin:zone' },
   // 程序化内置摆件：篮球架。自带可调球场半径，玩家在范围内可按跳键投篮（判定条玩法）。
   { label: '篮球架', url: 'builtin:hoop' },
+  // 场景玩具：消火栓（拉水管喷水冲人）/ 垃圾桶（钻进去移动）
+  { label: '消火栓', url: 'builtin:hydrant' },
+  { label: '垃圾桶', url: 'builtin:trashbin' },
   ...[
     'building-small-a.glb', 'building-small-b.glb', 'building-small-c.glb', 'building-small-d.glb',
     'building-garage.glb', 'watertower.glb', 'fountain.glb', 'bench.glb', 'lamp.glb', 'tree.glb', 'bush.glb',
@@ -119,6 +122,8 @@ const LIBRARY = [
 const ZIPLINE_URL = 'builtin:zipline';
 const ZONE_URL = 'builtin:zone';
 const HOOP_URL = 'builtin:hoop';
+const HYDRANT_URL = 'builtin:hydrant';
+const TRASHBIN_URL = 'builtin:trashbin';
 
 // 已导入模型（存进游戏 assets 目录），持久化在 localStorage
 const IMPORT_KEY = 'city.builder.imports.v1';

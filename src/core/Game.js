@@ -10,6 +10,7 @@ import { TemporalUpscale } from '../world/TemporalUpscale.js';
 import { ADAPT, adaptScaleDecision, tsrScaleCap } from './AdaptiveScale.js';
 import { vehicleSeatPose } from '../world/Attachment.js';
 import { getZiplines, getZones, pointInZoneLocal, projectOnSegment } from '../world/builtins.js';
+import { createSceneToys } from '../world/Toys.js';
 import { sceneFire, setSceneEventSyncHook } from '../world/sceneEvents.js';
 import { updateSceneMovers, sceneMoverCount, getSceneMoverSnapshot, applySceneMoverSnapshot } from '../world/sceneMovers.js';
 import { createSettingsPanel, loadSettings, computeSunOffset, DEFAULT_SETTINGS } from '../ui/SettingsPanel.js';
@@ -439,6 +440,17 @@ export class Game {
           if (r.wrong) this.schoolNpc.setWant(this.schoolNpc.wantLevel + 1);
         }
       },
+    });
+
+    // ---- 场景玩具：消火栓（拉管喷水冲人）/ 垃圾桶（钻进去移动）----
+    // 本机可见的运行时状态放在 Toys.js；模型由 builtins 程序化生成，编辑器摆放全复用。
+    this.toys = createSceneToys({
+      scene: this.scene,
+      getPlayer: () => this.localState,
+      getPhysics: () => this.localPlayer && this.localPlayer.physics,
+      getCamera: () => this.camera,
+      onToast: (m) => this._toast(m),
+      isEnabled: () => !this._soul && !this._dead && !this._combat && !this._isBuildActive(),
     });
 
     // ---- 地图索引追踪（I 键）：索引非平地楼房 + 俯视平面地图，为 NPC 寻路留数据 ----
@@ -8019,6 +8031,8 @@ export class Game {
   _interactKey() {
     if (this._soul || this._dead) return;
     // 学生状况面板已移除：扣分走左键（PC）/蓝色按钮（手机），F 交还给场景互动。
+    // 0) 场景玩具：喷水/藏桶时优先退出，靠近时开启（消火栓/垃圾桶）
+    if (this.toys && this.toys.interact()) return;
     // 1) 挂在索上：这一下是松手
     if (this._zip) { this._exitZipline(); return; }
     // 2) 锁在球里：这一下是出来
@@ -8171,6 +8185,13 @@ export class Game {
         this._ballHintShown = true;
         this._toast('大足球：' + (this._coarsePointer ? '点「切换」选要进的，再点「进入」' : '滚轮/瞄准切换要进哪颗，' + this._keyLabel(Config.INTERACT_KEY) + ' 进入'));
       }
+    }
+    // 场景玩具：F 分派的最优先项，按钮也排最前（喷水/藏桶时显示退出）
+    if (this.toys && this.toys.isActive()) out.push(markF({ text: '退出玩具', fn: () => this.toys.interact() }));
+    else if (this.toys) {
+      const hint = this.toys.getHint();
+      if (hint === 'F 拉出水管喷水') out.push(markF({ text: '拉水管', fn: () => this.toys.interact() }));
+      else if (hint === 'F 藏进垃圾桶') out.push(markF({ text: '藏进桶', fn: () => this.toys.interact() }));
     }
     const tab = this._zoneTabActive;
     if (tab && tab.event) out.push(markF({ text: tab.text || '互动', fn: () => this._fireZoneTab() }));
@@ -8890,6 +8911,8 @@ export class Game {
     // ⚠ 必须排在玩家物理**之前**：配了运动器的物件是活动物体，碰撞体随动在这一次调用里刷好，
     //   玩家本帧解算才能用上「门现在的位置」（放在后面会慢一帧，快速升降/关门时会出现穿模）。
     updateSceneMovers(dt);
+    // 场景玩具：先算喷水冲走（写 velocityHold），本帧玩家物理就能用上
+    if (this.toys) this.toys.update(dt);
     // 每 3s 上报一次运动器全量姿态。服务端只放行房间内编号最小的那条并广播全房间，
     // 后进来的人因此能对齐已升起的平台，长期漂移也被周期性校正。
     // 事件同步负责「什么时候动」，快照负责「现在在哪」——两者缺一不可。
