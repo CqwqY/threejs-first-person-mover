@@ -23,13 +23,14 @@ const physics = { velocity: { x: 0, y: 0, z: 0 } };
 const cam = new THREE.PerspectiveCamera();
 cam.position.set(0, 1.7, -3); cam.lookAt(0, 1.7, -10); cam.updateMatrixWorld();
 const hurts = [], sent = [];
+const input = { _k: new Set(), isDown(c) { return this._k.has(c); } };
 let npcs = [];
 const toys = createSceneToys({
   scene, getPlayer: () => player, getPhysics: () => physics, getCamera: () => cam,
   onToast: () => {}, isEnabled: () => true, sendToy: (e, i) => sent.push({ e, i }),
   getNpcs: () => npcs, sendHurtNpc: (n, d) => hurts.push({ n, d }),
   getPlayerById: () => null, addCoins: () => 100, heal: () => {}, getHealth: () => 50,
-  getProfile: () => ({}),
+  getProfile: () => ({}), getInput: () => input,
 });
 
 // ① 藏桶：桶底在脚底（0），相机压到 0.85
@@ -64,13 +65,15 @@ ok(info0.open && info0.total === 2 && info0.idx === 0, '监控打开，2 路');
 const lens0 = new THREE.Vector3(0, 2.5, -0.7).applyMatrix4(getCameras()[0].matrixWorld);
 ok(cam.position.distanceTo(lens0) < 0.01, '相机挪到第 1 路摄像头镜头位置');
 ok(physics.controlLock === true, '监控中锁住玩家移动');
-toys.cycleMonitor(1);
+input._k.add('ArrowRight'); // 模拟按 →
 toys.update(0.016);
-ok(toys.monitorInfo().idx === 1, '→ 切到第 2 路');
+ok(toys.monitorInfo().idx === 1, '→ 键切到第 2 路（轮询边沿）');
 const lens1 = new THREE.Vector3(0, 2.5, -0.7).applyMatrix4(getCameras()[1].matrixWorld);
 ok(cam.position.distanceTo(lens1) < 0.01, '相机挪到第 2 路位置');
-toys.cycleMonitor(1);
-ok(toys.monitorInfo().idx === 0, '循环回第 1 路');
+input._k.delete('ArrowRight'); toys.update(0.016); // 松手
+input._k.add('KeyD'); toys.update(0.016);
+ok(toys.monitorInfo().idx === 0, 'D 键切回第 1 路');
+input._k.delete('KeyD'); toys.update(0.016);
 toys.closeMonitor();
 ok(physics.controlLock === false, '退出监控恢复操控');
 

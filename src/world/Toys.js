@@ -25,7 +25,7 @@ export function createSceneToys(opts = {}) {
     sendToy = () => {}, getPlayerById = () => null,
     renderer = null, getNpcs = () => [], onWitness = () => {},
     addCoins = () => 0, heal = () => {}, getProfile = () => null,
-    getHealth = () => 100, sendHurtNpc = () => {} } = opts;
+    getHealth = () => 100, sendHurtNpc = () => {}, getInput = () => null } = opts;
 
   let activeHydrant = null;  // { group, mesh, dir:Vector3, origin:Vector3, t:Number }
   let hiddenBin = null;      // 藏身中的垃圾桶 group
@@ -34,6 +34,7 @@ export function createSceneToys(opts = {}) {
   let monitorOpen = false;   // 监控面板是否打开
   let monitorCamIdx = 0;     // 当前监控路序号
   let monitorPrevLock = false; // 进入监控前的 controlLock，退出时还原
+  let monitorPrevRight = false, monitorPrevLeft = false; // 左右键上一帧状态（边沿检测）
   const camSeen = new Map(); // camId:npcId -> 上次告警时刻（防每帧涨星）
   const sprayHits = new Set(); // 本次开阀已喷中的 NPC（防每帧重复扣血）
   const _camMatrix = new THREE.Matrix4();
@@ -355,14 +356,18 @@ export function createSceneToys(opts = {}) {
     cur.updateMatrixWorld();
   }
 
-  // 左右键切换监控路：只在监控开启时吞掉按键（避免影响正常行走）
-  if (typeof window !== 'undefined') {
-    window.addEventListener('keydown', (e) => {
-      if (!monitorOpen || !isEnabled()) return;
-      if (e.code !== 'ArrowLeft' && e.code !== 'ArrowRight' && e.code !== 'KeyA' && e.code !== 'KeyD') return;
-      e.preventDefault(); e.stopPropagation();
-      cycleMonitor(e.code === 'ArrowRight' || e.code === 'KeyD' ? 1 : -1);
-    }, true);
+  // ←/→ 或 A/D 切路：主循环轮询 Input 边沿。
+  // 不用 keydown 监听：Input 在 document 上监听，可能被其它 UI 的 stopPropagation 吞掉；
+  // 轮询 isDown 并检测「上一帧未按下、这一帧按下」最可靠，且天然不会连发。
+  function pollMonitorKeys() {
+    if (!monitorOpen) return;
+    const input = getInput && getInput();
+    if (!input || !input.isDown) return;
+    const right = input.isDown('ArrowRight') || input.isDown('KeyD');
+    const left = input.isDown('ArrowLeft') || input.isDown('KeyA');
+    if (right && !monitorPrevRight) cycleMonitor(1);
+    else if (left && !monitorPrevLeft) cycleMonitor(-1);
+    monitorPrevRight = right; monitorPrevLeft = left;
   }
 
   // F 交互：优先级 监控面板关闭 > 被冲水时退出 > 藏桶中退出 > 抱桌放下
@@ -437,7 +442,7 @@ export function createSceneToys(opts = {}) {
     }
 
     updateCameras(performance.now() / 1000);
-    if (monitorOpen) applyMonitorCamera();
+    if (monitorOpen) { pollMonitorKeys(); applyMonitorCamera(); }
 
     if (activeHydrant) {
       const m = activeHydrant.mesh;

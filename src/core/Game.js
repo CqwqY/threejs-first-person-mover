@@ -468,6 +468,7 @@ export class Game {
       addCoins: (profile, n) => addCoins(profile, n),
       heal: (n) => this._changeHealth(n),
       getHealth: () => this.localState && this.localState.health,
+      getInput: () => this.input,
       getProfile: () => this._profile,
       sendHurtNpc: (npc, damage) => { if (this.network) this.network.sendHurtNpc(npc, damage); },
     });
