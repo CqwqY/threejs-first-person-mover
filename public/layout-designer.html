@@ -269,27 +269,48 @@ function hitTest(x,y){
   hit.sort((a,b)=>b.z-a.z||b.order-a.order);
   return hit[0]||null;
 }
+let dragBound=false, dragging=false;
 function bindFrameDrag(){
-  const d=doc(),w=win();if(!d||!w)return;
+  const d=doc();if(!d||dragBound)return; // 幂等：scan/load 反复调用只绑一次
+  dragBound=true;
   d.addEventListener('pointerdown',e=>{
-    if(!editing||playMode)return;
+    if(!editing||playMode||dragging)return;
     const it=hitTest(e.clientX,e.clientY);
     if(!it)return;
     e.preventDefault();e.stopPropagation();
+    dragging=true;
     if(sel&&sel!==it.sel)outline(items.find(x=>x.sel===sel),false);
     sel=it.sel;outline(it,true);syncInputs();render();
+    // iframe 坐标 → 父页坐标：拖拽监听挂父页 window，跨 iframe 边界松手也能收到
+    const fr=frame.getBoundingClientRect();
     const sx=e.clientX,sy=e.clientY,r=it.el.getBoundingClientRect(),ox=r.left,oy=r.top,st=it.el.style;
     const move=ev=>{
-      ev.preventDefault();ev.stopPropagation();
+      if(!dragging)return;
+      ev.preventDefault();
       st.right='auto';st.bottom='auto';st.transform='none';
       st.left=(ox+ev.clientX-sx)+'px';st.top=(oy+ev.clientY-sy)+'px';
       const nr=it.el.getBoundingClientRect();
       it.x=Math.round(nr.left);it.y=Math.round(nr.top);
       $('px').value=it.x;$('py').value=it.y;
     };
-    const up=ev=>{ev.preventDefault();ev.stopPropagation();w.removeEventListener('pointermove',move);w.removeEventListener('pointerup',up);exportJSON()};
-    w.addEventListener('pointermove',move,true);w.addEventListener('pointerup',up,true);
+    const up=()=>{
+      if(!dragging)return;
+      dragging=false;
+      window.removeEventListener('pointermove',move,true);
+      window.removeEventListener('pointerup',up,true);
+      window.removeEventListener('pointercancel',up,true);
+      exportJSON();
+    };
+    window.addEventListener('pointermove',move,true);
+    window.addEventListener('pointerup',up,true);
+    window.addEventListener('pointercancel',up,true);
   },true);
+}
+// 切模式/扫描/重载前强制结束拖拽，防指针卡住
+function endDrag(){
+  if(!dragging)return;
+  dragging=false;
+  $('status').textContent='拖拽已结束';
 }
 
 function exportJSON(){
@@ -305,11 +326,13 @@ function exportJSON(){
 }
 
 function reload(src){
+  endDrag();dragBound=false;
   restoreForced();items=[];sel=null;$('list').innerHTML='';$('layers').innerHTML='';$('triggers').innerHTML='';
   frame.src=src;
 }
 $('pure').onclick=()=>{pureOn=!pureOn;$('pure').classList.toggle('on',pureOn);applyPureUI()};
 function setPlayMode(on){
+  endDrag();
   playMode=on;editing=!on;
   $('modePlay').classList.toggle('on',on);$('modeEdit').classList.toggle('on',!on);
   applyLock();
