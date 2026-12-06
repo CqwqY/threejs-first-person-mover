@@ -117,7 +117,8 @@ ok(/points: pts/.test(msrc)&&/yFrom/.test(msrc),'路径含点集与起止高度�
 ok(/borderRadius = fullscreen \? '0' : '50%'/.test(msrc),'地图圆形');
 ok(/left = fullscreen \? '0' : 'calc\(env\(safe-area-inset-left,0px\) \+ 12px\)'/.test(msrc),'地图在左侧');
 ok(/scaleOf\(W, H, R\)/.test(msrc)&&/W \/ 2 \+ \(x - px\) \* scaleOf/.test(msrc),'X\/Z统一比例（全屏不拉伸）');
-ok(/ctx\.translate\(W \/ 2, H \/ 2\)/.test(msrc),'玩家箭头恒在圆心');
+ok(/if \(!fullscreen\) return \{ x: bx, z: bz \}/.test(msrc) && /ctx\.translate\(sx, sy\)/.test(msrc),
+  '小态视图中心恒玩家位置；箭头按世界坐标画（全屏拖动后会离开中心）');
 ok(/fullscreen = !fullscreen/.test(msrc)&&/window\.innerWidth/.test(msrc),'点击地图切全屏');
 ok(/background:transparent/.test(msrc),'时间标签无背景填充');
 ok(/setTime\(text\)/.test(msrc)&&/timeLabel\.textContent/.test(msrc),'时间可更新');

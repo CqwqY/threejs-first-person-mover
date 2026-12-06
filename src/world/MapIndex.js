@@ -52,6 +52,11 @@ export function createMapIndex(scene, opts = {}) {
   let bakeMeta = null;          // { minX, minZ, cell, cols, rows }
   let bakeKey = '';             // 碰撞体变化检测：长度 + 首末三角数
   let bakeDirty = true;
+  // 全屏缩放/拖动：zoom 是放大倍率（1=默认 160m 视野），panX/panZ 是视图中心相对玩家的世界偏移。
+  // 只在全屏态生效；退出全屏或双击复位。⚠ 初值必须在构造时给（静默失效 #2：累加字段未初始化）。
+  let zoom = 1;
+  let panX = 0, panZ = 0;
+  let dragging = false, dragMoved = false, dragX = 0, dragY = 0, suppressClick = false;
 
   // ---------- 持久化 ----------
   function loadPaths() {
@@ -101,6 +106,78 @@ export function createMapIndex(scene, opts = {}) {
     timeLabel.style.textAlign = fullscreen ? 'center' : 'center';
   }
 
+  // 全屏地图的缩放/拖动：滚轮以光标为锚点缩放，拖动平移视图中心。
+  // ⚠ 事件用 pointer 而非 mouse：手机/触屏也能拖；pointerup 挂 window 上，
+  //    手指/鼠标移出画布再松手也能正确收尾（复用设计器那次的教训）。
+  function installViewControls() {
+    mapCanvas.addEventListener('wheel', (e) => {
+      if (!fullscreen) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = mapCanvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+      const W = rect.width, H = rect.height;
+      const before = viewCenter();
+      const R0 = VIEW_R_FULL / zoom;
+      const s0 = scaleOf(W, H, R0);
+      // 光标下的世界坐标（缩放前）
+      const wx = before.x + (mx - W / 2) / s0;
+      const wz = before.z + (my - H / 2) / s0;
+      const next = Math.max(0.25, Math.min(6, zoom * (e.deltaY > 0 ? 0.85 : 1.18)));
+      if (next === zoom) return;
+      zoom = next;
+      // 缩放后让同一世界点仍落在光标下：反解 pan
+      const R1 = VIEW_R_FULL / zoom;
+      const s1 = scaleOf(W, H, R1);
+      const p = getPlayer();
+      const bx = p && Number.isFinite(p.x) ? p.x : 0;
+      const bz = p && Number.isFinite(p.z) ? p.z : 0;
+      panX = wx - (mx - W / 2) / s1 - bx;
+      panZ = wz - (my - H / 2) / s1 - bz;
+      draw();
+    }, { passive: false });
+
+    mapCanvas.addEventListener('pointerdown', (e) => {
+      if (!fullscreen) return;
+      dragging = true; dragMoved = false;
+      dragX = e.clientX; dragY = e.clientY;
+      if (mapCanvas.setPointerCapture) { try { mapCanvas.setPointerCapture(e.pointerId); } catch (_) { /* 老浏览器忽略 */ } }
+      e.preventDefault(); e.stopPropagation();
+    });
+    window.addEventListener('pointermove', (e) => {
+      if (!dragging || !fullscreen) return;
+      const dx = e.clientX - dragX, dy = e.clientY - dragY;
+      if (!dragMoved && Math.hypot(dx, dy) > 4) dragMoved = true;
+      if (!dragMoved) return;
+      const W = mapCanvas.clientWidth || 1280, H = mapCanvas.clientHeight || 720;
+      const s = scaleOf(W, H, VIEW_R_FULL / zoom);
+      panX -= dx / s; panZ -= dy / s; // 拖动方向与世界坐标反向
+      dragX = e.clientX; dragY = e.clientY;
+      if (dragMoved) suppressClick = true;
+      draw();
+    });
+    window.addEventListener('pointerup', () => {
+      if (!dragging) return;
+      dragging = false;
+      // 拖过就吞掉紧接着的 click；没拖过保留点击切全屏
+      if (dragMoved) suppressClick = true;
+    });
+    mapCanvas.addEventListener('dblclick', (e) => {
+      if (!fullscreen) return;
+      e.preventDefault(); e.stopPropagation();
+      zoom = 1; panX = 0; panZ = 0; draw();
+    });
+  }
+
+  // 当前视图中心（世界坐标）：小态恒玩家位置；全屏态玩家 + pan 偏移
+  function viewCenter() {
+    const p = getPlayer();
+    const bx = p && Number.isFinite(p.x) ? p.x : 0;
+    const bz = p && Number.isFinite(p.z) ? p.z : 0;
+    if (!fullscreen) return { x: bx, z: bz };
+    return { x: bx + panX, z: bz + panZ };
+  }
+
   function ensureCanvas() {
     if (mapCanvas) return;
     mapCanvas = document.createElement('canvas');
@@ -115,9 +192,13 @@ export function createMapIndex(scene, opts = {}) {
     document.body.appendChild(timeLabel);
     ctx = mapCanvas.getContext('2d');
     applySize();
+    installViewControls();
     mapCanvas.addEventListener('click', (e) => {
       e.stopPropagation();
+      // 拖动超过阈值后不当作点击（否则拖着拖着就退出全屏了）
+      if (suppressClick) { suppressClick = false; return; }
       fullscreen = !fullscreen;
+      if (!fullscreen) { zoom = 1; panX = 0; panZ = 0; } // 回小地图恢复玩家居中
       applySize();
       // 全屏才显示个人信息（校卡），小态隐藏
       if (opts.onFullscreen) opts.onFullscreen(fullscreen);
@@ -382,10 +463,10 @@ export function createMapIndex(scene, opts = {}) {
     if (!ctx) return;
     const W = fullscreen ? (window.innerWidth || 1280) : MAP_SIZE;
     const H = fullscreen ? (window.innerHeight || 720) : MAP_SIZE;
-    const R = fullscreen ? VIEW_R_FULL : VIEW_R;
+    const R = fullscreen ? VIEW_R_FULL / zoom : VIEW_R;
     const p = getPlayer();
-    const px = p && Number.isFinite(p.x) ? p.x : 0;
-    const pz = p && Number.isFinite(p.z) ? p.z : 0;
+    const center = viewCenter();
+    const px = center.x, pz = center.z;
 
     ctx.clearRect(0, 0, W, H);
     ctx.save();
@@ -432,7 +513,12 @@ export function createMapIndex(scene, opts = {}) {
     // 动态标记：NPC / 玩家 / 载具 / 超市（在玩家箭头之前画，箭头压最上）
     drawMarkers(px, pz, W, H, R);
 
-    // 玩家箭头：恒在画布中心
+    // 玩家箭头：小态恒在画布中心；全屏拖动后按世界坐标画（可能不在中心，甚至移出视野）。
+    const ax = p && Number.isFinite(p.x) ? p.x : px;
+    const az = p && Number.isFinite(p.z) ? p.z : pz;
+    const sx = pxOf(ax, px, W, H, R), sy = pyOf(az, pz, W, H, R);
+    // 完全移出视野就不画（省得画在边缘外）；外面 ctx.save() 必须成对 restore
+    if (sx >= -20 && sx <= W + 20 && sy >= -20 && sy <= H + 20) {
     let yaw = 0;
     const cam = getCamera();
     if (cam) {
@@ -440,7 +526,7 @@ export function createMapIndex(scene, opts = {}) {
       yaw = Math.atan2(dir.x, dir.z);
     }
     ctx.save();
-    ctx.translate(W / 2, H / 2);
+    ctx.translate(sx, sy);
     // 地图 Y 轴 = 世界 +Z（pyOf 中 z 增大→屏幕下），与 three 相机 yaw 的符号约定相反 →
     // 必须 +π 翻转，否则玩家看 +Z 时箭头却指向屏幕上方（差 180°，用户实测确认）。
     ctx.rotate(Math.PI - yaw);
@@ -450,6 +536,7 @@ export function createMapIndex(scene, opts = {}) {
     ctx.beginPath(); ctx.moveTo(0, -9); ctx.lineTo(5, 5); ctx.lineTo(-5, 5); ctx.closePath();
     ctx.fill(); ctx.stroke();
     ctx.restore();
+    }
     ctx.restore();
 
     // 小态圆环描边
@@ -463,6 +550,18 @@ export function createMapIndex(scene, opts = {}) {
       ctx.font = '12px system-ui,"Microsoft YaHei",sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText('录制中 ' + current.length + ' 点', W / 2, H - 14);
+      ctx.textAlign = 'start';
+    }
+    // 全屏操作提示：缩放倍率 + 拖动/双击复位（画在左下，避开底部时间标签）
+    if (fullscreen) {
+      const txt = '滚轮缩放 ' + zoom.toFixed(1) + '×   拖动平移   双击复位   点击退出';
+      ctx.font = '12px system-ui,"Microsoft YaHei",sans-serif';
+      ctx.textAlign = 'left';
+      const tw = ctx.measureText(txt).width;
+      ctx.fillStyle = 'rgba(8,14,24,.72)';
+      ctx.fillRect(12, H - 40, tw + 20, 26);
+      ctx.fillStyle = 'rgba(255,255,255,.9)';
+      ctx.fillText(txt, 22, H - 22);
       ctx.textAlign = 'start';
     }
   }
