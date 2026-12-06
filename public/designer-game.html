@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+<title>设计器 · 移动端模拟壳</title>
+<link rel="icon" type="image/x-icon" href="/favicon.ico" />
+<style>
+  html,body{margin:0;padding:0;height:100%;overflow:hidden;touch-action:none;overscroll-behavior:none;-webkit-text-size-adjust:100%;text-size-adjust:100%;-webkit-tap-highlight-color:transparent}
+  #app{width:100%;height:100%;display:block}
+  canvas{display:block}
+</style>
+<!--
+  移动端模拟：游戏用 src/util/isCoarse.js 的 matchMedia('(pointer: fine/coarse)') 判手机。
+  桌面 iframe 里主指针是鼠标 → 判电脑 → 只出 PC UI。这里在模块加载前把信号改成触屏。
+  仅本页生效，index.html 与正式游戏完全不受影响。
+-->
+<script>
+(function () {
+  var native = window.matchMedia ? window.matchMedia.bind(window) : function (q) {
+    return { media: q, matches: false, addListener: function () {}, removeListener: function () {},
+      addEventListener: function () {}, removeEventListener: function () {} };
+  };
+  function mq(q) {
+    var isFine = /pointer\s*:\s*fine/i.test(q);
+    var isCoarse = /pointer\s*:\s*coarse/i.test(q);
+    var isHover = /hover\s*:\s*hover/i.test(q);
+    var isNoHover = /hover\s*:\s*none/i.test(q);
+    if (isFine || isCoarse || isHover || isNoHover) {
+      var matches = isCoarse || isNoHover;
+      return {
+        media: q, matches: matches, onchange: null,
+        addListener: function () {}, removeListener: function () {},
+        addEventListener: function () {}, removeEventListener: function () {},
+        dispatchEvent: function () { return false; }
+      };
+    }
+    return native(q);
+  }
+  window.matchMedia = mq;
+  try { Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, get: function () { return 5; } }); } catch (e) {}
+  try { window.ontouchstart = null; } catch (e) {}
+  window.__layoutDesignerMobile = true;
+})();
+</script>
+</head>
+<body>
+<div id="app"></div>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>
