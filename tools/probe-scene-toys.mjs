@@ -31,11 +31,10 @@ ok(toys.getHint() === 'F 拉出水管喷水', '靠近消火栓显示提示');
 ok(toys.interact() === true, 'F 开启喷水');
 ok(h.userData.__hydrant.active === true, '消火栓被告知激活');
 ok(scene.children.some((o) => o.type === 'Group' && o !== h && o !== b), '场景里出现水柱 group');
-// 玩家走到水柱轴线上 → 被冲走（velocityHold 写入）
-player.z = -4;
+// 新契约：视角方向喷水，冲的是学生；玩家握管不被自己冲
 toys.update(0.016);
-ok(physics.velocityHold && physics.velocityHold.z < -5, '喷到玩家 → velocityHold 沿喷水方向冲走（z 负）');
-ok(toys.getHint().includes('水流冲击中'), '显示被冲提示');
+ok(!physics.velocityHold, '本机握管时自己不被自己的水冲');
+ok(toys.getHint().includes('水枪瞄准中'), '显示握管瞄准提示');
 ok(toys.interact() === true && h.userData.__hydrant.active === false, 'F 关水');
 ok(!scene.children.some((o) => o.type === 'Group' && o !== h && o !== b), '水柱视觉已移除');
 ok(!physics.velocityHold || physics.velocityHold.t <= 0.12, '关水后不再续写冲走速度');
@@ -62,9 +61,9 @@ ok(toys2.eyeHeight(1.7) === 1.7, '出来恢复眼高');
 console.log('\n== Game 接线 ==');
 const g = src('../src/core/Game.js');
 ok(/createSceneToys\(/.test(g), 'Game 创建 toys');
-ok(/this\.toys\.interact\(this\._monitorCtx\)/.test(g), 'F 键分派调用 toys（含监控画面 ctx）');
+ok(/this\.toys\.interact\(\)/.test(g), 'F 键分派调用 toys');
 ok(/this\.toys\.update\(dt\)/.test(g), '主循环每帧推进 toys');
-ok(/退出玩具|关闭监控/.test(g) && /this\.toys\.getHint\(\)/.test(g) && /this\.toys\.interact\(this\._monitorCtx\)/.test(g), '标准互动按钮接入（动态提示）');
+ok(/退出玩具|关闭监控/.test(g) && /this\.toys\.getHint\(\)/.test(g) && /this\.toys\.interact\(\)/.test(g), '标准互动按钮接入（动态提示）');
 
 console.log('\n结果: ' + pass + ' pass, ' + fail + ' fail');
 if (fail) process.exit(1);

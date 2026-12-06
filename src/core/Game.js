@@ -3192,32 +3192,21 @@ export class Game {
   }
 
   // 监控终端画面：4 路摄像头拼图（Toys.renderMonitor 每 0.2s 写一次这个 canvas）。
+  // 监控 HUD：不用全屏面板。相机已被 Toys 挪到摄像头位置，这里只显示路数/切换提示。
   _createMonitorPanel() {
     const ov = document.createElement('div');
-    ov.className = 'kui-panel';
     ov.style.cssText =
-      'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:9800;display:none;' +
-      'width:min(720px,92vw);box-sizing:border-box;padding:14px 16px;color:#fff;' +
-      'background:rgba(12,20,32,.98);border:1px solid rgba(120,200,255,.35);' +
-      'border-radius:12px;box-shadow:0 18px 60px rgba(0,0,0,.7);text-align:center;';
-    ov.innerHTML =
-      '<div style="font-size:16px;font-weight:800;margin-bottom:10px;color:#8fd8ff">校园监控终端 · 最近 4 路</div>' +
-      '<canvas data-k="feed" width="640" height="400" style="width:100%;height:auto;display:block;' +
-      'background:#0a1520;border:1px solid rgba(120,200,255,.25);border-radius:6px"></canvas>' +
-      '<button class="kui-btn" data-k="close" style="margin-top:12px;width:100%">关闭监控（F）</button>';
-    ov.querySelector('[data-k=close]').addEventListener('pointerdown', (e) => {
-      e.preventDefault(); e.stopPropagation();
-      this._closeMonitor();
-    });
+      'position:fixed;left:50%;top:14px;transform:translateX(-50%);z-index:9800;display:none;' +
+      'padding:9px 16px;color:#8fd8ff;font:600 14px/1.4 system-ui,"Microsoft YaHei",sans-serif;' +
+      'background:rgba(8,18,30,.92);border:1px solid rgba(120,200,255,.4);border-radius:9px;' +
+      'box-shadow:0 6px 24px rgba(0,0,0,.55);pointer-events:none;white-space:nowrap;';
+    ov.textContent = '监控 · 第 1/1 路 · ←/→ 切换 · F 退出';
     document.body.appendChild(ov);
-    this._monitorCanvas = ov.querySelector('[data-k=feed]');
-    this._monitorCtx = this._monitorCanvas.getContext('2d', { alpha: false });
     return ov;
   }
   _closeMonitor() {
-    if (!this._monitorPanel) return;
-    this._monitorPanel.style.display = 'none';
     if (this.toys) this.toys.closeMonitor();
+    if (this._monitorPanel) this._monitorPanel.style.display = 'none';
   }
 
   // GTA 式违纪星：直接画在 UI 血条上方的星行（本地攒、退出清零）。
@@ -8090,7 +8079,7 @@ export class Game {
     if (this._soul || this._dead) return;
     // 学生状况面板已移除：扣分走左键（PC）/蓝色按钮（手机），F 交还给场景互动。
     // 0) 场景玩具：监控面板/喷水/藏桶/抱桌时优先退出，靠近时开启（5 类交互物）
-    if (this.toys && this.toys.interact(this._monitorCtx)) return;
+    if (this.toys && this.toys.interact()) return;
     // 1) 挂在索上：这一下是松手
     if (this._zip) { this._exitZipline(); return; }
     // 2) 锁在球里：这一下是出来
@@ -8245,12 +8234,12 @@ export class Game {
       }
     }
     // 场景玩具：F 分派的最优先项，按钮也排最前（喷水/藏桶时显示退出）
-    if (this.toys && this.toys.isActive()) out.push(markF({ text: this.toys.isMonitorOpen() ? '关闭监控' : '退出玩具', fn: () => this.toys.interact(this._monitorCtx) }));
+    if (this.toys && this.toys.isActive()) out.push(markF({ text: this.toys.isMonitorOpen() ? '关闭监控' : '退出玩具', fn: () => this.toys.interact() }));
     else if (this.toys) {
       const hint = this.toys.getHint();
       if (hint && hint.indexOf('F ') === 0) {
         const label = hint.slice(2).split('（')[0];
-        out.push(markF({ text: label, fn: () => this.toys.interact(this._monitorCtx) }));
+        out.push(markF({ text: label, fn: () => this.toys.interact() }));
       }
     }
     const tab = this._zoneTabActive;
@@ -8976,8 +8965,14 @@ export class Game {
       this.toys.update(dt);
       // 监控面板 DOM 与 Toys 内部状态同步（F 键/按钮/失能清理都能正确显隐）
       const open = this.toys.isMonitorOpen();
-      if (this._monitorPanel && (this._monitorPanel.style.display === 'none') === open) {
-        this._monitorPanel.style.display = open ? 'block' : 'none';
+      if (this._monitorPanel) {
+        if ((this._monitorPanel.style.display === 'none') === open) {
+          this._monitorPanel.style.display = open ? 'block' : 'none';
+        }
+        if (open) {
+          const info = this.toys.monitorInfo();
+          this._monitorPanel.textContent = '监控 · 第 ' + (info.idx + 1) + '/' + info.total + ' 路 · ←/→ 切换 · F 退出';
+        }
       }
     }
     // 每 3s 上报一次运动器全量姿态。服务端只放行房间内编号最小的那条并广播全房间，

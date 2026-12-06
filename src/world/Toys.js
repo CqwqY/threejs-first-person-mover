@@ -10,15 +10,14 @@ import * as THREE from 'three';
 import { getHydrants, getTrashBins, getTrampolines, getDesks, getVendings, getCameras, getMonitors } from './builtins.js';
 import { Config } from '../config.js';
 
-const SPRAY_LEN = 9;        // 水柱长度（米）
+const SPRAY_LEN = 14;       // 水柱长度（米）：视角喷水要够远
 const SPRAY_RADIUS = 0.75;  // 水柱命中半径（米）
 const FLOW_SPEED = 9;       // 冲走速度（米/秒）
 const REACH = 3.2;          // 交互距离（米）
+const HOSE_SEGS = 12;       // 消防水管分段数（每帧更新 transform，不重建几何）
 const BIN_R = 0.9;          // 垃圾桶交互半径
 const CAM_RANGE = 22;       // 监控摄像头射程（米）
 const CAM_FOV_COS = 0.66;   // 视锥半角 cos ≈ 49°（70° 全角）
-const MONITOR_RT_W = 320, MONITOR_RT_H = 200; // 监控画面 RT 尺寸（4 路拼一张）
-const MONITOR_REFRESH = 0.25; // 监控画面单路刷新间隔（秒）：4 路轮转，一圈 1s 才读回一次像素
 
 export function createSceneToys(opts = {}) {
   const { scene, getPlayer = () => null, getPhysics = () => null,
@@ -33,12 +32,10 @@ export function createSceneToys(opts = {}) {
   let hintText = '';
   let carriedDesk = null;    // 抱起的课桌 group（跟随玩家）
   let monitorOpen = false;   // 监控面板是否打开
-  let monitorRT = null;      // 4 路画面 RT
-  let monitorCtx = null;     // 面板 canvas 2D context（Game 提供）
-  let monitorT = 0;          // 画面刷新计时
-  let monitorCamIdx = 0;     // 轮转中的摄像头序号
-  let monitorPaints = 0;     // 已画过的路数（满 4 才 readPixels）
+  let monitorCamIdx = 0;     // 当前监控路序号
+  let monitorPrevLock = false; // 进入监控前的 controlLock，退出时还原
   const camSeen = new Map(); // camId:npcId -> 上次告警时刻（防每帧涨星）
+  const sprayHits = new Set(); // 本次开阀已喷中的 NPC（防每帧重复扣血）
   const _camMatrix = new THREE.Matrix4();
   const _camQuat = new THREE.Quaternion();
   const _camPos = new THREE.Vector3();
@@ -76,6 +73,35 @@ export function createSceneToys(opts = {}) {
     g.add(pts);
     scene.add(g);
     return { group: g, cyl, pts, seed, N, origin: origin.clone(), dir: dir.clone() };
+  }
+
+  // 消防水管：从消火栓出水口连到玩家手边的一串圆柱段，每帧按当前两端点更新 transform。
+  // 视觉上"玩家握着管子"，几何只建一次（12 段共享圆柱），避免每帧重建 BufferGeometry。
+  function makeHose() {
+    const g = new THREE.Group();
+    const mat = new THREE.MeshStandardMaterial({ color: 0xc0392b, roughness: 0.72, metalness: 0.05 });
+    const segs = [];
+    for (let i = 0; i < HOSE_SEGS; i++) {
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 1, 7), mat);
+      g.add(m); segs.push(m);
+    }
+    scene.add(g);
+    return { group: g, segs };
+  }
+  function updateHose(hose, from, to) {
+    const sag = Math.min(1.0, from.distanceTo(to) * 0.07); // 自然下垂
+    for (let i = 0; i < hose.segs.length; i++) {
+      const t0 = i / hose.segs.length, t1 = (i + 1) / hose.segs.length;
+      const p0 = from.clone().lerp(to, t0), p1 = from.clone().lerp(to, t1);
+      const dip = Math.sin(t0 * Math.PI) * sag;
+      p0.y -= dip; p1.y -= Math.sin(t1 * Math.PI) * sag;
+      const seg = hose.segs[i];
+      const d = p1.clone().sub(p0);
+      const len = d.length();
+      seg.position.copy(p0).add(p1).multiplyScalar(0.5);
+      seg.scale.set(1, Math.max(0.01, len), 1);
+      seg.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
+    }
   }
 
   function nearestHydrant() {
@@ -144,17 +170,23 @@ export function createSceneToys(opts = {}) {
   function startSpray(group, remote) {
     stopSpray(remote);
     const data = group.userData.__hydrant || {};
-    const origin = (data.outlet || new THREE.Vector3(0, 0.72, -0.56)).clone();
-    group.localToWorld(origin);
-    // 喷水方向：本体的 -Z（出水口朝向），略向下让水柱落在地上
-    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(group.getWorldQuaternion(new THREE.Quaternion()));
-    dir.y = -0.04; dir.normalize(); // 近乎水平：水柱要能喷到站立玩家（y≈1.7）
-    startSprayWith(group, origin, dir, remote);
+    const outlet = (data.outlet || new THREE.Vector3(0, 0.72, -0.56)).clone();
+    group.localToWorld(outlet);
+    // 视角方向喷水：dir = 相机前向；起点 = 玩家手边（相机前 0.55m、下 0.35m）
+    const cam = getCamera && getCamera();
+    const p = getPlayer();
+    const dir = cam ? cam.getWorldDirection(new THREE.Vector3()).normalize()
+      : new THREE.Vector3(0, 0, -1);
+    const origin = cam ? cam.position.clone().addScaledVector(dir, 0.55).add(new THREE.Vector3(0, -0.35, 0))
+      : outlet.clone();
+    startSprayWith(group, origin, dir, remote, outlet);
   }
   function stopSpray(remote) {
     if (!activeHydrant) return;
     const g = activeHydrant.group;
     if (activeHydrant.mesh && activeHydrant.mesh.group.parent) scene.remove(activeHydrant.mesh.group);
+    if (activeHydrant.hose && activeHydrant.hose.group.parent) scene.remove(activeHydrant.hose.group);
+    sprayHits.clear();
     const data = g && g.userData.__hydrant;
     if (data && data.active !== undefined) data.active = false;
     activeHydrant = null;
@@ -283,69 +315,54 @@ export function createSceneToys(opts = {}) {
     }
   }
 
-  function openMonitor(ctx) {
-    if (!renderer || !ctx) { onToast('监控画面不可用（渲染器未就绪）'); return; }
+  // 监控：不再用 RenderTarget 拼图（弱机开销大、画质差）。直接把玩家相机挪到摄像头位置，
+  // 看真实场景 —— 零额外渲染、最清晰。左右键切换路，F 退出恢复玩家相机。
+  function openMonitor() {
+    const cams = getCameras();
+    if (!cams.length) { onToast('场景里没有监控摄像头'); return; }
     monitorOpen = true;
-    monitorCtx = ctx;
-    if (!monitorRT) monitorRT = new THREE.WebGLRenderTarget(MONITOR_RT_W * 2, MONITOR_RT_H * 2, {
-      minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true,
-    });
-    monitorCamIdx = 0; monitorPaints = 0; monitorT = 0;
-    renderMonitor(0, true);
-    onToast('监控终端已打开 · 显示最近 4 路摄像头（F 关闭）');
+    monitorCamIdx = Math.min(monitorCamIdx, cams.length - 1);
+    const ph = getPhysics && getPhysics();
+    if (ph) { monitorPrevLock = !!ph.controlLock; ph.controlLock = true; }
+    onToast('监控已接入 · ←/→ 切换路（共 ' + cams.length + ' 路）· F 退出');
   }
-  function closeMonitor() { monitorOpen = false; monitorCtx = null; }
-  // 4 路摄像头拼图。GT640 弱机不能每 0.2s 渲染 4 趟全场景 → 改为单路轮转：
-  // 每 0.25s 只渲染 1 路到 RT 对应象限，满 4 路再 readPixels 一次（约 1s 刷新整屏）。
-  // ⚠ 恢复 scissor / viewport / renderTarget / clearColor，绝不污染主渲染与遥测统计。
-  function renderMonitor(dt, force) {
-    if (!monitorOpen || !monitorCtx || !renderer || !monitorRT) return;
-    monitorT += dt;
-    if (!force && monitorT < MONITOR_REFRESH) return;
-    monitorT = 0;
-    const cams = getCameras().slice(0, 4);
-    const w = MONITOR_RT_W, h = MONITOR_RT_H;
-    const i = monitorCamIdx % 4;
-    const ox = (i % 2) * w, oy = (i < 2 ? h : 0); // GL 原点在左下
-    const prevTarget = renderer.getRenderTarget();
-    const prevClear = renderer.getClearColor(new THREE.Color()).clone();
-    const prevAlpha = renderer.getClearAlpha();
-    const tmpCam = new THREE.PerspectiveCamera(70, w / h, 0.1, CAM_RANGE);
-    renderer.setRenderTarget(monitorRT);
-    renderer.setViewport(ox, oy, w, h);
-    renderer.setScissor(ox, oy, w, h);
-    renderer.setScissorTest(true);
-    renderer.setClearColor(0x08131e, 1);
-    renderer.clear(true, true, false); // 只清当前象限的颜色/深度
-    const cam = cams[i];
-    if (cam) {
-      cam.updateWorldMatrix(true, false);
-      const lens = (cam.userData.__securitycam || {}).lens || new THREE.Vector3(0, 2.5, -0.7);
-      tmpCam.position.copy(lens).applyMatrix4(cam.matrixWorld);
-      tmpCam.quaternion.setFromRotationMatrix(cam.matrixWorld);
-      tmpCam.updateMatrixWorld();
-      renderer.render(scene, tmpCam);
-    }
-    renderer.setScissorTest(false);
-    renderer.setRenderTarget(prevTarget);
-    renderer.setViewport(0, 0, renderer.domElement.width, renderer.domElement.height);
-    renderer.setClearColor(prevClear, prevAlpha);
+  function closeMonitor() {
+    if (!monitorOpen) return;
+    monitorOpen = false;
+    const ph = getPhysics && getPhysics();
+    if (ph) ph.controlLock = monitorPrevLock;
+  }
+  function cycleMonitor(dir) {
+    if (!monitorOpen) return;
+    const n = getCameras().length;
+    if (!n) return;
+    monitorCamIdx = (monitorCamIdx + (dir || 1) + n) % n;
+    onToast('监控第 ' + (monitorCamIdx + 1) + '/' + n + ' 路');
+  }
+  // 每帧把相机放到当前摄像头的镜头位置、朝向摄像头前向。
+  // 放在 update() 里 = 晚于 LocalPlayer.update，覆盖它的相机写入。
+  function applyMonitorCamera() {
+    if (!monitorOpen) return;
+    const cams = getCameras();
+    if (!cams.length) { closeMonitor(); return; }
+    const cam = cams[monitorCamIdx % cams.length];
+    const cur = getCamera && getCamera();
+    if (!cam || !cur) return;
+    cam.updateWorldMatrix(true, false);
+    const lens = (cam.userData.__securitycam || {}).lens || new THREE.Vector3(0, 2.5, -0.7);
+    cur.position.copy(lens).applyMatrix4(cam.matrixWorld);
+    cur.quaternion.setFromRotationMatrix(cam.matrixWorld);
+    cur.updateMatrixWorld();
+  }
 
-    monitorCamIdx++;
-    monitorPaints++;
-    if (!force && monitorPaints < 4 && cams.length > 1) return; // 未画满一圈：暂不读回
-    monitorPaints = 0;
-
-    // WebGL 左下原点 → canvas 左上原点：逐行翻转
-    const buf = new Uint8Array(monitorRT.width * monitorRT.height * 4);
-    renderer.readRenderTargetPixels(monitorRT, 0, 0, monitorRT.width, monitorRT.height, buf);
-    const img = monitorCtx.createImageData(monitorRT.width, monitorRT.height);
-    const row = monitorRT.width * 4;
-    for (let y = 0; y < monitorRT.height; y++) {
-      const src = (monitorRT.height - 1 - y) * row;
-      img.data.set(buf.subarray(src, src + row), y * row);
-    }
-    monitorCtx.putImageData(img, 0, 0);
+  // 左右键切换监控路：只在监控开启时吞掉按键（避免影响正常行走）
+  if (typeof window !== 'undefined') {
+    window.addEventListener('keydown', (e) => {
+      if (!monitorOpen || !isEnabled()) return;
+      if (e.code !== 'ArrowLeft' && e.code !== 'ArrowRight' && e.code !== 'KeyA' && e.code !== 'KeyD') return;
+      e.preventDefault(); e.stopPropagation();
+      cycleMonitor(e.code === 'ArrowRight' || e.code === 'KeyD' ? 1 : -1);
+    }, true);
   }
 
   // F 交互：优先级 监控面板关闭 > 被冲水时退出 > 藏桶中退出 > 抱桌放下
@@ -420,11 +437,24 @@ export function createSceneToys(opts = {}) {
     }
 
     updateCameras(performance.now() / 1000);
-    if (monitorOpen) renderMonitor(dt, false);
+    if (monitorOpen) applyMonitorCamera();
 
     if (activeHydrant) {
       const m = activeHydrant.mesh;
       activeHydrant.t += dt;
+      // 本机握管：视角一动，水柱起点/方向跟着动（管子另一端连消火栓）
+      const hoseCam = getCamera && getCamera();
+      if (activeHydrant.hose && hoseCam && getPlayer()) {
+        const cam = hoseCam;
+        const dir = cam.getWorldDirection(new THREE.Vector3()).normalize();
+        const origin = cam.position.clone().addScaledVector(dir, 0.55).add(new THREE.Vector3(0, -0.35, 0));
+        activeHydrant.mesh.origin.copy(origin);
+        activeHydrant.mesh.dir.copy(dir);
+        const cyl = m.cyl;
+        cyl.position.copy(origin).addScaledVector(dir, SPRAY_LEN / 2);
+        cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+        updateHose(activeHydrant.hose, activeHydrant.outlet, origin);
+      }
       // 水滴沿轴向循环，模拟持续水流
       const arr = m.pts.geometry.attributes.position.array;
       for (let i = 0; i < m.N; i++) {
@@ -441,14 +471,29 @@ export function createSceneToys(opts = {}) {
       const p = getPlayer();
       const phys = getPhysics();
       if (p && phys && Number.isFinite(p.x) && Number.isFinite(p.z)) {
-        const rx = p.x - m.origin.x, ry = (p.y || 0) - m.origin.y, rz = p.z - m.origin.z;
-        const along = rx * m.dir.x + ry * m.dir.y + rz * m.dir.z;
-        if (along > -0.5 && along < SPRAY_LEN) {
-          const cx = m.origin.x + m.dir.x * along, cy = m.origin.y + m.dir.y * along, cz = m.origin.z + m.dir.z * along;
-          if (Math.hypot(p.x - cx, (p.y || 0) - cy, p.z - cz) < SPRAY_RADIUS + 0.6) {
-            // 每帧刷新 velocityHold：冲走期间覆盖玩家输入，水停即恢复（t 短，防止卡死）
-            phys.velocityHold = { x: m.dir.x * FLOW_SPEED, y: null, z: m.dir.z * FLOW_SPEED, t: 0.12 };
-            hintText = '水流冲击中 · F 关闭水龙头';
+        // 本机握管：水从自己手边出，自己不会被自己冲；只冲水柱里的学生
+        if (activeHydrant.hose) {
+          for (const npc of getNpcs()) {
+            if (npc.id && sprayHits.has(npc.id)) continue;
+            const rx = npc.x - m.origin.x, ry = (npc.y || 1) - m.origin.y, rz = npc.z - m.origin.z;
+            const along = rx * m.dir.x + ry * m.dir.y + rz * m.dir.z;
+            if (along < 0 || along > SPRAY_LEN) continue;
+            const cx = m.origin.x + m.dir.x * along, cy = m.origin.y + m.dir.y * along, cz = m.origin.z + m.dir.z * along;
+            if (Math.hypot(npc.x - cx, (npc.y || 1) - cy, npc.z - cz) > SPRAY_RADIUS + 0.5) continue;
+            if (npc.id) sprayHits.add(npc.id);
+            sendHurtNpc(npc, 20);
+          }
+          hintText = '水枪瞄准中 · 喷中学生冲走并涨违纪（F 关闭）';
+        } else {
+          // 远端水流（别人握管）：自己站进水柱才被冲
+          const rx = p.x - m.origin.x, ry = (p.y || 0) - m.origin.y, rz = p.z - m.origin.z;
+          const along = rx * m.dir.x + ry * m.dir.y + rz * m.dir.z;
+          if (along > -0.5 && along < SPRAY_LEN) {
+            const cx = m.origin.x + m.dir.x * along, cy = m.origin.y + m.dir.y * along, cz = m.origin.z + m.dir.z * along;
+            if (Math.hypot(p.x - cx, (p.y || 0) - cy, p.z - cz) < SPRAY_RADIUS + 0.6) {
+              phys.velocityHold = { x: m.dir.x * FLOW_SPEED, y: null, z: m.dir.z * FLOW_SPEED, t: 0.12 };
+              hintText = '水流冲击中 · F 关闭水龙头';
+            }
           }
         }
       }
@@ -458,7 +503,7 @@ export function createSceneToys(opts = {}) {
       const p = getPlayer();
       if (p && Number.isFinite(p.x) && Number.isFinite(p.z)) {
         // 桶体跟随玩家（保留原点在脚底），相机降低由 Game 的 _cameraOffset 处理
-        setWorldPos(hiddenBin, p.x, p.y || 0, p.z);
+        setWorldPos(hiddenBin, p.x, (p.y || 0) - Config.PLAYER_HEIGHT, p.z);
       }
       hintText = '藏在垃圾桶里 · F 出来';
     }
@@ -468,7 +513,13 @@ export function createSceneToys(opts = {}) {
       const ownerId = g._remoteOwner;
       if (!ownerId || g === hiddenBin) continue;
       const rp = getPlayerById(ownerId);
-      if (rp && Number.isFinite(rp.x) && Number.isFinite(rp.z)) setWorldPos(g, rp.x, rp.y || 0, rp.z);
+      if (rp && Number.isFinite(rp.x) && Number.isFinite(rp.z)) setWorldPos(g, rp.x, (rp.y || 0) - Config.PLAYER_HEIGHT, rp.z);
+    }
+
+    // 相机眼高修正：藏桶时压低视线（放在 update 末尾，确保晚于 LocalPlayer.update）
+    if (hiddenBin && getCamera && getCamera()) {
+      const cam = getCamera();
+      cam.position.y = Math.min(cam.position.y, eyeHeight(cam.position.y));
     }
 
     if (!hintText) {
@@ -531,27 +582,35 @@ export function createSceneToys(opts = {}) {
   }
 
   // 远端水流复现：用服务端给的 origin/dir，不重新 localToWorld（两端对同一物件的朝向可能不同步）
-  function startSprayWith(group, origin, dir, remote) {
+  function startSprayWith(group, origin, dir, remote, outlet) {
     stopSpray(remote);
-    activeHydrant = { group, mesh: makeSpray(origin, dir), t: 0 };
+    activeHydrant = {
+      group, mesh: makeSpray(origin, dir), t: 0,
+      hose: (outlet && getPlayer && !remote) ? makeHose() : null,
+      outlet: outlet ? outlet.clone() : origin.clone(),
+    };
+    if (activeHydrant.hose) updateHose(activeHydrant.hose, outlet, origin);
+    sprayHits.clear();
     const data = group.userData.__hydrant || {};
     data.active = true;
     if (!remote) sendToy('hydrant', sprayInfo(group, origin, dir));
-    if (!remote) onToast('水管已拉出 · 喷水冲刺（F 关闭）');
+    if (!remote) onToast('水管已拉出 · 朝视角喷水（F 关闭）');
   }
 
   // 相机高度修正：藏桶时视线降到桶内（眼高 0.75m），否则看不到"藏进去"的效果
+  // 藏桶时把相机压到桶口下（桶高 1.2m，眼 0.85m）：由 update() 每帧在 LocalPlayer 之后覆盖。
+  // 只改渲染相机 y，不动 localState.y（物理/网络上报照常），所以联机位置不受影响。
   function eyeHeight(defaultHeight) {
-    return hiddenBin ? Math.min(defaultHeight, 0.78) : defaultHeight;
+    return hiddenBin ? Math.min(defaultHeight, 0.85) : defaultHeight;
   }
 
   function clear() {
     stopSpray(true); exitBin(true); dropDesk(true); closeMonitor();
-    if (monitorRT) { monitorRT.dispose(); monitorRT = null; }
     camSeen.clear();
   }
   function isActive() { return !!(activeHydrant || hiddenBin || carriedDesk || monitorOpen); }
   function getHint() { return hintText; }
   return { update, interact, smash, clear, isActive, getHint, eyeHeight, applyRemote,
-    openMonitor, closeMonitor, isMonitorOpen: () => monitorOpen };
+    openMonitor, closeMonitor, cycleMonitor, isMonitorOpen: () => monitorOpen,
+    monitorInfo: () => ({ idx: monitorCamIdx, total: getCameras().length, open: monitorOpen }) };
 }
