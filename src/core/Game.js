@@ -2676,7 +2676,7 @@ export class Game {
       phys.speedMult = Config.VEHICLE_SPEED / Config.MOVE_SPEED; // 兜底：真实速度由 LocalPlayer._driveVehicle 接管
       if (this.mobileControls) this.mobileControls.setDriving(true); // 手机：把「跳」换成转向键，摇杆变油门键，技能槽被刹车顶替
       this._toast(this._coarsePointer
-        ? '已上车（驾驶位）：按住左下「油门」前进 · 旁边「前/倒」换挡倒车 · ◀ ▶ 转向 · 技能槽位置的「刹」刹车'
+        ? '已上车（驾驶位）：左下摇杆前推前进 / 后拉倒车 · ◀ ▶ 转向 · 技能槽位置的「刹」刹车'
         : '已上车（驾驶位）：W/S 前进后退 · A/D 转向 · 空格刹车');
     } else {
       this._vehDriver = driverId || null;

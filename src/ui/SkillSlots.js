@@ -16,10 +16,10 @@ export const SLOT_COUNT = SKILL_KEYS.length;
 const COOLDOWN = 800; // 相邻两次触发的最小间隔（毫秒）
 
 const CUR_KEY = 'fpm_skill_cur';   // 手机端记住上次选中的槽位
-const SWIPE_OUT = 24;              // 拖出多远才展开轮盘（px）
-const FAN_HI = 160;                // 轮盘扇区角度范围（度）：160° = 左上方
-const FAN_LO = 20;                 //                      20° = 右上方
-const DEAD_RATIO = 0.42;           // 半径内侧死区：落在里面 = 取消选择
+const SWIPE_OUT = 24;              // 长按展开后滑动超过这个距离才算选扇区（px）
+const FAN_HI = 178;                // 半圆轮盘：从 178°（正左）到 2°（正右），180° 上半圆 8 等分
+const FAN_LO = 2;
+const DEAD_RATIO = 0.30;           // 中心死区：落在这里取消（中间留给当前技能键）
 
 export function createSkillSlots(opts = {}) {
   ensureTheme();
@@ -95,10 +95,39 @@ export function createSkillSlots(opts = {}) {
   // 轮盘容器（手机专用）：挂在 body 上，圆心对齐按钮中心。
   // 挂在 body 而不是按钮里，是为了不被按钮的边框/尺寸裁切，也不参与按钮的点击。
   const wheel = coarse ? document.createElement('div') : null;
+  let wheelBg = null;  // 半圆 8 扇形的 SVG 底（长按展开时才显示）
   if (wheel) {
     wheel.className = 'sk-wheel';
     wheel.style.cssText = 'position:fixed;z-index:61;display:none;pointer-events:none;';
+    // 半圆扇形底：SVG 画 8 个等分扇区，选中扇区由 highlight() 改 fill
+    wheelBg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    wheelBg.setAttribute('class', 'sk-wheel-bg');
+    // 原点在按钮中心；SVG 圆心要落在原点，故整块往左上偏 R+8
+    wheelBg.style.cssText = 'position:absolute;left:0;top:0;overflow:visible;';
+    wheel.appendChild(wheelBg);
     document.body.appendChild(wheel);
+  }
+
+  // 画半圆 8 扇形底。angle 用屏幕坐标：0°=右、180°=左，取负 y 得上半圆。
+  function paintWheelBg(activeIdx) {
+    if (!wheelBg) return;
+    const R = wheelR, cx = R + 8, cy = R + 8;
+    const n = SLOT_COUNT;
+    wheelBg.setAttribute('width', String(R * 2 + 16));
+    wheelBg.setAttribute('height', String(R * 2 + 16));
+    wheelBg.setAttribute('viewBox', `0 0 ${R * 2 + 16} ${R * 2 + 16}`);
+    let html = '';
+    for (let i = 0; i < n; i++) {
+      const a0 = (FAN_HI - (FAN_HI - FAN_LO) * (i / n)) * Math.PI / 180;
+      const a1 = (FAN_HI - (FAN_HI - FAN_LO) * ((i + 1) / n)) * Math.PI / 180;
+      const x0 = cx + Math.cos(a0) * R, y0 = cy - Math.sin(a0) * R;
+      const x1 = cx + Math.cos(a1) * R, y1 = cy - Math.sin(a1) * R;
+      const on = i === activeIdx;
+      const fill = on ? 'rgba(255,255,255,.30)' : 'rgba(12,20,34,.80)';
+      const stroke = on ? 'rgba(255,255,255,.9)' : 'rgba(120,170,240,.45)';
+      html += `<path d="M ${cx} ${cy} L ${x0.toFixed(1)} ${y0.toFixed(1)} A ${R} ${R} 0 0 0 ${x1.toFixed(1)} ${y1.toFixed(1)} Z" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>`;
+    }
+    wheelBg.innerHTML = html;
   }
 
   // 手机端「轮盘 / 2行」排布切换：**只保留设置面板里那一处入口**（设置 → 画面元素上方「手机技能槽」）。
@@ -147,7 +176,6 @@ export function createSkillSlots(opts = {}) {
   let cur = 0;        // 当前槽位索引
   let fanSign = 1;    // 轮盘展开方向：1 = 朝上，-1 = 朝下（按钮贴近屏幕顶部时翻转）
   let wheelR = 88;    // 轮盘半径
-  let wheelScale = 1; // 轮盘项缩放（技能多时缩小，免得叠在一起）
 
   function readCur() {
     const n = parseInt(localStorage.getItem(CUR_KEY) || '', 10);
@@ -178,11 +206,12 @@ export function createSkillSlots(opts = {}) {
     btnCount.style.display = multi ? 'block' : 'none';
   }
 
-  // 空槽显示「空」，有技能显示技能名；手机上空槽藏在轮盘里，容器内没有可用技能时整个按钮隐藏
+  // 半圆轮盘固定 8 格：空槽也显示淡字「空」，保持扇区位置稳定（肌肉记忆）；网格模式则隐藏空槽。
   function paint(slot) {
-    slot.labelEl.textContent = slot.act ? (slot.name || '技能') : '空';
-    slot.labelEl.style.color = slot.act ? 'var(--kui-ink)' : 'var(--kui-ink-soft)';
-    slot.el.style.display = (coarse && !slot.act) ? 'none' : '';
+    const nm = slot.act ? (slot.name || '技能') : '空';
+    slot.labelEl.textContent = (coarse && mobileMode === 'wheel' && nm.length > 3) ? nm.slice(0, 3) + '…' : nm;
+    slot.labelEl.style.color = slot.act ? 'var(--kui-paper)' : 'color-mix(in srgb, var(--kui-paper) 42%, transparent)';
+    slot.el.style.display = (coarse && mobileMode === 'grid' && !slot.act) ? 'none' : '';
     if (coarse) { paintBtn(); layoutWheel(); }
   }
 
@@ -219,7 +248,8 @@ export function createSkillSlots(opts = {}) {
     return r.width ? r : null;
   }
 
-  // 按钮要「贴着下面那颗键」往上排。右下角从下往上是：跳跃键 → 攻击键（圆形，只在对战/Boss 等状态下显示）。
+  // 锚点：有攻击键取攻击键，否则取跳跃键。技能键再往左偏一个半径，与攻击键错开成操作三角。
+  // 右下角从下往上是：跳跃键 → 攻击键（圆形，只在对战/Boss 等状态下显示）。
   // 所以有攻击键时挂它上方，否则直接挂跳跃键上方——两者都不可见时返回 null（走兜底位）。
   function anchorRect() {
     for (const sel of ['.mc-atk', '.mc-jump']) {
@@ -256,8 +286,14 @@ export function createSkillSlots(opts = {}) {
       }
     }
     if (cx === null) {
-      if (jr) { cx = jr.left + jr.width / 2; cy = jr.top + jr.height / 2 - R; }
-      else { cx = vw - 56; cy = vh - 60 - R; }
+      // 操作三角：跳跃在最右下、攻击在它正上方、技能在攻击「左侧」——右手拇指横向扫过三键，
+      // 不再把攻击与技能叠在同一条竖线上（之前两者都贴跳跃上方，必然互压）。
+      if (jr) {
+        const jcx = jr.left + jr.width / 2;
+        const jcy = jr.top + jr.height / 2;
+        cx = jcx - R;              // 左移一个半径：技能在攻击左边
+        cy = jcy - R * 0.72;       // 略高于攻击，形成弧线而非直线
+      } else { cx = vw - 56 - R; cy = vh - 60 - R; }
     }
     // 夹进屏幕，避免按钮（及其外面的轮盘）被挤出可视区
     cx = Math.max(4 + W / 2, Math.min(vw - 4 - W / 2, cx));
@@ -426,23 +462,41 @@ export function createSkillSlots(opts = {}) {
     const { width: vw, height: vh } = viewportSize();
     const c = boxCenter();
     const vmin = Math.min(vw, vh);
-    wheelR = Math.round(Math.min(112, Math.max(74, vmin * 0.19)));
-    // 按钮太靠上 → 上方排不下，整个扇形翻到下方（选择逻辑用 fanSign 镜像，不受影响）
-    fanSign = (c.cy - 8 < wheelR + c.H * 0.9) ? -1 : 1;
+    // 半圆往上展开：8 扇区每格要能塞下技能名，半径取短边的 0.36（390→140px，弧长约 55px）
+    wheelR = Math.round(Math.min(150, Math.max(112, vmin * 0.36)));
+    // 按钮太靠上 → 上方排不下，整个半圆翻到下方（fanSign 镜像，扇区选择逻辑不受影响）
+    fanSign = (c.cy - 8 < wheelR + c.H * 0.7) ? -1 : 1;
     const list = equipped();
-    const n = list.length;
-    // 相邻槽位的弦长 vs 槽位尺寸 → 该缩多小。上限 1（不放大），下限 0.58（再小就看不清了）
-    const slotPx = Math.min(56, Math.max(42, vmin * 0.12)); // 与 CSS clamp(42px,12vmin,56px) 对齐
-    const span = (FAN_HI - FAN_LO) * Math.PI / 180;
-    const chord = n > 1 ? 2 * wheelR * Math.sin(span / (2 * (n - 1))) : Infinity;
-    wheelScale = n > 1 ? Math.max(0.58, Math.min(1, chord / (slotPx * 1.06))) : 1;
-    for (let i = 0; i < n; i++) {
-      const deg = n === 1 ? 90 : (FAN_HI - (FAN_HI - FAN_LO) * (i / (n - 1)));
-      const a = deg * Math.PI / 180;
-      const s = list[i];
-      s.el.style.left = (Math.cos(a) * wheelR) + 'px';
-      s.el.style.top = (-fanSign * Math.sin(a) * wheelR) + 'px';
-      s.el.style.transform = 'translate(-50%,-50%) scale(' + wheelScale.toFixed(3) + ')';
+    // SVG 底：圆心对齐 wheel 原点（按钮中心），故 left/top = -R-8
+    wheelBg.style.left = (-wheelR - 8) + 'px';
+    wheelBg.style.top = (-wheelR - 8) + 'px';
+    paintWheelBg(-1);
+    // 每个扇区一个槽位，固定 8 格（空槽也占位，保持"半圆 8 等分"的稳定肌肉记忆）
+    for (let i = 0; i < SLOT_COUNT; i++) {
+      const s = slots[i];
+      if (!s) continue; // 槽位还没建完时 paint() 会提前调到这里（构造期），跳过未创建的格
+      const mid = FAN_HI - (FAN_HI - FAN_LO) * ((i + 0.5) / SLOT_COUNT);
+      const a = mid * Math.PI / 180;
+      const labelR = wheelR * 0.62; // 文字压在扇区中段，不贴边
+      s.el.style.left = (Math.cos(a) * labelR) + 'px';
+      s.el.style.top = (-fanSign * Math.sin(a) * labelR) + 'px';
+      s.el.style.transform = 'translate(-50%,-50%)';
+      s.el.style.width = 'auto';
+      s.el.style.height = 'auto';
+      s.el.style.minWidth = '0';
+      s.el.style.background = 'transparent';
+      s.el.style.border = 'none';
+      s.el.style.padding = '0';
+      s.el.style.boxShadow = 'none';
+      s.el.style.fontSize = 'clamp(9px,2.3vmin,11px)';
+      s.el.style.lineHeight = '1.15';
+      s.el.style.whiteSpace = 'normal';
+      s.el.style.wordBreak = 'break-all';
+      // 扇区窄：只显示前 3 字，其余省略（完整名字在中心按钮上）
+      const name = s.act ? (s.name || '技能') : '空';
+      s.labelEl.textContent = name.length > 3 ? name.slice(0, 3) + '…' : name;
+      const key = s.el.querySelector('.sk-key');
+      if (key) key.style.display = 'none'; // 半圆里不显示数字角标，只显示技能名
     }
   }
 
@@ -525,14 +579,13 @@ export function createSkillSlots(opts = {}) {
     const fingerAngle = (dx, dy) => Math.atan2(-dy * fanSign, dx) * 180 / Math.PI;
 
     const highlight = (idx) => {
-      const list = equipped();
-      for (let i = 0; i < list.length; i++) {
-        const on = i === idx;
-        const el = list[i].el;
-        const base = 'translate(-50%,-50%) scale(' + wheelScale.toFixed(3) + ')';
-        el.style.transform = on ? base + ' scale(1.14)' : base;
-        el.style.boxShadow = on ? '0 0 0 2px var(--kui-blue-soft)' : '';
-        el.style.filter = on ? 'brightness(1.2)' : '';
+      paintWheelBg(idx);
+      for (let i = 0; i < SLOT_COUNT; i++) {
+        if (!slots[i]) continue;
+        const el = slots[i].el;
+        el.style.color = i === idx ? '#ffffff' : 'var(--kui-paper)';
+        el.style.fontWeight = i === idx ? '800' : '600';
+        el.style.transform = i === idx ? 'translate(-50%,-50%) scale(1.16)' : 'translate(-50%,-50%)';
       }
     };
 
@@ -547,6 +600,7 @@ export function createSkillSlots(opts = {}) {
     const closeWheel = () => {
       wheel.style.display = 'none';
       highlight(-1);
+      paintWheelBg(-1);
       box.style.filter = '';
       setPressed(false);
     };
@@ -563,11 +617,12 @@ export function createSkillSlots(opts = {}) {
       sx = e.clientX;
       sy = e.clientY;
       clearTimer();
+      // 长按 = 展开半圆轮盘（不是拖出；拖出交给手指移动做扇区选择）
       timer = setTimeout(() => {
         timer = 0;
         if (mode !== 'pending') return;
-        mode = 'drop';   // 长按 → 进入丢弃态（再上滑才真丢）
-        setPressed(true);
+        mode = 'wheel';
+        openWheel();
       }, gestureMs);
     });
 
@@ -577,24 +632,22 @@ export function createSkillSlots(opts = {}) {
       const dy = e.clientY - sy;
       const d = Math.hypot(dx, dy);
       if (mode === 'pending') {
-        if (d < SWIPE_OUT) return;
-        clearTimer();
-        if (fingerAngle(dx, dy) < 5) { mode = 'none'; return; } // 朝轮盘没有的方向拖 → 不展开
-        mode = 'wheel';
-        openWheel();
+        // 长按未到就大幅移动 → 视为取消展开，别把滑屏误判成轮盘
+        if (d > SWIPE_OUT * 2) { clearTimer(); mode = 'none'; }
+        return;
       }
       if (mode === 'wheel') {
-        const n = equipped().length;
         const ang = fingerAngle(dx, dy);
-        hitIdx = (n === 0 || d < wheelR * DEAD_RATIO || ang < 5) ? -1 : sectorIndex(ang, n);
-        highlight(hitIdx);
-      } else if (mode === 'drop') {
-        if (sy - e.clientY >= gestureDy) { // 上滑超过阈值 → 丢弃当前技能
-          mode = 'consumed';
-          clearTimer();
-          closeWheel();
-          dropSlot(slots[cur]);
+        // 往下滑出半圆（朝下）且够远 → 丢弃当前技能；其余按 8 扇区选
+        if (-dy * fanSign > wheelR * 0.55 && d > wheelR * 0.7) {
+          hitIdx = -1;
+          highlight(-1);
+          mode = 'dropArmed';
+          return;
         }
+        const idx = (ang < 5 || ang > 175 || d < wheelR * DEAD_RATIO) ? -1 : sectorIndex(ang);
+        hitIdx = (idx >= 0 && slots[idx] && slots[idx].act) ? idx : -1;
+        highlight(hitIdx);
       }
     });
 
@@ -606,16 +659,13 @@ export function createSkillSlots(opts = {}) {
       mode = '';
       if (!canceled) {
         if (m === 'pending') {
-          if (performance.now() - pressT < gestureMs) fire(slots[cur]); // 轻点
+          if (performance.now() - pressT < gestureMs) fire(slots[cur]); // 轻点 = 用当前技能
         } else if (m === 'wheel') {
-          const list = equipped();
-          const s = hitIdx >= 0 ? list[hitIdx] : null; // 死区外松手才切换
-          if (s) {
-            const idx = slots.indexOf(s);
-            if (idx >= 0) { cur = idx; saveCur(); }
-            paintBtn();
-            fire(s);
+          if (hitIdx >= 0) {
+            cur = hitIdx; saveCur(); paintBtn(); fire(slots[hitIdx]);
           }
+        } else if (m === 'dropArmed') {
+          dropSlot(slots[cur]); // 展开后往下滑 = 丢弃当前技能
         }
       }
       hitIdx = -1;
@@ -626,12 +676,11 @@ export function createSkillSlots(opts = {}) {
     box.addEventListener('pointercancel', () => finish(true));
   }
 
-  // 扇区角度 → 第几个（0 = 最左）。两端会夹住，所以略微偏出也在可选范围内。
-  function sectorIndex(ang, n) {
-    if (n <= 1) return 0;
+  // 扇区角度 → 槽位索引（0 = 最左的第 1 格）。半圆固定 8 等分，与 paintWheelBg/layoutWheel 一致。
+  function sectorIndex(ang) {
     const t = (FAN_HI - ang) / (FAN_HI - FAN_LO);
     const tc = Math.max(0, Math.min(1, t));
-    return Math.round(tc * (n - 1));
+    return Math.min(SLOT_COUNT - 1, Math.floor(tc * SLOT_COUNT));
   }
 
   // 指定装备到第 index 槽（0 起）。返回 true 表示成功。

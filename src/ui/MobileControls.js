@@ -52,7 +52,7 @@ export function initMobileControls(input, opts = {}) {
        ⚠ 用 visibility 而不是 display：display:none 会让技能槽/刹车的
        getBoundingClientRect 归零，驾驶时「刹车对齐技能槽」的位置计算就崩了（踩过这个坑）。 */
     body.mc-hidden .mc-zone, body.mc-hidden .mc-joy, body.mc-hidden .mc-jump,
-    body.mc-hidden .mc-drive, body.mc-hidden .mc-gear, body.mc-hidden .mc-brake,
+    body.mc-hidden .mc-drive, body.mc-hidden .mc-brake,
     body.mc-hidden .mc-view, body.mc-hidden .sk-box {
       visibility: hidden !important;
       pointer-events: none !important;
@@ -66,30 +66,15 @@ export function initMobileControls(input, opts = {}) {
       border-radius:50%;border:1px solid color-mix(in srgb, var(--kui-blue-soft) 45%, transparent)}
     .mc-knob{position:absolute;left:50%;top:50%;width:54px;height:54px;transform:translate(-50%,-50%);
       border-radius:50%;background:color-mix(in srgb, var(--kui-blue) 72%, transparent);box-shadow:var(--kui-shadow)}
-    /* 开车时摇杆变「前进油门键」：不再是模拟摇杆，按下去就是全油门（见 setDriving / 指针处理）。
-       中央那个「油门」字样只在驾驶时露出来（此时滑块被顶到上方，中央是空的）。 */
+    /* 驾驶时摇杆保留完整模拟量：上推=油门、下拉=倒车（LocalPlayer._driveVehicle 原生吃 joyY 正负）。
+       只有环色由蓝转金提示「现在是驾驶模式」，不再有单独档位钮，也不再是一按到底的油门键。 */
     .mc-joy .mc-joy-lbl{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
-      font:600 clamp(12px,3.4vmin,15px)/1 var(--kui-font);color:var(--kui-paper);
-      letter-spacing:2px;opacity:0;pointer-events:none}
+      font:600 clamp(11px,3vmin,13px)/1.25 var(--kui-font);color:var(--kui-paper);
+      letter-spacing:1px;opacity:0;pointer-events:none;text-align:center}
     .mc-joy.is-throttle{border-color:color-mix(in srgb, var(--kui-gold) 80%, transparent);
-      background:color-mix(in srgb, var(--kui-gold) 16%, transparent)}
-    .mc-joy.is-throttle .mc-knob{background:color-mix(in srgb, var(--kui-gold) 82%, transparent)}
-    .mc-joy.is-throttle .mc-joy-lbl{opacity:.95}
-    /* 档位切换（前/倒）：油门键自己管方向，这颗小圆钮就贴在油门右侧。
-       竖着放（前进在上、倒车在下），和「上推前进/下拉倒车」的直觉一致。 */
-    .mc-gear{position:fixed;z-index:53;display:none;flex-direction:column;align-items:center;justify-content:center;
-      gap:0;width:clamp(46px,12vmin,56px);height:clamp(46px,12vmin,56px);border-radius:50%;
-      left:calc(env(safe-area-inset-left, 0px) + 150px);
-      bottom:calc(env(safe-area-inset-bottom, 0px) + 58px);
-      color:var(--kui-paper);font:600 clamp(11px,3vmin,13px)/1 var(--kui-font);
-      background:color-mix(in srgb, var(--kui-blue) 30%, transparent);
-      border:2px solid color-mix(in srgb, var(--kui-blue-soft) 75%, transparent);
-      box-sizing:border-box;touch-action:none;user-select:none;-webkit-user-select:none}
-    .mc-gear > b{display:flex;align-items:center;justify-content:center;width:100%;height:50%;
-      font-weight:600;opacity:.45}
-    .mc-gear > b.on{opacity:1;background:color-mix(in srgb, var(--kui-gold) 55%, transparent);
-      border-radius:50% 50% 0 0}
-    .mc-gear > b:last-child.on{border-radius:0 0 50% 50%}
+      background:color-mix(in srgb, var(--kui-gold) 14%, transparent)}
+    .mc-joy.is-throttle .mc-knob{background:color-mix(in srgb, var(--kui-gold) 78%, transparent)}
+    .mc-joy.is-throttle .mc-joy-lbl{opacity:.5}
     /* 刹车键：驾驶时**顶替技能槽**（技能槽那会儿对开车没意义），所以跟着技能槽一起被摆位。
        尺寸在 setDriving 里按技能槽实际宽度对齐，看起来就是"技能槽变成了刹车"。 */
     .mc-brake{position:fixed;z-index:61;display:none;align-items:center;justify-content:center;
@@ -112,7 +97,7 @@ export function initMobileControls(input, opts = {}) {
        z-index 52 高过触控区（50）与跳跃键（51），否则点上去会先被摇杆吃掉。 */
     .mc-view{position:fixed;z-index:52;display:flex;align-items:center;gap:2px;padding:3px;
       left:calc(env(safe-area-inset-left, 0px) + 20px);
-      bottom:calc(env(safe-area-inset-bottom, 0px) + 26px + clamp(92px,26vmin,124px) + 14px);
+      bottom:calc(env(safe-area-inset-bottom, 0px) + 26px + clamp(92px,26vmin,124px) + 28px);
       border-radius:999px;box-sizing:border-box;box-shadow:var(--kui-shadow);
       background:color-mix(in srgb, var(--kui-ink) 46%, transparent);
       border:2px solid color-mix(in srgb, var(--kui-blue-soft) 55%, transparent);
@@ -152,8 +137,10 @@ export function initMobileControls(input, opts = {}) {
     rstBtn.className = 'mc-reset';
     rstBtn.textContent = '复位';
     rstBtn.style.cssText =
-      'position:fixed;right:calc(env(safe-area-inset-right, 0px) + 28px);' +
-      'bottom:calc(env(safe-area-inset-bottom, 0px) + 108px);width:52px;height:52px;' +
+      // 复位移到左侧上方（地图下方）：右侧是操作三角，半圆轮盘展开时会吃掉右上角整片区域，
+      // 复位放右边必然被扇形压住。左侧地图下方常年空着，拇指够得到且不干扰驾驶/战斗。
+      'position:fixed;left:calc(env(safe-area-inset-left, 0px) + 14px);' +
+      'bottom:calc(env(safe-area-inset-bottom, 0px) + 210px);width:52px;height:52px;' +
       'border-radius:50%;z-index:51;display:flex;align-items:center;justify-content:center;' +
       'box-sizing:border-box;color:var(--kui-paper);font:600 12px/1 var(--kui-font);' +
       'background:color-mix(in srgb, var(--kui-ink) 46%, transparent);' +
@@ -169,7 +156,7 @@ export function initMobileControls(input, opts = {}) {
 
   // ---- 驾驶键（只在开电动车时显示）：左转 / 右转 ----
   // 驾驶时跳跃本来就无效，所以直接把右下那颗「跳」临时换成转向键组：位置不动、不额外抢屏幕。
-  // 刹车不在这里 —— 它顶替了技能槽（见 setDriving）；倒车也不在这里 —— 由油门键的「前/倒」档管。
+  // 刹车不在这里 —— 它顶替了技能槽（见 setDriving）；倒车由左下摇杆下拉直接给（不再有档位钮）。
   // 按钮不另设输入通道，直接往 Input 里塞 A / D —— 与键盘完全同一套判定（见 Input.setVirtualKey）。
   const drivePad = document.createElement('div');
   drivePad.className = 'mc-drive';
@@ -204,18 +191,6 @@ export function initMobileControls(input, opts = {}) {
   mkDriveBtn('▶', 'KeyD');   // 右转
   document.body.appendChild(drivePad);
 
-  // ---- 档位切换（前进 / 倒车）：只给油门键用，所以也只在驾驶时出现 ----
-  // 上下两格，上面=前进、下面=倒车（竖排符合"上推前进/下拉倒车"的直觉）。
-  const gearBox = document.createElement('div');
-  gearBox.className = 'mc-gear';
-  const gearFwd = document.createElement('b');
-  gearFwd.textContent = '前';
-  const gearRev = document.createElement('b');
-  gearRev.textContent = '倒';
-  gearBox.appendChild(gearFwd);
-  gearBox.appendChild(gearRev);
-  document.body.appendChild(gearBox);
-
   // ---- 刹车键：驾驶时顶替技能槽 ----
   // 单独建一个元素，靠 setDriving 定位到技能槽当前位置并把技能槽藏起来；下车再原样还回去。
   const brakeBtn = document.createElement('div');
@@ -236,25 +211,8 @@ export function initMobileControls(input, opts = {}) {
   brakeBtn.addEventListener('pointerup', brakeRelease);
   brakeBtn.addEventListener('pointercancel', brakeRelease);
 
-  // 挡位：+1 前进 / -1 倒车。油门键按当前挡位给满油门，倒车不用另设按钮。
-  let gear = 1;
-  // ⚠ 摇杆中央那行字（joyLbl）在下面才创建，所以这里用 _joyLbl 中转：
-  //   applyGear 会被立刻调用一次，若直接引用后声明的 const joyLbl 就是 TDZ 报错。
+  // ⚠ 摇杆中央那行字（joyLbl）在下面才创建，这里用 _joyLbl 中转供 setDriving 切换文案。
   let _joyLbl = null;
-  const applyGear = () => {
-    gearFwd.classList.toggle('on', gear > 0);
-    gearRev.classList.toggle('on', gear < 0);
-    if (_joyLbl) _joyLbl.textContent = gear > 0 ? '油门' : '倒车';
-  };
-  applyGear();
-  gearBox.addEventListener('pointerdown', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    gear = -gear;
-    applyGear();
-    // 正在踩油门时换挡：立刻按新挡位重新给油（否则要等松手再按一下）
-    if (driving && joyId !== null) input.setJoystick(0, gear);
-  });
 
   // 把刹车键摆到技能槽当前位置（技能槽被顶替，所以直接量它的 rect 对齐大小与圆心）
   // 量不到（技能槽正被对战/灵魂出窍隐藏着，rect 为 0）时退回「跳跃键正上方」——
@@ -301,21 +259,19 @@ export function initMobileControls(input, opts = {}) {
     }
   };
 
-  // 进出驾驶：藏「跳」露转向键；摇杆切成「油门键」+ 亮出前/倒档；技能槽被刹车顶替
-  let driving = false; // 是否在开车（决定左下摇杆是「模拟摇杆」还是「油门键」）
+  // 进出驾驶：藏「跳」露转向键；摇杆保留模拟量（上推前进/下拉倒车）；技能槽被刹车顶替
+  let driving = false;
   const setDriving = (on) => {
     driving = !!on;
     drivePad.style.display = driving ? 'flex' : 'none';
     jumpBtn.style.display = driving ? 'none' : '';
     base.classList.toggle('is-throttle', driving);
-    gearBox.style.display = driving ? 'flex' : 'none';
     swapSkillSlotForBrake(driving);
     if (driving) {
-      // 进驾驶先复位：不要让上一轮残留的摇杆轴向继续当油门；档位也回正到「前」
+      // 进驾驶先复位：不要让上一轮残留的摇杆轴向继续当油门
       knob.style.transform = '';
       input.setJoystick(0, 0);
-      gear = 1;
-      applyGear();
+      updateDriveLabel(0);
     } else {
       input.setVirtualKey('KeyA', false);
       input.setVirtualKey('KeyD', false);
@@ -370,13 +326,12 @@ export function initMobileControls(input, opts = {}) {
   const knob = document.createElement('div');
   knob.className = 'mc-knob';
   base.appendChild(knob);
-  // 「油门」字样：只在开车时露出来（此时滑块被顶到上方，中央正好空着）
+  // 驾驶提示：默认半透明双行「前推前进 / 后拉倒车」，跟随摇杆轴向切换
   const joyLbl = document.createElement('div');
   joyLbl.className = 'mc-joy-lbl';
-  joyLbl.textContent = '油门';
+  joyLbl.innerHTML = '前推前进<br>后拉倒车';
   base.appendChild(joyLbl);
-  _joyLbl = joyLbl; // 交给 applyGear（挡位切换时改文案：油门 ↔ 倒车）
-  applyGear();
+  _joyLbl = joyLbl;
   zone.appendChild(base);
   document.body.appendChild(zone);
 
@@ -414,43 +369,33 @@ export function initMobileControls(input, opts = {}) {
     cy = r.top + r.height / 2;
   };
 
-  // 开车时摇杆 = 「油门键」：按下即**当前档位**的满油门、松手回零。走的是**同一条摇杆输入通道**
-  // （setJoystick(0,±1) 与「把摇杆前推/后拉到底」等价），所以驾驶逻辑一行都不用改。
-  // 前进/倒车由那颗「前/倒」档位钮决定，倒车因此不用再单独占一个按钮。
-  // 不做模拟拖动：另一只手在管左右转向，拖摇杆很难拖稳，按一下更跟手。
-  const pressThrottle = () => {
-    input.setJoystick(0, gear);
-    // 视觉上把滑块顶到最前（倒挡则压到最底）；同样要保留 -50% 居中分量
-    knob.style.transform = gear > 0
-      ? `translate(-50%, calc(-50% - ${RADIUS}px))`
-      : `translate(-50%, calc(-50% + ${RADIUS}px))`;
-  };
-  const releaseThrottle = (e) => {
-    if (e.pointerId !== joyId) return;
-    joyId = null;
-    input.setJoystick(0, 0);
-    knob.style.transform = '';
+  // 驾驶时摇杆仍是完整模拟量：上推 joyY>0 油门、下拉 joyY<0 倒车（LocalPlayer._driveVehicle 原生支持）。
+  // 不再有「前/倒」档位钮，也不再一按到底 —— 半推半速、回中滑行，和走路同一套手感。
+  // 中央提示随推的方向切换：上推「前进」、下拉「倒车」、松手「前进  /  倒车」双行提示。
+  const updateDriveLabel = (y) => {
+    if (!_joyLbl) return;
+    _joyLbl.innerHTML = y > 0.08 ? '前 进' : y < -0.08 ? '倒 车' : '前推前进<br>后拉倒车';
   };
 
   zone.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     joyId = e.pointerId;
     zone.setPointerCapture(e.pointerId);
-    if (driving) { pressThrottle(); return; } // 开车：按下就是油门，不做摇杆拖动
     refreshCenter();
     joyDrag(e);
+    if (driving) updateDriveLabel(input.joyY);
   });
   zone.addEventListener('pointermove', (e) => {
-    if (driving) return; // 开车时忽略拖动，避免手指滑动被当成倒车
     joyDrag(e);
+    if (driving && joyId !== null) updateDriveLabel(input.joyY);
   });
   zone.addEventListener('pointerup', (e) => {
-    if (driving) { releaseThrottle(e); return; }
     joyEnd(e);
+    if (driving) updateDriveLabel(0);
   });
   zone.addEventListener('pointercancel', (e) => {
-    if (driving) { releaseThrottle(e); return; }
     joyEnd(e);
+    if (driving) updateDriveLabel(0);
   });
 
   // ---- 右侧视角拖动 ----

@@ -45,11 +45,11 @@ for (let i = 0; i < 8; i++) slots.assign(i, { label: ['追踪弹', '护盾', '�
 // 校卡 / 聊天 / 地图：真实模块。聊天保留句柄供「交互模式」点击展开
 const chat = createChatBox({});
 const hud = createPlayerHUD({ name: '玩家', level: 1 }, true);
-// 全屏地图开关：切 hud 可见性（与正式游戏 onFullscreen 一致）
-createMapIndex(null, {
+const map = createMapIndex(null, {
   getPlayer: () => ({ x: 0, z: 0, yaw: 0 }), getColliders: () => [],
   onToggle: (e) => { if (e && e.type === 'full' && hud.setVisible) hud.setVisible(!hud._designerFull); hud._designerFull = !hud._designerFull; },
 });
+map.show(); // 快照需要地图可见（正式游戏由 HUD 初调）
 
 // Game 实例方法创建的 UI：用 Object.create(Game.prototype) + stub this，不跑构造函数
 const g = Object.create(Game.prototype);

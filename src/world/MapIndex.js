@@ -12,8 +12,10 @@
 import * as THREE from 'three';
 import { ensureTheme } from '../ui/theme.js';
 
-// 小地图直径：移动端缩小（屏幕窄，180px 会挤占操作区），PC 保持 180。
-const MAP_SIZE = (typeof window !== 'undefined' && window.innerWidth <= 720) ? 128 : 180;
+// 小地图直径：移动端 96px（横屏只有 ~390px 高，地图必须让出操作三角），PC 保持 180。
+// ⚠ 横屏时 innerWidth=844 > 720，所以用「短边」判定，别只看宽度。
+const MAP_SIZE = (typeof window !== 'undefined'
+  && Math.min(window.innerWidth, window.innerHeight) <= 500) ? 96 : 180;
 // 全屏态：占满整个视口（不是放大圆），矩形铺满，个人信息此时才显示
 const STORE_KEY = 'fpm_nav_paths_v1';
 const SAMPLE_DIST = 0.35;       // 采样间距（米）
