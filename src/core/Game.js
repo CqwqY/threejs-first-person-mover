@@ -779,9 +779,10 @@ export class Game {
       if (e.code !== Config.INTERACT_KEY) return;
       if (e.repeat) return;
       if (isEditableTarget(document.activeElement)) return;
-      // 有扣分目标：F 按下开始蓄力，吞掉这次互动（不会误上车/抓索）
-      if (this._beginFineCharge()) return;
-      this._interactKey();
+      // F 作用于当前选中的交互候选：扣分 → 蓄力；其它 → 立即执行
+      const act = this._stdActs && this._stdActs[this._stdSel];
+      if (act && act.fn) { act.fn(); return; }
+      this._interactKey(); // 候选还没准备好时退回旧分派（首帧兜底）
     });
     // F 松开：蓄力未满就取消（满了在 update 里已自动扣分并清零）
     window.addEventListener('keyup', (e) => {
@@ -895,6 +896,9 @@ export class Game {
     this._fineCands = [];      // 当前可扣分学生列表（准星前方/近处）
     this._fineSel = 0;         // 当前选中的候选序号（滚轮切换）
     this._fineCandKey = '';    // 候选列表签名（变化才重建 DOM，避免每帧重建点不中）
+    this._stdActs = [];        // 当前所有 F 交互候选（扣分/玩具/滑索/球/载具/选项卡）
+    this._stdSel = 0;          // F 候选选中序号（滚轮切换）
+    this._stdActsKey = '';     // 候选签名（变化才重建按钮）
     this._npcPanel = this._createNpcPanel(); // 学生状况面板（F 打开）
     this._monitorPanel = this._createMonitorPanel(); // 监控终端画面（F 打开）
     // 「拾取」按钮：走到别人（或自己）丢在地上的物品旁边就冒出来，手机点它 / PC 按 E 都能捡
@@ -1053,9 +1057,9 @@ export class Game {
       if (this._dead || this._soul) return;
       const ae = document.activeElement;
       if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return; // 输入框里滚动不抢
-      // 有多个可扣分学生时，滚轮切换选中目标（手机无滚轮，点按钮本身即可）
-      if (this._fineCands && this._fineCands.length > 1) {
-        this._cycleFineSel(e.deltaY < 0 ? 1 : -1);
+      // 滚轮切换所有 F 交互候选（扣分/玩具/滑索/球/载具…）；统一选中，F 作用于选中项
+      if (this._stdActs && this._stdActs.length > 1) {
+        this._cycleStdSel(e.deltaY < 0 ? 1 : -1);
         return;
       }
       if (this._enterCands && this._enterCands.length > 1) this._cycleEnterSel(e.deltaY < 0 ? 1 : -1);
@@ -3142,6 +3146,13 @@ export class Game {
     this._cancelFineCharge(); // 切换目标时清掉旧蓄力
     this._renderFineButtons();
   }
+  // 滚轮切换 F 交互候选（所有类型统一）：选中项高亮，F 作用于它。
+  _cycleStdSel(dir) {
+    if (!this._stdActs || this._stdActs.length < 2) return;
+    this._stdSel = (this._stdSel + dir + this._stdActs.length) % this._stdActs.length;
+    this._cancelFineCharge();
+    this._stdForceRender = true; // 强制刷新按钮高亮（文本没变也要重画）
+  }
   _beginFineCharge() {
     if (this._fineCharging) return true;
     const target = this._fineCandidate();
@@ -3175,8 +3186,7 @@ export class Game {
   // 选中按钮底色随进度变化：绿 → 黄 → 红（满），文字显示百分比。
   // 多目标时只有选中项刷进度，其它项保持普通底色。
   _paintFineCharge(p) {
-    const btn = this._fineHint && this._fineHint.children[this._fineSel];
-    if (!btn) return;
+    const btn = this._stdHintBox && this._stdHintBox.children[this._stdSel];
     if (p <= 0) { btn.style.background = ''; btn.style.boxShadow = ''; return; }
     const hue = 120 * (1 - p); // 120 绿 → 0 红
     const bg = 'linear-gradient(90deg, hsl(' + hue + ',75%,42%) ' + (p * 100).toFixed(0) + '%, rgba(24,32,44,.92) ' + (p * 100).toFixed(0) + '%)';
@@ -8304,7 +8314,13 @@ export class Game {
     if (this._soul || this._dead) return out;
     let fTaken = false;
     const markF = (a) => { if (!fTaken) { a.f = true; fTaken = true; } return a; };
-    // 学生详情已移除（左键/手机按钮直接扣分），不再占 F Hint 位。
+    // 学生扣分：作为 F 候选项之一（长按蓄力，fn 交给 F keydown 特殊分流）
+    const fineList = this._fineCands || [];
+    if (fineList.length) {
+      const c = fineList[this._fineSel] || fineList[0];
+      out.push(markF({ text: '扣分·学生' + String(c.id).replace(/\D/g, ''),
+        fine: true, fn: () => this._beginFineCharge() }));
+    }
     if (this._zip) { out.push(markF({ text: '松手', fn: () => this._exitZipline() })); return out; }
     if (!this._propsOff && this.props && this.props.ridingBall) {
       out.push(markF({ text: '出来', fn: () => this._toggleBallEnter() }));
@@ -8355,21 +8371,32 @@ export class Game {
     const acts = vehVisible ? [] : this._stdActions();
     this._updateEnterHighlight();
     if (!acts.length) { box.style.display = 'none'; this._stdActsKey = ''; return; }
+    this._stdActs = acts;
+    if (this._stdSel >= acts.length) this._stdSel = 0;
     const key = acts.map((a) => a.text + (a.f ? '*' : '')).join('|');
-    if (key !== this._stdActsKey) {
+    if (key !== this._stdActsKey || this._stdForceRender) {
       this._stdActsKey = key;
+      this._stdForceRender = false;
       box.textContent = '';
-      for (const a of acts) {
+      acts.forEach((a, i) => {
         const b = document.createElement('div');
         b.className = 'kui-btn kui-btn--grey';
+        const sel = i === this._stdSel;
         b.style.cssText =
           'min-width:clamp(58px,16vmin,92px);box-sizing:border-box;text-align:center;' +
-          'padding:clamp(4px,1.4vmin,6px) clamp(9px,2.6vmin,14px);cursor:pointer;touch-action:none;';
-        b.textContent = a.text + (a.f ? (this._vehKeyHint || '') : '');
-        // 按下即响应：多点触控下（另一只手推摇杆）click 可能不派发
-        b.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); a.fn(); });
+          'padding:clamp(4px,1.4vmin,6px) clamp(9px,2.6vmin,14px);cursor:pointer;touch-action:none;' +
+          (sel ? 'outline:2px solid #8fd8ff;outline-offset:1px;font-weight:800;' : 'opacity:.78;');
+        b.textContent = (sel ? '▸ ' : '') + a.text + (a.f ? (this._vehKeyHint || '') : '');
+        // 按下即响应：先选中再执行（手机点哪个就是哪个），多点触控下 click 可能不派发
+        b.addEventListener('pointerdown', (e) => {
+          e.preventDefault(); e.stopPropagation();
+          this._stdSel = i;
+          this._cancelFineCharge();
+          a.fn();
+          this._stdForceRender = true;
+        });
         box.appendChild(b);
-      }
+      });
     }
     box.style.display = 'flex';
   }
@@ -9139,7 +9166,7 @@ export class Game {
           this._cancelFineCharge();
           this._renderFineButtons();
         }
-        const showFine = cands.length > 0 && !!this._attackCoarse;
+        const showFine = false; // 扣分按钮已并入统一 F 候选横排，不再单独显示
         if (this._fineHint && this._fineHintShown !== showFine) {
           this._fineHintShown = showFine;
           this._fineHint.style.display = showFine ? '' : 'none';

@@ -20,6 +20,10 @@ g.localState = { yaw: 0 };
 g._fakeAim = true;
 g._fineHint = { style: {}, textContent: '', children: [{ style: {}, textContent: '' }, { style: {}, textContent: '' }] };
 g._aimNpcHint = { style: { display: 'block' }, textContent: '' };
+g._stdHintBox = { children: [{ style: {}, textContent: '' }, { style: {}, textContent: '' }] };
+g._stdActs = [{ text: '扣分·学生1', fine: true, fn: () => g._beginFineCharge() },
+             { text: '拉水管', fn: () => { toasts.push('玩具执行'); } }];
+g._stdSel = 0;
 g._renderFineButtons = () => {}; // DOM 构建交给浏览器，探针只测状态机
 g._toast = (m) => toasts.push(m);
 // 捕获底色写入
@@ -36,7 +40,7 @@ ok(g._beginFineCharge() === true, '有目标开始蓄力');
 ok(g._fineCharging && g._fineTarget === 's1', '目标 id 记录');
 g._updateFineCharge(0.2); // 200ms
 ok(fines.length === 0 && g._fineCharge > 0.2 && g._fineCharge < 0.25, '未满不扣分，进度正确');
-ok(/扣分/.test(g._fineHint.children[0].textContent), '选中按钮显示进度文字');
+ok(/扣分/.test(g._stdHintBox.children[0].textContent), '选中按钮显示进度文字');
 
 // 中途松开 → 取消，不扣分
 g._cancelFineCharge();
@@ -67,13 +71,21 @@ ok(g._fineCandidate().id === 's2', '蓄力目标跟随选中项');
 g._cycleFineSel(1);
 ok(g._fineSel === 0, '滚轮循环回第 1 个');
 
+// 多交互物统一候选：滚轮切换 _stdActs，F 作用于选中项
+g._stdSel = 0; g._cycleStdSel(1);
+ok(g._stdSel === 1, '滚轮在 F 交互候选间切换');
+g._stdActs[g._stdSel].fn();
+ok(toasts.includes('玩具执行'), 'F 执行选中的非扣分类候选');
+g._cycleStdSel(1);
+ok(g._stdSel === 0, '候选循环回扣分');
+
 // 源码断言：左键扣分已移除、F/G 走蓄力、按钮底色随进度
 const gs = readFileSync(new URL('../src/core/Game.js', import.meta.url), 'utf8');
 ok(!/schoolNpc\.tryFine\(\);\s*return;\s*\}/.test(gs.slice(gs.indexOf("addEventListener('mousedown'"), gs.indexOf("addEventListener('mouseup'"))), '左键不再直接扣分');
 ok(/_beginFineCharge\(\)/.test(gs) && /_updateFineCharge\(dt\)/.test(gs), 'F 与手机按钮都走蓄力');
 ok(!/FINE_KEY/.test(gs), 'G 键扣分监听已移除');
-ok(/_cycleFineSel/.test(gs) && /candidates\(/.test(gs), '滚轮切换 + 多候选');
-ok(/display:flex;gap:6px/.test(gs), '按钮横向排列');
+ok(/_cycleStdSel/.test(gs) && /_stdActs/.test(gs) && /candidates\(/.test(gs), '滚轮切换统一 F 候选 + 多候选');
+ok(/box\.style\.display = 'flex'/.test(gs) && /outline:2px solid #8fd8ff/.test(gs), '交互物按钮横向排列 + 选中高亮');
 ok(/linear-gradient\(90deg/.test(gs) && /hsl\(' \+ hue/.test(gs), '按钮底色随进度变化');
 ok(/_fineCharge = 0;\s*\n\s*this\._fineCharging = false;\s*\n\s*this\._fineTarget = null;/.test(gs), '蓄力字段构造期初始化（静默失效 #2）');
 ok(/this\._fineCharge = Math\.min\(1, this\._fineCharge \+ \(dt \* 1000\) \/ this\._fineChargeMs\)/.test(gs), '进度按毫秒计时，与帧率无关');
