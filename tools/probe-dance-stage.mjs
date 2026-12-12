@@ -60,6 +60,13 @@ ok(/createDanceStage\(this\)/.test(game) && /this\._danceStage\.start\(\)/.test(
 ok(/this\._danceStage\.isPlaying\(\)[\s\S]{0,80}onKey\(e\)/.test(game), '音游中键盘优先（吞掉走动）');
 ok(/this\._danceStage\.applyCamera\(this\.camera, dt\)/.test(game), '相机 hook 优先于普通第三人称');
 ok(/body\.dance-active \.std-hints/.test(game) && /body\.dance-active \.mc-joy/.test(game), '手机摇杆/按钮板隐藏');
+// 退出链路：音游 UI 必须盖过所有顶部 HUD（对战≈9400/FPS 角标 11000），
+// 且 dance-active 要隐藏 body 直属的其它 UI（顶部 HUD 没藏 → 盖住退出钮 → 退不出卡死）。
+ok(/z-index:12000/.test(stage), '音游 UI z-index 12000 盖过顶部 HUD（退出按钮可点）');
+ok(/body\.dance-active > \*:not\(#app\):not\(\.dance-ui\):not\(\.npc-toast\)/.test(game)
+  && /visibility:hidden!important;pointer-events:none!important/.test(game),
+  'dance-active 隐藏 body 直属其它 UI（顶部 HUD 全藏，退出不再被盖）');
+ok(/classList\.remove\('dance-active'\)/.test(stage), '退出/结束时移除 dance-active 还原 UI');
 // 6) F 键上车 bug 修复
 ok(/if \(!acts\.length\) \{ box\.style\.display = 'none'; this\._stdActsKey = ''; this\._stdActs = \[\]; return; \}/.test(game),
   'vehVisible 空列表时清空 _stdActs（F 键上车不被旧候选拦截）');

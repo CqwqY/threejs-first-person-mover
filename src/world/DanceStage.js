@@ -113,7 +113,9 @@ export function createDanceStage(game) {
     if (ui) return;
     const root = document.createElement('div');
     root.className = 'dance-ui';
-    root.style.cssText = 'position:fixed;inset:0;z-index:80;pointer-events:none;display:none;'
+    // ⚠ z-index 必须压过所有游戏 HUD：右上角对战按钮/状态条 z-index≈9400~9800、FPS 角标 11000。
+    //   之前用 80，退出按钮(top:16px;right:18px)被它们盖住 → 手机上点「退出」没反应。
+    root.style.cssText = 'position:fixed;inset:0;z-index:12000;pointer-events:none;display:none;'
       + 'font-family:var(--font-sans,sans-serif);';
     root.innerHTML = `
       <div class="dance-top" style="position:absolute;top:16px;left:50%;transform:translateX(-50%);text-align:center;color:#fff;text-shadow:0 2px 8px #000">

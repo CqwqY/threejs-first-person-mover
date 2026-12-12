@@ -8472,7 +8472,13 @@ export class Game {
       + 'body.dance-active .std-hints,body.dance-active .dance-hint,body.dance-active .mc-zone,'
       + 'body.dance-active .mc-joy,body.dance-active .mc-jump,body.dance-active .mc-drive,'
       + 'body.dance-active .mc-brake,body.dance-active .mc-view,body.dance-active .sk-box,'
-      + 'body.dance-active .veh-hint{visibility:hidden!important;pointer-events:none!important}';
+      + 'body.dance-active .veh-hint{visibility:hidden!important;pointer-events:none!important}'
+      // ⚠⚠ 枚举只盖住底部按钮板；顶部 HUD（对战按钮/状态条 z≈9400、toast 9800、FPS 角标 11000、
+      //   校卡/时间）一样都没藏 → 用户看到「上方 UI 没隐藏」，且它们盖在音游退出按钮上 → 手机退不出、
+      //   卡在音游里所有键被 onKey 吞掉（看着像「F 全失效/跳舞失效」）。
+      //   兜底：隐藏 body 下除 #app(3D canvas) 与 .dance-ui(音游自身) 外的所有直接子元素。
+      + 'body.dance-active > *:not(#app):not(.dance-ui):not(.npc-toast)'
+      + '{visibility:hidden!important;pointer-events:none!important}';
     document.head.appendChild(style);
     const box = document.createElement('div');
     box.className = 'std-hints';
