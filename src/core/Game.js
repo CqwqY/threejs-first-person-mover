@@ -24,6 +24,7 @@ import { createTeacherBoss } from '../world/TeacherBoss.js';
 import { createPaperGlider } from '../world/PaperGlider.js';
 import { createMerchant } from '../world/Merchant.js';
 import { createBasketball } from '../world/Basketball.js';
+import { createCctvScreens } from '../world/CctvScreen.js';
 import { createMapIndex } from '../world/MapIndex.js';
 import { setUnlitTreeBrightness } from '../world/AssetLoader.js';
 import { createShopPanel } from '../ui/ShopPanel.js';
@@ -424,6 +425,13 @@ export class Game {
       // 手持球挂在相机下：第三人称必须收起，否则贴在屏幕上（与棍子/加特林/控制枪一致）
       isFirstPerson: () => !this.thirdPerson,
     });
+    // CCTV 大屏：场景里摆了 builtin:cctvscreen 才按需加载 hls.js 并拉流（无摆件零开销）
+    this.cctvScreens = createCctvScreens();
+    const relayHttp = Config.RELAY_URL.startsWith('wss')
+      ? 'https://' + Config.RELAY_URL.slice(6)
+      : 'http://' + Config.RELAY_URL.slice(5);
+    this.cctvScreens.setRelayBase(relayHttp);
+
     // 物理球与玩家共用同一条碰撞体数组（原地改写引用，不能整体替换）
     if (this.basketball.setColliders) this.basketball.setColliders(this.colliders);
 
@@ -9275,6 +9283,7 @@ export class Game {
       this._updatePickups(dt);
       // 投篮：球场内按住跳键蓄力（减慢下落）/ 松手出手 + 判定条游标
       if (this.basketball) this.basketball.update(dt);
+      if (this.cctvScreens) this.cctvScreens.update(dt);
       // 地图索引：I 键打开时绘制俯视平面地图（追踪玩家/楼房）
       if (this.mapIndex) this.mapIndex.update(dt);
       // 学生 NPC：服务端快照插值 + 程序化违纪挂件 + 扣分按钮/违纪条

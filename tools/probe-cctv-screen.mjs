@@ -1,0 +1,50 @@
+// CCTV 大屏摆件守卫：builtin 注册 + 服务端代理 + hls 按需加载 + VideoTexture 贴屏 + 泄漏清理
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+const root = fileURLToPath(new URL('../', import.meta.url));
+const read = (p) => fs.readFileSync(root + p, 'utf8').replace(/\r\n/g, '\n');
+const builtins = read('src/world/builtins.js');
+const cctv = read('src/world/CctvScreen.js');
+const game = read('src/core/Game.js');
+const editor = read('src/editor/EditorApp.js');
+const relay = fs.readFileSync(fileURLToPath(new URL('../../fp-relay/index.js', import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
+let fail = 0;
+const ok = (c, m) => { if (c) console.log('  OK  ' + m); else { console.error('  FAIL ' + m); fail++; } };
+
+console.log('== CCTV 大屏摆件 ==');
+// 1) builtin 注册全链路
+ok(/export const CCTV_URL = 'builtin:cctvscreen'/.test(builtins), 'builtin URL 常量');
+ok(/if \(kind === 'cctvscreen'\) return buildCctvScreen\(\)/.test(builtins), '工厂分支');
+ok(/function buildCctvScreen\(\)/.test(builtins) && /g\.userData\.__cctv = \{ screen \}/.test(builtins), '大屏几何 + screen 引用');
+ok(/_cctvs\.push\(g\)/.test(builtins) && /export function getCctvScreens\(\)/.test(builtins), '实例表 + getter');
+ok(/CCTV 大屏/.test(editor) && /builtin:cctvscreen/.test(editor), '编辑器素材库可放置');
+
+// 2) hls 按需加载（不进主 bundle 首屏）
+ok(/await import\('\.\.\/vendor\/hls\.mjs'\)/.test(cctv), 'hls.js 动态 import（无摆件零下载）');
+ok(fs.existsSync(root + 'src/vendor/hls.mjs'), 'vendor/hls.mjs 本地文件存在');
+ok(/Hls\.isSupported\(\)/.test(cctv) && /video\.src = url/.test(cctv), '原生 HLS 兜底（Safari）');
+
+// 3) 视频纹理贴屏 + 自动播放政策
+ok(/new THREE\.VideoTexture\(video\)/.test(cctv) && /mesh\.material\.map = texture/.test(cctv), 'VideoTexture 贴到屏幕材质');
+ok(/v\.muted = true/.test(cctv) && /v\.playsInline = true/.test(cctv), '静音 + playsInline（浏览器 autoplay 政策）');
+ok(/texture\.colorSpace = THREE\.SRGBColorSpace/.test(cctv), '视频纹理 sRGB 色彩空间');
+
+// 4) 服务端代理：CORS 绕过 + 白名单 + 缓存
+ok(/url\.pathname === '\/live\/cctv1\.m3u8'/.test(relay), '服务端 m3u8 代理端点');
+ok(/url\.pathname\.startsWith\('\/live\/ts\/'\)/.test(relay), '服务端 ts 分片代理端点');
+ok(/\/\^live_1000_1_\\d\+\\\.ts\$\/\.test\(file\)/.test(relay), 'ts 文件名白名单（防开放代理）');
+ok(/LIVE_TS_CACHE/.test(relay) && /LIVE_TS_CACHE_MAX/.test(relay), '分片 LRU 缓存（防重复拉爆带宽）');
+ok(/\/live\/ts\/' \+ encodeURIComponent\(file\)/.test(relay), 'm3u8 中 ts 路径改写为同源代理');
+
+// 5) Game 接入 + relay 地址转换
+ok(/import \{ createCctvScreens \}/.test(game), 'Game 导入 CctvScreen');
+ok(/this\.cctvScreens = createCctvScreens\(\)/.test(game), 'Game 创建屏幕管理器');
+ok(/wss'[\s\S]{0,60}'https:\/\/' \+ Config\.RELAY_URL\.slice\(6\)/.test(game) || /Config\.RELAY_URL\.slice\(6\)/.test(game), 'wss→https 地址转换（避免混合内容）');
+ok(/this\.cctvScreens\.update\(dt\)/.test(game), '每帧驱动屏幕');
+
+// 6) 泄漏清理
+ok(/function release\(entry\)/.test(cctv) && /entry\.hls\.destroy\(\)/.test(cctv) && /entry\.texture\.dispose\(\)/.test(cctv), '场景重建释放 hls/视频/纹理');
+ok(/!g\.parent && attached\.has/.test(cctv), '检测摆件被摘除自动释放');
+
+if (fail) { console.error('\n探针失败 ' + fail + ' 项'); process.exit(1); }
+console.log('\n全部通过');

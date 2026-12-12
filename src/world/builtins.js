@@ -21,6 +21,7 @@ export const DESK_URL = 'builtin:desk';
 export const VENDING_URL = 'builtin:vending';
 export const CAMERA_URL = 'builtin:securitycam';
 export const MONITOR_URL = 'builtin:monitor';
+export const CCTV_URL = 'builtin:cctvscreen';
 
 const ZIP_LEN = 15;    // 水平跨距（米）
 const ZIP_HI = 9;      // 近端柱高
@@ -35,16 +36,17 @@ export function getZiplines() {
   }
   return _zips;
 }
-const _tramps = [], _desks = [], _vendings = [], _cameras = [], _monitors = [];
+const _tramps = [], _desks = [], _vendings = [], _cameras = [], _monitors = [], _cctvs = [];
 export function clearBuiltinInstances() {
   _zips.length = 0; _zones.length = 0; _hoops.length = 0; _hydrants.length = 0; _bins.length = 0;
-  _tramps.length = 0; _desks.length = 0; _vendings.length = 0; _cameras.length = 0; _monitors.length = 0;
+  _tramps.length = 0; _desks.length = 0; _vendings.length = 0; _cameras.length = 0; _monitors.length = 0; _cctvs.length = 0;
 }
 export function getTrampolines() { return _tramps; }
 export function getDesks() { return _desks; }
 export function getVendings() { return _vendings; }
 export function getCameras() { return _cameras; }
 export function getMonitors() { return _monitors; }
+export function getCctvScreens() { return _cctvs; }
 
 // 两条线段间最近点投影（纯函数，供运行时定位 + 探针单测）。
 // 返回 { t: 0..1, x,y,z 投影点, dist: 玩家到线段距离 }
@@ -129,6 +131,7 @@ export function createBuiltin(kind) {
   if (kind === 'vending') return buildVending();
   if (kind === 'securitycam') return buildSecurityCam();
   if (kind === 'monitor') return buildMonitor();
+  if (kind === 'cctvscreen') return buildCctvScreen();
   return new THREE.Group();
 }
 
@@ -493,5 +496,44 @@ function buildMonitor() {
   g.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
   g.userData.__monitor = { screen };
   _monitors.push(g);
+  return g;
+}
+
+// 大型 CCTV 播放屏（builtin:cctvscreen）：落地大屏 3.2×1.9m，底座 + 边框，
+// 屏幕朝 -Z。运行时由 CctvScreen.js 把直播流贴到 __cctv.screen 上。
+// 视觉与逻辑分离：这里只造几何，不碰视频/网络（编辑器预览也不会拉流）。
+function buildCctvScreen() {
+  const g = new THREE.Group();
+  g.name = 'CCTV 大屏';
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x1a1e24, roughness: 0.62, metalness: 0.3 });
+  // 底座：宽扁圆盘 + 立柱
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 1.05, 0.16, 20), bodyMat);
+  base.position.y = 0.08;
+  g.add(base);
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 1.0, 12), bodyMat);
+  pole.position.y = 0.62;
+  g.add(pole);
+  // 屏框：3.4×2.1m 的黑色边框
+  const CY = 2.35;
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.1, 0.16), bodyMat);
+  frame.position.y = CY;
+  g.add(frame);
+  // 屏幕面：3.2×1.9m，略前于框（朝 -Z），初始暗蓝占位；CctvScreen 接管后贴 VideoTexture
+  const screen = new THREE.Mesh(
+    new THREE.PlaneGeometry(3.2, 1.9),
+    new THREE.MeshBasicMaterial({ color: 0x0b2233, toneMapped: false }),
+  );
+  screen.position.set(0, CY, -0.085);
+  g.add(screen);
+  // CCTV-1 台标（断流/未加载时也能认出这是台电视）：左上角小色块
+  const logo = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.52, 0.26),
+    new THREE.MeshBasicMaterial({ color: 0xe23b34, toneMapped: false }),
+  );
+  logo.position.set(-1.25, CY + 0.72, -0.09);
+  g.add(logo);
+  g.traverse((o) => { if (o.isMesh && o !== screen && o !== logo) { o.castShadow = true; o.receiveShadow = true; } });
+  g.userData.__cctv = { screen };
+  _cctvs.push(g);
   return g;
 }
