@@ -2740,7 +2740,8 @@ export class Game {
     const el = document.createElement('div');
     el.className = 'kui-btn kui-btn--grey dance-hint';
     el.style.cssText =
-      'position:fixed;left:50%;transform:translateX(-50%);z-index:62;display:none;cursor:pointer;' +
+      // z-index 拉到 12000：舞台附近若有高层级 HUD 盖住入口钮，点了没反应也表现为「跳舞失效」。
+      'position:fixed;left:50%;transform:translateX(-50%);z-index:12000;display:none;cursor:pointer;' +
       'bottom:calc(env(safe-area-inset-bottom, 0px) + 31%);' +
       'min-width:clamp(64px,18vmin,104px);box-sizing:border-box;text-align:center;' +
       'padding:clamp(5px,1.6vmin,8px) clamp(10px,3vmin,16px);' +

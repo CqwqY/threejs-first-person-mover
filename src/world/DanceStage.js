@@ -15,7 +15,11 @@ import { DANCE_SONGS as SONGS } from './dance-charts.js';
 const HIT_PERFECT = 0.09;
 const HIT_GOOD = 0.18;
 const FALL_SECONDS = 1.8;   // 音符从顶落到判定线的时长
-const STAGE = { x: 88, z: -36, radius: 9 }; // zhuqitai 舞台中心（场景里 id=294），触发半径
+// zhuqitai 舞台（场景 id=294）：服务端实测中心 (88,-36)，模型 fw=12.52 × fd=52.31（长条！），
+// 碰撞体 hz≈26m。旧版写死 radius=9 只覆盖中心一小圈，玩家站到舞台两端（离中心 20m+）时
+// isNear 恒 false → 入口「跳舞」按钮永远不出现（手机/电脑都一样），看着就是「跳舞按键失效」。
+// 改成按模型实际半尺寸 + 余量的矩形判定，覆盖整个舞台（rotY=π 不影响轴对齐矩形）。
+const STAGE = { x: 88, z: -36, halfX: 6.26 + 4, halfZ: 26.16 + 4 };
 
 export function createDanceStage(game) {
   const g = game;
@@ -393,9 +397,10 @@ export function createDanceStage(game) {
     }
   }
 
-  // 靠近舞台判定：用场景里 id=294 摆件的实际位置（场景坐标固定），半径 9m
+  // 靠近舞台判定：按 zhuqitai 模型实际尺寸的矩形范围（半宽 6.26+4、半深 26.16+4），
+  // 覆盖整条 52m 长的舞台；旧的 9m 圆形半径只盖中心，站舞台两端触发不到。
   function isNear(x, z) {
-    return Math.hypot(x - STAGE.x, z - STAGE.z) <= STAGE.radius;
+    return Math.abs(x - STAGE.x) <= STAGE.halfX && Math.abs(z - STAGE.z) <= STAGE.halfZ;
   }
 
   // 运镜：进入后由 Game 的相机分支调用，绕舞台缓慢环绕并略微俯拍

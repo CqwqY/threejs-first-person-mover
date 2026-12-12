@@ -39,6 +39,12 @@ ok(/boneRest\[i\]\) b\.quaternion\.copy\(boneRest\[i\]\)/.test(stage), '退出�
 ok(/applyCamera\(cam, dt\)/.test(stage) && /Math\.sin\(angle\)/.test(stage), '绕舞台环绕运镜');
 ok(/document\.body\.classList\.add\('dance-active'\)/.test(stage), '进入时加 dance-active（手机 UI 隐藏）');
 ok(/isNear\(x, z\)/.test(stage) && /STAGE = \{ x: 88, z: -36/.test(stage), '靠近 zhuqitai (88,-36) 触发');
+ok(/halfX: 6\.26 \+ 4, halfZ: 26\.16 \+ 4/.test(stage)
+  && /Math\.abs\(x - STAGE\.x\) <= STAGE\.halfX && Math\.abs\(z - STAGE\.z\) <= STAGE\.halfZ/.test(stage),
+  '触发范围覆盖整个 52m 舞台（矩形判定，非旧 9m 半径 → 站两端也能触发）');
+ok(/z-index:12000;display:none;cursor:pointer/.test(game)
+  && /bottom:calc\(env\(safe-area-inset-bottom, 0px\) \+ 31%\)/.test(game),
+  '入口跳舞按钮 z-index 12000 不被 HUD 盖住');
 ok(/ArrowLeft[\s\S]{0,80}press\(0\)/.test(stage) && /ArrowRight[\s\S]{0,80}press\(1\)/.test(stage), '电脑方向键判定');
 ok(/dance-btn[\s\S]{0,400}pointerdown/.test(stage), '手机左右按钮 pointerdown 判定');
 ok(/function press\(lane\)/.test(stage) && /flashLane\(lane, false\)/.test(stage) && /hit\(lane\)/.test(stage),
