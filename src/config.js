@@ -126,6 +126,7 @@ export const Config = {
   WALL_OPACITY: 0.35,
   // 多人在线中继地址：本地开发走 ws://<hostname>:9000，线上走 wss://game666.wenyazw.top。
   RELAY_URL: __RELAY_WS__,
+  RELAY_HTTP: __RELAY_HTTP__,
 
   // 一键隐藏 / 显示全部游戏 UI 的键（e.code）。截图、录屏、沉浸看画面用。
   // 见 src/util/UiVisibility.js（body 加类 + CSS 隐藏 body 直属 UI，加载屏豁免）。

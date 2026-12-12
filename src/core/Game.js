@@ -427,10 +427,7 @@ export class Game {
     });
     // CCTV 大屏：场景里摆了 builtin:cctvscreen 才按需加载 hls.js 并拉流（无摆件零开销）
     this.cctvScreens = createCctvScreens();
-    const relayHttp = Config.RELAY_URL.startsWith('wss')
-      ? 'https://' + Config.RELAY_URL.slice(6)
-      : 'http://' + Config.RELAY_URL.slice(5);
-    this.cctvScreens.setRelayBase(relayHttp);
+    this.cctvScreens.setRelayBase(Config.RELAY_HTTP);
 
     // 物理球与玩家共用同一条碰撞体数组（原地改写引用，不能整体替换）
     if (this.basketball.setColliders) this.basketball.setColliders(this.colliders);

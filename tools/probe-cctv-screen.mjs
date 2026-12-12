@@ -7,6 +7,7 @@ const builtins = read('src/world/builtins.js');
 const cctv = read('src/world/CctvScreen.js');
 const game = read('src/core/Game.js');
 const editor = read('src/editor/EditorApp.js');
+const eb = read('src/world/EditorBuildings.js');
 const relay = fs.readFileSync(fileURLToPath(new URL('../../fp-relay/index.js', import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
 let fail = 0;
 const ok = (c, m) => { if (c) console.log('  OK  ' + m); else { console.error('  FAIL ' + m); fail++; } };
@@ -18,6 +19,8 @@ ok(/if \(kind === 'cctvscreen'\) return buildCctvScreen\(\)/.test(builtins), '�
 ok(/function buildCctvScreen\(\)/.test(builtins) && /g\.userData\.__cctv = \{ screen \}/.test(builtins), '大屏几何 + screen 引用');
 ok(/_cctvs\.push\(g\)/.test(builtins) && /export function getCctvScreens\(\)/.test(builtins), '实例表 + getter');
 ok(/CCTV 大屏/.test(editor) && /builtin:cctvscreen/.test(editor), '编辑器素材库可放置');
+ok(/isInteractiveBuiltin = /.test(eb) && /cctvscreen\)\$\/\.test\(it\.url/.test(eb),
+  'cctvscreen 在 isInteractiveBuiltin 白名单（防合并搬走 screen 变游离节点）');
 
 // 2) hls 按需加载（不进主 bundle 首屏）
 ok(/await import\('\.\.\/vendor\/hls\.mjs'\)/.test(cctv), 'hls.js 动态 import（无摆件零下载）');
@@ -39,7 +42,7 @@ ok(/\/live\/ts\/' \+ encodeURIComponent\(file\)/.test(relay), 'm3u8 中 ts 路�
 // 5) Game 接入 + relay 地址转换
 ok(/import \{ createCctvScreens \}/.test(game), 'Game 导入 CctvScreen');
 ok(/this\.cctvScreens = createCctvScreens\(\)/.test(game), 'Game 创建屏幕管理器');
-ok(/wss'[\s\S]{0,60}'https:\/\/' \+ Config\.RELAY_URL\.slice\(6\)/.test(game) || /Config\.RELAY_URL\.slice\(6\)/.test(game), 'wss→https 地址转换（避免混合内容）');
+ok(/this\.cctvScreens\.setRelayBase\(Config\.RELAY_HTTP\)/.test(game), '用 Config.RELAY_HTTP（同源 https，避免混合内容）');
 ok(/this\.cctvScreens\.update\(dt\)/.test(game), '每帧驱动屏幕');
 
 // 6) 泄漏清理
