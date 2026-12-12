@@ -165,7 +165,7 @@ function normScale(s) {
 //   下面 mergeStaticMeshes / materialSigKey / countMeshes 等直接调用会变成未声明标识符
 //   （node --check 与 esbuild 都抓不到，只在运行时炸 —— 踩过）。
 import {
-  mergeStaticMeshes, flipTriangleWinding, materialSigKey, geometrySigKey, countMeshes,
+  mergeStaticMeshes, flipTriangleWinding, materialSigKey, geometrySigKey, planBatches, countMeshes,
 } from './Merge.js';
 export { mergeStaticMeshes, flipTriangleWinding };
 
@@ -665,11 +665,11 @@ export function mergeSceneBatches(scene, holdersOverride) {
   if (before < 4) return { before, after: before, batches: 0 }; // 太少，收益抵不上开销
 
   const _p = new THREE.Vector3();
-  const groups = new Map(); // 空间格 + 几何布局 + 材质外观 → 一批
+  const groups = new Map(); // 空间格 + 材质外观 → 一批（几何布局差异交给 planBatches 归一化）
   for (const o of srcMeshes) {
     _p.setFromMatrixPosition(o.matrixWorld);
     const cell = Math.floor(_p.x / BATCH_GRID) + '_' + Math.floor(_p.z / BATCH_GRID);
-    const key = cell + '#' + geometrySigKey(o.geometry) + '#' + materialSigKey(o.material);
+    const key = cell + '#' + materialSigKey(o.material);
     let grp = groups.get(key);
     if (!grp) { grp = { material: o.material, list: [] }; groups.set(key, grp); }
     grp.list.push(o);
@@ -679,29 +679,37 @@ export function mergeSceneBatches(scene, holdersOverride) {
   batchRoot.name = 'scene-batches';
   let batches = 0;
   for (const grp of groups.values()) {
-    if (grp.list.length < 2) continue; // 单件没有合并收益
-    const geos = [];
-    for (const o of grp.list) {
-      const g = o.geometry.clone(); // 必须克隆：instantiate 是浅克隆，几何与缓存源模型共享
-      g.applyMatrix4(o.matrixWorld); // 直接烘到世界坐标（批次挂在 scene 下、单位变换）
-      // 镜像节点（行列式为负）合并后绕向会反，必须翻回来，否则出现内壁/破面
-      if (o.matrixWorld.determinant() < 0) flipTriangleWinding(g);
-      geos.push(g);
-    }
-    let merged = null;
-    try { merged = mergeGeometries(geos, false); } catch (e) { merged = null; }
-    for (const g of geos) g.dispose(); // 中间克隆体已烘进 merged
-    if (!merged) continue; // 属性布局意外不一致：保留原件，画面不受影响
+    // planBatches 属性归一化：材质用不上的属性（uv2/color…）从克隆体上删掉，
+    // 让「Box 与 Cylinder 同材质」也能并进同一批；只动克隆体，源几何零影响。
+    const subBatches = planBatches(grp.list, grp.material, true);
+    for (const sub of subBatches) {
+      if (sub.length < 2) continue; // 单件没有合并收益
+      const geos = [];
+      for (const mem of sub) {
+        const o = mem.o;
+        const g = o.geometry.clone(); // 必须克隆：instantiate 是浅克隆，几何与缓存源模型共享
+        if (mem.drop) for (const n of mem.drop) g.deleteAttribute(n);
+        g.applyMatrix4(o.matrixWorld); // 直接烘到世界坐标（批次挂在 scene 下、单位变换）
+        // 镜像节点（行列式为负）合并后绕向会反，必须翻回来，否则出现内壁/破面
+        if (o.matrixWorld.determinant() < 0) flipTriangleWinding(g);
+        geos.push(g);
+      }
+      let merged = null;
+      try { merged = mergeGeometries(geos, false); } catch (e) { merged = null; }
+      for (const g of geos) g.dispose(); // 中间克隆体已烘进 merged
+      if (!merged) continue; // 属性布局意外不一致：保留原件，画面不受影响
 
-    const mesh = new THREE.Mesh(merged, grp.material);
-    mesh.name = 'batch-' + (grp.material && grp.material.name ? grp.material.name : batches);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    mesh.matrixAutoUpdate = false; // 单位变换，不必每帧重算矩阵
-    mesh.updateMatrix();
-    batchRoot.add(mesh);
-    for (const o of grp.list) o.removeFromParent();
-    batches++;
+      const mesh = new THREE.Mesh(merged, grp.material);
+      mesh.name = 'batch-' + (grp.material && grp.material.name ? grp.material.name : batches);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.matrixAutoUpdate = false; // 单位变换，不必每帧重算矩阵
+      mesh.updateMatrix();
+      batchRoot.add(mesh);
+      // ⚠ 只摘掉本子批的原件；同材质组里其它子批（未归一化成功）必须留着
+      for (const mem of sub) mem.o.removeFromParent();
+      batches++;
+    }
   }
   if (!batches) return { before, after: before, batches: 0 };
 

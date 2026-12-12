@@ -155,7 +155,7 @@ function attributeDroppable(name, material) {
 function attrsOf(g) { return new Set(Object.keys((g && g.attributes) || {})); }
 
 // 把一个材质下的网格切成若干批；每批是 [{ o, drop }]，drop 为要从该网格克隆体上删掉的属性名数组。
-function planBatches(list, material, normalize) {
+export function planBatches(list, material, normalize) {
   const bySig = new Map();
   for (const o of list) {
     const k = geometrySigKey(o.geometry);
