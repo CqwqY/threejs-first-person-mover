@@ -444,9 +444,18 @@ export class Game {
           this._toast('查实违纪 · 学分 +100');
         } else {
           this._toast(r.reason || '扣分失败');
+          // 诊断：误扣是否真的走到涨星分支（用户实测"完全不涨星"时用来定位）
+          console.info('[fine] wrong=', !!r.wrong, 'level=', r.level, 'localWant=', this.schoolNpc && this.schoolNpc.wantLevel, 'reason=', r.reason);
           // ⚠ 违纪等级条是**本地攒的、退出游戏就清零**（用户定）：不读服务端的 level，
           //   本机每次误扣 +1，上限 4。服务端仍记它的（供第二阶段老师判定），但界面只认本机。
-          if (r.wrong) this.schoolNpc.setWant(this.schoolNpc.wantLevel + 1);
+          // ⚠ 只在 r.wrong（服务端判误扣守纪学生）时涨星。
+          //   不能用 level>0 兜底：成功扣违纪时回包也带 level（可能是历史误扣累积值），
+          //   那样会把「查实违纪」误判成涨星。
+          if (r.wrong) {
+            this.schoolNpc.setWant(this.schoolNpc.wantLevel + 1);
+            this._updateWantBar(); // 立刻刷星级条（不等下一帧）
+            this._toast('误扣守纪学生 · 违纪等级升至 ' + this.schoolNpc.wantLevel + ' ★');
+          }
         }
       },
     });
