@@ -8322,7 +8322,12 @@ export class Game {
   _interactKey() {
     if (this._soul || this._dead) return;
     // 扣分已统一走 F 长按（多目标横排/滚轮切换），此处只处理非扣分的场景互动兜底。
-    // 0) 场景玩具：监控面板/喷水/藏桶/抱桌时优先退出，靠近时开启（5 类交互物）
+    // ⚠ 0) 载具优先（2026-12-12）：电动车停在 (-7,144) 旁 3m 内就有消火栓/监控终端，
+    //   旧版 toys.interact() 先 return → F 永远被玩具抢走、轮不到第 7 步上车。
+    //   坐在车上→下车；站在车边→上车。两者都优先于玩具。
+    if (this.localState && this.localState.ride) { this._toggleVehicle(); return; }
+    if (this._nearVehicle()) { this._toggleVehicle(); return; }
+    // 1) 场景玩具：监控面板/喷水/藏桶/抱桌时优先退出，靠近时开启（5 类交互物）
     if (this.toys && this.toys.interact()) return;
     // 1) 挂在索上：这一下是松手
     if (this._zip) { this._exitZipline(); return; }

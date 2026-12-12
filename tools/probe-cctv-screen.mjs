@@ -45,6 +45,9 @@ ok(/lowLatencyMode: false/.test(cctv) && /maxBufferLength: 20/.test(cctv), '关�
 ok(/'waiting', 'stalled', 'error'/.test(cctv), 'video 卡顿事件恢复播放');
 ok(/function setMuted\(muted\)/.test(cctv) && /v\.muted = mutedWanted/.test(cctv), '声音开关（继承状态）');
 ok(/isNear\(x, z, maxDist = 8\)/.test(cctv), '靠近判定供交互提示');
+ok(/getWorldPosition\(wp\)/.test(cctv) && /Math\.hypot\(wp\.x - x, wp\.z - z\)/.test(cctv),
+  '靠近判定用世界坐标（cctv 是 holder 子节点，局部坐标=0,0,0 会永远判不靠近）');
+ok(!/const p = g\.position;/.test(cctv), '不再用 g.position 局部坐标判定');
 ok(/KeyV/.test(game) && /cctvScreens\.setMuted/.test(game), 'V 键切换 CCTV 声音');
 ok(/CCTV 开声音/.test(game) && /CCTV 静音/.test(game), '靠近大屏显示声音按钮');
 
