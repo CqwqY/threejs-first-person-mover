@@ -433,7 +433,20 @@ export class Game {
       onTeacherAlert: () => this._toast('老师来抓违纪学生了 · 快跑'),
       onFineResult: (r) => {
         if (!r) return;
+        // 乐观涨星回滚：_updateFineCharge 在长按满时已按快照本地即时涨星（见 _finePendingWant），
+        // 回包到达时按服务端权威结论校正：真违纪/失败 → 回滚；确认误扣 → 保留，绝不重复 +1。
+        const pending = this._finePendingWant;
+        this._finePendingWant = null;
+        const rollbackWant = () => {
+          // 8s 超时兜底：回包若永远不来（断网），本地涨星应保留，不被迟到的旧回包回滚
+          if (pending && performance.now() - pending.at < 8000 && this.schoolNpc && this.schoolNpc.wantLevel > pending.before) {
+            this.schoolNpc.setWant(pending.before);
+            this._updateWantBar();
+          }
+        };
         if (r.ok) {
+          // 服务端判真违纪（快照曾显示守纪、服务端已变）→ 回滚乐观涨的星，加学分
+          rollbackWant();
           if (this.schoolNpc && r.viol) this.schoolNpc.markFined(r.npc || this.schoolNpc._sel);
           // 查实违纪 → 加学分（走现有客户端钱包；服务端只判定、不记余额）
           import('../player/Shop.js').then((m) => {
@@ -442,20 +455,13 @@ export class Game {
             this._refreshCoins();
           }).catch((e) => console.warn('[NPC] 加学分失败:', e));
           this._toast('查实违纪 · 学分 +100');
+        } else if (r.wrong) {
+          // 服务端确认误扣：本地已即时涨星，这里只重播提示，绝不重复 +1
+          this._toast('误扣守纪学生 · 违纪等级 ' + (this.schoolNpc ? this.schoolNpc.wantLevel : 1) + ' ★');
         } else {
+          // 扣分太快/目标不存在/刚被扣过 → 回滚乐观涨星，显示服务端原因
+          rollbackWant();
           this._toast(r.reason || '扣分失败');
-          // 诊断：误扣是否真的走到涨星分支（用户实测"完全不涨星"时用来定位）
-          console.info('[fine] wrong=', !!r.wrong, 'level=', r.level, 'localWant=', this.schoolNpc && this.schoolNpc.wantLevel, 'reason=', r.reason);
-          // ⚠ 违纪等级条是**本地攒的、退出游戏就清零**（用户定）：不读服务端的 level，
-          //   本机每次误扣 +1，上限 4。服务端仍记它的（供第二阶段老师判定），但界面只认本机。
-          // ⚠ 只在 r.wrong（服务端判误扣守纪学生）时涨星。
-          //   不能用 level>0 兜底：成功扣违纪时回包也带 level（可能是历史误扣累积值），
-          //   那样会把「查实违纪」误判成涨星。
-          if (r.wrong) {
-            this.schoolNpc.setWant(this.schoolNpc.wantLevel + 1);
-            this._updateWantBar(); // 立刻刷星级条（不等下一帧）
-            this._toast('误扣守纪学生 · 违纪等级升至 ' + this.schoolNpc.wantLevel + ' ★');
-          }
         }
       },
     });
@@ -3237,9 +3243,21 @@ export class Game {
     this._paintFineCharge(this._fineCharge);
     if (this._fineCharge >= 1) {
       const id = this._fineTarget;
+      const wasViol = cur.viol; // 选中项此刻的违纪状态（快照）
       this._cancelFineCharge();
-      // ⚠ 不在这里报「+100」：误扣守纪学生会被服务端判 wrong 并涨星，
-      //   成功/失败提示统一由 onFineResult 按服务端权威结果给出。
+      // ⚠⚠ 涨星必须本地即时完成，不能等服务端回包（2026-12-12 实测修复）：
+      //   违纪等级条本来就是本地状态（退出清零）。旧版只在 onFineResult 收到 r.wrong 时涨，
+      //   一旦回包因冷却/网络/id 不匹配丢失 → 长按守纪学生"无任何提示、完全不涨星"。
+      //   现在：长按满 → 若选中项是守纪学生(viol=0) → 本地立即涨一星 + 提示；
+      //   服务端请求照发（老师判定用它的权威 level），onFineResult 不再重复 +1。
+      // 已本机扣过(_fined)的学生：tryFine 会拦截不发请求，服务端无从判定 → 本地也不能涨（否则白嫖）
+      const alreadyFined = this.schoolNpc && this.schoolNpc._fined && this.schoolNpc._fined.has(id);
+      if (!wasViol && !alreadyFined && this.schoolNpc) {
+        this._finePendingWant = { before: this.schoolNpc.wantLevel, at: performance.now() };
+        this.schoolNpc.setWant(this.schoolNpc.wantLevel + 1);
+        this._updateWantBar();
+        this._toast('误扣守纪学生 · 违纪等级升至 ' + this.schoolNpc.wantLevel + ' ★');
+      }
       if (this.schoolNpc) this.schoolNpc.tryFine(id);
     }
   }
