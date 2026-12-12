@@ -1232,16 +1232,19 @@ export class Game {
     return !!(this._tsrOn && this._tsrCapable && !this._tsrFailed);
   }
 
-  // TSR 开启时自动模式的上限。仍以 ADAPT.CEIL(0.95) 为硬上限，再压到 0.78×：
+  // TSR 开启时自动模式的上限。仍以 ADAPT.CEIL(0.95) 为硬上限，再压到 0.85×：
   // 0.85~0.95× 时内部像素只少 10~28%、抖动相位只有 9~11 个，时域重建几乎没增量，
-  // 观感就是「开了和没开一样」。0.67× 才是 DLSS Quality 的等效区间。
+  // 观感就是「开了和没开一样」。0.85× 是实测画质/帧率的甜点（0.67 太糊）。
   _tsrScaleCap() {
-    return tsrScaleCap(this._tsrScaleOverride, Config.TSR_AUTO_CEIL);
+    // 手机 dpr 常 3×（实测荣耀 Android14 是 792×384@3），0.85 内部分辨率 = 2019×979，
+    // 比 PC 1920×1080@0.85 还重 → 手机上把自动上限压到 0.75，保住 53fps 不崩。
+    const ceil = this._isMobileDevice() ? Math.min(Config.TSR_AUTO_CEIL, 0.75) : Config.TSR_AUTO_CEIL;
+    return tsrScaleCap(this._tsrScaleOverride, ceil);
   }
 
   // 渲染分辨率设置项：'auto' 交给自适应；数字串（'80'）钉死为该百分比，不再自动调整。
   // 自动模式下按画质档给一个"接近稳态"的起点：弱档开局就低，跳过 1.0× 卡顿爬坡。
-  // TSR 开启时改走 0.67× 的 Quality 区间（见 _tsrScaleCap）。
+  // TSR 开启时改走 0.75× 起点（见 _tsrScaleCap）。
   // 集中在这里，_applyQuality 与 _setRenderScale 共用，避免初始化顺序把起点冲掉。
   // ⚠ 移动端（尤其苹果 3× DPR）起点额外压低：前几秒别烧满分辨率，自适应再慢慢升回
   //   （fps>56 时每 2s 才 +0.04，降档后还有 5s 冷却，不会来回横跳）。
@@ -1251,7 +1254,7 @@ export class Game {
     if (this._tsrScaleOverride) return Math.min(this._tsrScaleOverride, this._tsrScaleCap());
     if (this._tsrAutoMode()) {
       let t = Number(Config.TSR_AUTO_TARGET) || 0.67;
-      if (this._isMobileDevice()) t = Math.min(t, 0.6);
+      if (this._isMobileDevice()) t = Math.min(t, 0.7); // 实测荣耀 Android14/8核 0.66 跑 53fps，0.6 起点太低
       return Math.min(t, this._tsrScaleCap());
     }
     const q = this._quality || 'mid';

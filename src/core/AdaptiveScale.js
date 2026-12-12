@@ -12,7 +12,8 @@ export const ADAPT = {
   CEIL: 0.95,           // 自动模式上限，必须 < UPSCALE_LIMIT
   UPSCALE_LIMIT: 0.98,  // 与 Game._useUpscale() 共用的唯一判据
   DROP: 42,             // 低于此帧率降档
-  RAISE: 56,            // 高于此帧率才升档（贴近 vsync 上限，别一流畅就猛升）
+  RAISE: 50,            // 高于此帧率就升档：实测 53fps 卡在 56 阈值下永远升不上去，画质被锁死
+                        // 42(DROP)~50(RAISE) 留 8fps 死区 + 5s 升档冷却，不会横跳
   DROP_STEP: 0.15,      // 掉帧要降得快
   RAISE_STEP: 0.04,     // 回升要慢，避免画质一秒一跳
   MIN_INTERVAL: 2000,   // ms：改 drawingBuffer 本身有成本，别频繁做

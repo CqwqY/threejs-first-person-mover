@@ -36,7 +36,7 @@ function near(a, b, tol, msg) {
 console.log('\n[1] 自适应常量（真值，来自 AdaptiveScale.js）');
 eq(ADAPT.FLOOR, 0.5, '地板 0.5×：实测甜点，再低收益递减（E5: 0.5×→49.4fps）');
 eq(ADAPT.DROP, 42, 'DROP = 42');
-eq(ADAPT.RAISE, 56, 'RAISE = 56（贴近 vsync 上限，别一流畅就猛升）');
+eq(ADAPT.RAISE, 50, 'RAISE = 50（53fps 也能升档；42~50 死区防横跳）');
 eq(ADAPT.DROP_STEP, 0.15, '降档步长 0.15');
 eq(ADAPT.RAISE_STEP, 0.04, '升档步长 0.04（旧 0.08 太跳）');
 eq(ADAPT.MIN_INTERVAL, 2000, '节流 2s（旧 1s 会频繁重建 drawingBuffer）');
@@ -64,9 +64,13 @@ eq(adaptScaleDecision({ scale: 0.8, lastChange: 0, lastDrop: -1e9 }, 60, 1000), 
   'MIN_INTERVAL 内不重复调整');
 const cool = adaptScaleDecision(d1, 60, 10000 + ADAPT.MIN_INTERVAL + 1);
 eq(cool, null, '刚降档就流畅：冷却期内不回升');
+// 用户实测：PC 53.3fps / 手机 53.6fps 卡在旧 56 阈值下升不了 → 现在应能升
+const fps53 = { scale: 0.65, lastChange: 0, lastDrop: -1e9 };
+const up53 = adaptScaleDecision(fps53, 53.3, 10000);
+ok(up53 && up53.scale > 0.65, '53fps 能升档（旧 56 阈值会锁死画质）');
 const afterCool = adaptScaleDecision(d1, 60, 10000 + ADAPT.RAISE_COOLDOWN + 1);
 ok(!!afterCool && afterCool.scale > d1.scale, '冷却结束后才允许回升');
-eq(tsrScaleCap(null, 0.78), 0.78, 'TSR 自动上限 0.78（本轮新增区间）');
+eq(tsrScaleCap(null, 0.85), 0.85, 'TSR 自动上限 0.85（0.78 太糊）');
 
 // ---------------------------------------------------------------- ③ Game 接线
 console.log('\n[3] Game 接线：起点 / 决策入口 / 硬钳');
@@ -74,7 +78,8 @@ ok(/import \{ ADAPT, adaptScaleDecision, tsrScaleCap \}/.test(game), '导入纯�
 ok(/adaptScaleDecision\(/.test(game) && /_dynDropAt/.test(game), '_adaptResolution 走纯决策并维护冷却');
 ok(/_autoStartScale\(\)/.test(game), '_autoStartScale 集中起点逻辑');
 ok(/q === 'high' \? 1 : q === 'mid' \? 0\.85 : 0\.7/.test(game), '非 TSR 的画质档起点 high/mid/low');
-ok(/TSR_AUTO_TARGET/.test(game), 'TSR 开启时改走 0.67× 区间');
+ok(/TSR_AUTO_TARGET/.test(game), 'TSR 开启时改走 0.75× 区间');
+ok(/_isMobileDevice\(\) \? Math\.min\(Config\.TSR_AUTO_CEIL, 0\.75\)/.test(game), '手机 dpr3 自动上限压到 0.75（保 53fps 不崩）');
 ok(/this\._dynScale = this\._autoStartScale\(\)/.test(game), '画质切换 / 设置切换用统一起点');
 ok(/ADAPT\.CEIL/.test(game), '_applyRenderScale 仍保留自动模式硬钳');
 
