@@ -455,8 +455,11 @@ export class SchoolNpcManager {
     const pick = npc || this.nearest();
     if (!pick) return null;
     const nid = npc ? npc.id : pick.id;
-    // 本机已扣过（或服务端已纠正 viol=0）→ 不再发请求，避免被判误扣涨星
-    if (this._fined.has(nid) || (npc && npc.viol === 0)) {
+    // ⚠⚠ 只拦「本机已成功扣过」的重复请求。绝不能拦 viol===0 的守纪学生——
+    //   误扣必须照样发到服务端，由它权威判定 wrong 并涨违纪星。
+    //   旧版这里写了 `|| npc.viol === 0`（本意保护玩家），结果守纪学生根本不发请求，
+    //   服务端永远判不了误扣 → 涨星机制被彻底架空（用户实测「怎么扣都不张星」）。
+    if (this._fined.has(nid)) {
       if (this.onFineBlocked) this.onFineBlocked('这名学生已处理过');
       return null;
     }

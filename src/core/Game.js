@@ -3222,8 +3222,9 @@ export class Game {
     if (this._fineCharge >= 1) {
       const id = this._fineTarget;
       this._cancelFineCharge();
+      // ⚠ 不在这里报「+100」：误扣守纪学生会被服务端判 wrong 并涨星，
+      //   成功/失败提示统一由 onFineResult 按服务端权威结果给出。
       if (this.schoolNpc) this.schoolNpc.tryFine(id);
-      this._toast('扣分确认 · +100 学币');
     }
   }
   // 选中按钮底色随进度变化：绿 → 黄 → 红（满），文字显示百分比。
