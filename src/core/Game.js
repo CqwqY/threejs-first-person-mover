@@ -47,7 +47,7 @@ import { PlayerManager } from '../player/PlayerManager.js';
 import { SchoolNpcManager } from '../player/SchoolNpcManager.js';
 import { PlayerState } from '../player/PlayerState.js';
 import { LocalPlayer } from '../player/LocalPlayer.js';
-import { setModelScale, setHeldItem, setNameTagsVisible, setHealthBarsVisible, createHeldWeapon, tickPlayerModels, spinHeldBarrels } from '../player/PlayerModel.js';
+import { setModelScale, setHeldItem, setNameTagsVisible, setHealthBarsVisible, createHeldWeapon, tickPlayerModels, spinHeldBarrels, setModelDead } from '../player/PlayerModel.js';
 import { getBagKey, addToBag, loadBag, removeFromBag, setBagAccount, bagCloudEnabled, syncBag, takeGuestBag } from '../player/Inventory.js';
 import { markSaveDirty } from '../player/CloudSave.js';
 import { itemIconSvg, itemIconKeyFor } from '../ui/itemIcons.js';
@@ -1956,6 +1956,10 @@ export class Game {
   // 死亡：锁住操控；对战中记战绩并转观战（训练场则延迟复活），大厅里延迟重生回出生点
   _die() {
     this._dead = true;
+    // 骨骼自带的 Death 动作（student.glb 自带）+ 死亡界面
+    const me = this.playerManager && this.playerManager.getPlayer(this.localState.id);
+    if (me && me.model) setModelDead(me.model, true);
+    this._showDeathScreen();
     // 死了就立刻收掉「抓钩无视碰撞」，别让倒地后的这一帧还穿墙
     if (this.localPlayer && this.localPlayer.physics) this.localPlayer.physics.noClip = false;
     this._setChatLock(true); // 名字叫「聊天锁」，实际锁的是移动（physics.controlLock）
@@ -1991,6 +1995,9 @@ export class Game {
 
   // 重生：满血、清速度，回到服务器分配的出生点
   _respawn() {
+    this._hideDeathScreen();
+    const me = this.playerManager && this.playerManager.getPlayer(this.localState.id);
+    if (me && me.model) setModelDead(me.model, false);
     const sp = this._spawn || { x: 0, y: 0, z: 0, yaw: 0 };
     if (this.glider) this.glider.clear(); // 死亡重生：纸飞机状态一并清掉，不留 veh='paper'
     if (this.localState.ride) this._dismountVehicle(); // 死亡时若在车上，先下车
@@ -6273,6 +6280,44 @@ export class Game {
     }, 1500);
   }
 
+  // ---- 死亡界面：暗红遮罩 + 「你已阵亡」+ 状态副标题（对战=观战中 / 大厅=即将重生）----
+  // 与 _showFailText 的一次性大字不同：这个是持续遮罩，直到 _respawn 才移除。
+  _showDeathScreen() {
+    this._hideDeathScreen();
+    const spectating = !!(this._combat && !this._combat.solo);
+    const el = document.createElement('div');
+    el.className = 'death-screen';
+    el.style.cssText =
+      'position:fixed;inset:0;z-index:9500;pointer-events:none;' +
+      'display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;' +
+      'background:radial-gradient(circle at 50% 45%, rgba(90,8,8,.35) 0%, rgba(30,0,0,.82) 100%);' +
+      'opacity:0;transition:opacity .35s ease;';
+    const title = document.createElement('div');
+    title.textContent = '你 已 阵 亡';
+    title.style.cssText =
+      'font:900 clamp(38px,9vw,86px)/1 var(--kui-font, system-ui, sans-serif);' +
+      'letter-spacing:.16em;color:#ff5a5a;text-shadow:0 0 30px rgba(255,40,40,.8),0 6px 22px rgba(0,0,0,.7);';
+    const sub = document.createElement('div');
+    sub.textContent = spectating ? '观战中 · 等待本局结束' : '即将在' + (this._combat ? '训练场' : '出生点') + '重生';
+    sub.style.cssText =
+      'font:600 clamp(14px,2.6vw,22px)/1.5 var(--kui-font, system-ui, sans-serif);' +
+      'letter-spacing:.08em;color:#f3d9d9;text-shadow:0 2px 10px rgba(0,0,0,.8);';
+    el.appendChild(title); el.appendChild(sub);
+    document.body.appendChild(el);
+    this._deathOverlay = el;
+    requestAnimationFrame(() => { el.style.opacity = '1'; });
+    // 对战转观战后没有 _respawn 来收界面 → 2.2s 后自行淡出，别糊住观战视野。
+    // 大厅/训练场则保留到 _respawn（1.2s 后自动重生），两者都不会永久残留。
+    if (spectating) setTimeout(() => { if (this._deathOverlay === el) this._hideDeathScreen(); }, 2200);
+  }
+  _hideDeathScreen() {
+    const el = this._deathOverlay;
+    if (!el) return;
+    this._deathOverlay = null;
+    el.style.opacity = '0';
+    setTimeout(() => { if (el.parentNode) el.remove(); }, 400);
+  }
+
   // ============ P 键灵魂出窍：肉身留在原地，视角脱离身体自由飞行 ============
   _toggleSoul() {
     if (this._soul) {
@@ -7186,6 +7231,9 @@ export class Game {
     if (st && this.chat) {
       this.chat.add({ sys: true, text: by ? ('⚔ ' + by.nick + ' 击败了 ' + st.nick) : ('☠ ' + st.nick + ' 被击倒') });
     }
+    // 远端也播骨骼 Death 动作（快照血量归零时同样触发）
+    const rp = this.playerManager && this.playerManager.getPlayer(id);
+    if (rp && rp.model) setModelDead(rp.model, true);
   }
 
   // 有人退房 = 出局（不是阵亡，结算里会分开显示）
@@ -7211,7 +7259,12 @@ export class Game {
       const st = this._matchStats.get(id);
       if (!st) continue;
       const hp = Number(p.health);
-      if (Number.isFinite(hp) && hp <= 0 && st.alive) { st.alive = false; st.diedAt = now; }
+      if (Number.isFinite(hp) && hp <= 0 && st.alive) {
+        st.alive = false; st.diedAt = now;
+        // 快照血量归零是死亡主路径：这里也要播骨骼 Death 动画（died 消息只是补充击杀归因）
+        const rp = this.playerManager && this.playerManager.getPlayer(id);
+        if (rp && rp.model) setModelDead(rp.model, true);
+      }
     }
   }
 

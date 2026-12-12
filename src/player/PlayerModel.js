@@ -165,11 +165,13 @@ function buildStaticBody(entry) {
 // ---- 骨骼动画驱动 ----
 // 三段动画同时播放，用权重混合（待机 ↔ 走 ↔ 跑），并用 timeScale 把步频挂到实际速度上。
 // 权重混合比 crossFade 更适合这里：速度是连续量、每帧都在变，crossFade 会在反复起停时抖动。
-function createAnimRig(root, animations) {
+export function createAnimRig(root, animations) {
   if (!animations || animations.length === 0) return null;
   const mixer = new THREE.AnimationMixer(root);
   const pick = (kw) => animations.find((a) => new RegExp(kw, 'i').test(a.name));
-  const clips = { idle: pick('idle'), walk: pick('walk'), run: pick('run') };
+  // student.glb 自带 Death clip（原资源就有 Idle/Walk/Run/Attack/Hit/Death/Special）。
+  // ⚠ 名字匹配用 \bdeath\b 优先，避免万一有 'undead' 之类误命中。
+  const clips = { idle: pick('idle'), walk: pick('walk'), run: pick('run'), death: pick('\\bdeath\\b') || pick('die') };
   if (!clips.walk && !clips.idle) return null;
 
   const act = {};
@@ -181,13 +183,41 @@ function createAnimRig(root, animations) {
     act[k].play();
     act[k].setEffectiveWeight(k === 'idle' ? 1 : 0);
   }
+  if (clips.death) {
+    act.death = mixer.clipAction(clips.death);
+    act.death.setLoop(THREE.LoopOnce, 1);
+    act.death.clampWhenFinished = true; // 停在倒地姿势，不要播完弹回站立
+    act.death.enabled = false;
+  }
+  let dead = false;
 
   return {
     root,
     mixer,
     actions: act,
+    // 死亡动画开关：死亡时停掉行走混合、只播 Death（一次，停在末帧）；
+    // 复活时恢复 Idle。远端玩家看到的是服务端同步的死亡状态，本机则是本地 _die 调用。
+    setDead(v) {
+      const nd = !!v;
+      if (nd === dead) return;
+      dead = nd;
+      if (dead) {
+        for (const k of ['idle', 'walk', 'run']) if (act[k]) act[k].setEffectiveWeight(0);
+        if (act.death) {
+          act.death.reset();
+          act.death.enabled = true;
+          act.death.setEffectiveWeight(1);
+          act.death.play();
+        }
+      } else {
+        if (act.death) { act.death.stop(); act.death.enabled = false; }
+        for (const k of ['idle', 'walk', 'run']) if (act[k]) act[k].setEffectiveWeight(k === 'idle' ? 1 : 0);
+      }
+    },
+    isDead: () => dead,
     // dt：本帧时长（秒）；speed：本帧水平速度（米/秒）
     update(dt, speed) {
+      if (dead) { mixer.update(dt); return; } // 死亡姿势由 Death action 驱动，不再按速度混合
       const s = Number.isFinite(speed) ? Math.max(0, speed) : 0;
       const wWalk = clamp01((s - Config.ANIM_IDLE_MAX) / Math.max(0.1, Config.ANIM_WALK_FULL - Config.ANIM_IDLE_MAX));
       const wRun = clamp01((s - Config.ANIM_RUN_START) / Math.max(0.1, Config.ANIM_RUN_FULL - Config.ANIM_RUN_START));
@@ -210,6 +240,18 @@ function clamp(v, a, b) {
 }
 function clamp01(v) {
   return clamp(v, 0, 1);
+}
+
+// 按模型 group 切换死亡动画（远端玩家阵亡时由 Game._onRemoteDied 调用）。
+// group 就是 createPlayerModel 的返回值（RemotePlayer.model），models 里按 group 引用查找。
+export function setModelDead(group, dead) {
+  if (!group) return false;
+  for (const e of models) {
+    if (e.group !== group) continue;
+    if (e.rig && e.rig.setDead) { e.rig.setDead(dead); return true; }
+    return false;
+  }
+  return false;
 }
 
 // 统一驱动所有玩家模型的骨骼动画：
