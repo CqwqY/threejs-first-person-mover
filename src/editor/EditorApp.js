@@ -121,7 +121,6 @@ const LIBRARY = [
   { label: '自动售货机', url: 'builtin:vending' },
   { label: '监控摄像头', url: 'builtin:securitycam' },
   { label: '监控终端', url: 'builtin:monitor' },
-  { label: 'CCTV 大屏', url: 'builtin:cctvscreen' },
   ...[
     'building-small-a.glb', 'building-small-b.glb', 'building-small-c.glb', 'building-small-d.glb',
     'building-garage.glb', 'watertower.glb', 'fountain.glb', 'bench.glb', 'lamp.glb', 'tree.glb', 'bush.glb',

@@ -345,8 +345,7 @@ export function buildEditorBuildings(scene, roots, dataOverride, outColliders) {
       // ⚠ builtin 交互摆件必须跳过合并：mergeStaticMeshes 会把被合并的 mesh removeFromParent，
       //   userData 里持有的 screen/lid/lens 引用会变成游离节点（不渲染、matrixWorld 停在旧值），
       //   导致售货机屏幕不亮、桶盖不透明、摄像头视角偏到原点。这些模型本来就十几个网格，合并收益为零。
-      // ⚠ cctvscreen 也必须在内：它有 userData.__cctv.screen 引用，合并会把屏幕 mesh 搬走 → 游离节点不渲染（屏幕全黑）
-      const isInteractiveBuiltin = /^builtin:(hydrant|trashbin|trampoline|desk|vending|securitycam|monitor|cctvscreen)$/.test(it.url || '');
+      const isInteractiveBuiltin = /^builtin:(hydrant|trashbin|trampoline|desk|vending|securitycam|monitor)$/.test(it.url || '');
       const doMerge = !lightmaps && !isInteractiveBuiltin;
       if (doMerge) {
         const st = mergeStaticMeshes(m);

@@ -21,7 +21,6 @@ export const DESK_URL = 'builtin:desk';
 export const VENDING_URL = 'builtin:vending';
 export const CAMERA_URL = 'builtin:securitycam';
 export const MONITOR_URL = 'builtin:monitor';
-export const CCTV_URL = 'builtin:cctvscreen';
 
 const ZIP_LEN = 15;    // 水平跨距（米）
 const ZIP_HI = 9;      // 近端柱高
@@ -36,17 +35,16 @@ export function getZiplines() {
   }
   return _zips;
 }
-const _tramps = [], _desks = [], _vendings = [], _cameras = [], _monitors = [], _cctvs = [];
+const _tramps = [], _desks = [], _vendings = [], _cameras = [], _monitors = [];
 export function clearBuiltinInstances() {
   _zips.length = 0; _zones.length = 0; _hoops.length = 0; _hydrants.length = 0; _bins.length = 0;
-  _tramps.length = 0; _desks.length = 0; _vendings.length = 0; _cameras.length = 0; _monitors.length = 0; _cctvs.length = 0;
+  _tramps.length = 0; _desks.length = 0; _vendings.length = 0; _cameras.length = 0; _monitors.length = 0;
 }
 export function getTrampolines() { return _tramps; }
 export function getDesks() { return _desks; }
 export function getVendings() { return _vendings; }
 export function getCameras() { return _cameras; }
 export function getMonitors() { return _monitors; }
-export function getCctvScreens() { return _cctvs; }
 
 // 两条线段间最近点投影（纯函数，供运行时定位 + 探针单测）。
 // 返回 { t: 0..1, x,y,z 投影点, dist: 玩家到线段距离 }
@@ -131,7 +129,6 @@ export function createBuiltin(kind) {
   if (kind === 'vending') return buildVending();
   if (kind === 'securitycam') return buildSecurityCam();
   if (kind === 'monitor') return buildMonitor();
-  if (kind === 'cctvscreen') return buildCctvScreen();
   return new THREE.Group();
 }
 
@@ -499,24 +496,3 @@ function buildMonitor() {
   return g;
 }
 
-// 大型 CCTV 播放屏（builtin:cctvscreen）：**只有一块平面**，画面直接对齐。
-// ⚠ 旧版做了底座 + 实心边框 + 台标，屏幕 z=-0.085 与框前面 -0.08 几乎共面 →
-//   深度冲突/被框挡住，用户看到"什么也没有"。按需求简化为单平面 + DoubleSide，
-//   两面都能看到画面，零遮挡、零 z-fighting。CctvScreen.js 把流贴到 __cctv.screen 上。
-function buildCctvScreen() {
-  const g = new THREE.Group();
-  g.name = 'CCTV 大屏';
-  const CY = 1.7; // 画面中心离地 1.7m（平视）
-  const screen = new THREE.Mesh(
-    new THREE.PlaneGeometry(3.2, 1.8), // 16:9，画面直接对齐不变形
-    new THREE.MeshBasicMaterial({
-      color: 0x0b2233, toneMapped: false, side: THREE.DoubleSide,
-      depthWrite: true, // 单平面无遮挡，正常写深度即可
-    }),
-  );
-  screen.position.set(0, CY, 0);
-  g.add(screen);
-  g.userData.__cctv = { screen };
-  _cctvs.push(g);
-  return g;
-}
