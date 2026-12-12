@@ -28,6 +28,7 @@ export function createSceneToys(opts = {}) {
     getHealth = () => 100, sendHurtNpc = () => {}, getInput = () => null } = opts;
 
   let activeHydrant = null;  // { group, mesh, dir:Vector3, origin:Vector3, t:Number }
+  let spraySyncAt = 0;       // 本机握管方向同步节流时间戳（ms）
   let hiddenBin = null;      // 藏身中的垃圾桶 group
   let hintText = '';
   let carriedDesk = null;    // 抱起的课桌 group（跟随玩家）
@@ -455,6 +456,13 @@ export function createSceneToys(opts = {}) {
         const origin = cam.position.clone().addScaledVector(dir, 0.55).add(new THREE.Vector3(0, -0.35, 0));
         activeHydrant.mesh.origin.copy(origin);
         activeHydrant.mesh.dir.copy(dir);
+        // 联机同步：方向按节流发给同房其他人（90ms ≈ 11Hz），远端只更新水柱姿态不重建。
+        // 旧版只在开阀瞬间发一次 → 别人看到的水柱永远停在开阀方向，等于没同步。
+        const now = performance.now();
+        if (now - spraySyncAt >= 90) {
+          spraySyncAt = now;
+          sendToy('hydrant', sprayInfo(activeHydrant.group, origin, dir));
+        }
         const cyl = m.cyl;
         cyl.position.copy(origin).addScaledVector(dir, SPRAY_LEN / 2);
         cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
@@ -564,10 +572,21 @@ export function createSceneToys(opts = {}) {
       Math.hypot(wx(g).x - msg.x, wx(g).z - msg.z) < 1.5);
     if (!group) return;
     if (msg.ev === 'hydrant') {
+      // 忽略自己的回包（服务端广播含发送者）：本机每帧已按当前视角更新水柱，
+      // 拿 90ms 前的旧方向回写会让水柱抖动。
+      if (msg.owner && selfOwner() === msg.owner) return;
       if (msg.on) {
-        if (activeHydrant && activeHydrant.group === group) return; // 自己已开，幂等
         const origin = new THREE.Vector3(msg.x, msg.y, msg.z);
         const dir = new THREE.Vector3(msg.dx || 0, msg.dy || 0, msg.dz || -1).normalize();
+        if (activeHydrant && activeHydrant.group === group) {
+          // 自己已开：远端持续发来的方向更新 → 只改水柱姿态，绝不重建（重建会闪、且每 90ms 一次太重）
+          activeHydrant.mesh.origin.copy(origin);
+          activeHydrant.mesh.dir.copy(dir);
+          const cyl = activeHydrant.mesh.cyl;
+          cyl.position.copy(origin).addScaledVector(dir, SPRAY_LEN / 2);
+          cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+          return;
+        }
         startSprayWith(group, origin, dir, true);
       } else if (activeHydrant && activeHydrant.group === group) stopSpray(true);
     } else if (msg.ev === 'bin') {
