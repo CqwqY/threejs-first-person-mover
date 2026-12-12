@@ -71,7 +71,7 @@ const up53 = adaptScaleDecision(fps53, 53.3, 10000);
 ok(up53 && up53.scale > 0.65, '53fps 能升档（旧 56 阈值会锁死画质）');
 const afterCool = adaptScaleDecision(d1, 60, 10000 + ADAPT.RAISE_COOLDOWN + 1);
 ok(!!afterCool && afterCool.scale > d1.scale, '冷却结束后才允许回升');
-eq(tsrScaleCap(null, 0.85), 0.85, 'TSR 自动上限 0.85（0.78 太糊）');
+eq(tsrScaleCap(null, 0.75), 0.75, 'TSR 自动上限 0.75（0.85 实测掉帧）');
 
 // ---------------------------------------------------------------- ③ Game 接线
 console.log('\n[3] Game 接线：起点 / 决策入口 / 硬钳');
@@ -79,7 +79,10 @@ ok(/import \{ ADAPT, adaptScaleDecision, tsrScaleCap \}/.test(game), '导入纯�
 ok(/adaptScaleDecision\(/.test(game) && /_dynDropAt/.test(game), '_adaptResolution 走纯决策并维护冷却');
 ok(/_autoStartScale\(\)/.test(game), '_autoStartScale 集中起点逻辑');
 ok(/q === 'high' \? 1 : q === 'mid' \? 0\.85 : 0\.7/.test(game), '非 TSR 的画质档起点 high/mid/low');
-ok(/TSR_AUTO_TARGET/.test(game), 'TSR 开启时改走 0.75× 区间');
+ok(/TSR_AUTO_TARGET/.test(game), 'TSR 开启时改走自动区间');
+const cfg = readFileSync(new URL('../src/config.js', import.meta.url), 'utf8');
+ok(/TSR_AUTO_TARGET: 0\.68/.test(cfg), '目标 0.68（画质帧率平衡点）');
+ok(/TSR_AUTO_CEIL: 0\.75/.test(cfg), '上限 0.75（保 50fps）');
 ok(/_isMobileDevice\(\) \? Math\.min\(Config\.TSR_AUTO_CEIL, 0\.75\)/.test(game), '手机 dpr3 自动上限压到 0.75（保 53fps 不崩）');
 ok(/this\._dynScale = this\._autoStartScale\(\)/.test(game), '画质切换 / 设置切换用统一起点');
 ok(/ADAPT\.CEIL/.test(game), '_applyRenderScale 仍保留自动模式硬钳');
