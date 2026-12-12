@@ -626,13 +626,17 @@ function disposeLight(obj) {
 // ===========================================================================
 const BATCH_GRID = 48; // 空间格边长（米）
 
-// ⚠⚠ 默认关闭（2026-10-05）：用户报「碰撞没了」，而**唯一会"把网格搬走"的改动就是这里**。
-//   已知的危险交互：trimesh.js 的 collectMeshes 里有 `if (!isVisible(o)) return;`
-//   —— 不可见的网格**不参与碰撞烘焙**。LOD 会把远处对象设成 visible=false，
-//   一旦烘焙的收集时机与隐藏重叠，就会烘出空碰撞体（碰撞直接消失）。
-//   在把「合并 / LOD / 烘焙」三者的时序彻底理清之前，先把跨物件合并关掉，恢复"碰撞必定正常"。
-//   要重新启用：改成 true 并确认放置/移动/对战隐藏都不会与烘焙打架。
-const ENABLE_BATCH_MERGE = false;
+// 2026-12-12 重开：三处安全前提已全部落地。
+//   ① 真凶已修（静默失效 #1：未声明变量 + 空 catch，见 MEMORY.md）；
+//   ② optimizeEditorScene 里 await whenEditorLoadsSettled() → 合并发生在所有 trimesh 烘焙完成之后；
+//   ③ 只有 `__batchable` 的物件参与合并 —— complex 碰撞物件、交互 builtin（垃圾桶/课桌/售货机等）
+//      全部标 false，不会被搬走（否则"人在但模型没了 + 打不到"）。
+//   线上遥测显示 draw calls 已达 300~450（旧数据是 45），且 calls 与卡顿强相关 → 重开批合并。
+//   ⚠ `?batch=0` 可整块关掉做 A/B 对照。
+let ENABLE_BATCH_MERGE = true;
+try {
+  if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('batch') === '0') ENABLE_BATCH_MERGE = false;
+} catch (e) { /* 非浏览器环境保持默认 */ }
 
 export function whenEditorLoadsSettled() {
   const list = _pendingLoads.slice();
