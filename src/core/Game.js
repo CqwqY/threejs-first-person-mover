@@ -221,6 +221,8 @@ export class Game {
     // 「自适应分辨率其实从未生效」的共同根因。
     this._fpsAcc = 0;
     this._fpsN = 0;
+    // 热路径零分配：帧成本对象复用，不在每帧 new（GC 微卡来源）
+    this._lastFrameCost = { phys: 0, render: 0, total: 0 };
     // 超分（低分辨率渲染 + 锐化升采样）：_sharpen=0 表示关闭，退回浏览器直接拉伸
     this._sharpen = 0.7;
     this._upRT = null; this._upScene = null; this._upCam = null; this._upMat = null;
@@ -8213,7 +8215,7 @@ export class Game {
   // （三维区域的选项卡不走 F：它是玩家 UI 面板，数字键 1-9 或直接点击触发，见 _updateZoneUI）
   _interactKey() {
     if (this._soul || this._dead) return;
-    // 学生状况面板已移除：扣分走左键（PC）/蓝色按钮（手机），F 交还给场景互动。
+    // 扣分已统一走 F 长按（多目标横排/滚轮切换），此处只处理非扣分的场景互动兜底。
     // 0) 场景玩具：监控面板/喷水/藏桶/抱桌时优先退出，靠近时开启（5 类交互物）
     if (this.toys && this.toys.interact()) return;
     // 1) 挂在索上：这一下是松手
@@ -9389,7 +9391,8 @@ export class Game {
     // ⚠ 不论 HUD 是否打开都把本帧分段写进 _lastFrameCost：遥测采样要读它区分 CPU/GPU 瓶颈，
     //   之前只上报 rAF 帧间隔（含 vsync 阻塞），无法判断"卡在物理还是渲染"。
     const _ptEnd = performance.now();
-    this._lastFrameCost = { phys: _pt2 - _pt1, render: _ptEnd - _pt3, total: _ptEnd - _pt0 };
+    const _cost = this._lastFrameCost;
+    _cost.phys = _pt2 - _pt1; _cost.render = _ptEnd - _pt3; _cost.total = _ptEnd - _pt0;
     if (this._perf) {
       this._updatePerfHud(dt, _pt2 - _pt1, _ptEnd - _pt3, _ptEnd - _pt0);
     }

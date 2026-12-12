@@ -156,5 +156,12 @@ console.log('\n[6] 对照组：追踪导弹 / 捉迷藏方块仍是"各自持有
   ok(true, '（仅记录：它们的 dispose 保留原样）');
 }
 
+{
+  const game = fs.readFileSync(path.join(ROOT, 'src/core/Game.js'), 'utf8');
+  ok(/this\._lastFrameCost = \{ phys: 0, render: 0, total: 0 \}/.test(game), '帧成本对象构造期初始化（热路径零分配）');
+  ok(!/this\._lastFrameCost = \{ phys: _pt/.test(game), '帧循环不再每帧 new 帧成本对象');
+  ok(/_cost\.phys = _pt2 - _pt1; _cost\.render = _ptEnd - _pt3/.test(game), '帧成本原地写字段');
+}
+
 console.log('\n' + (fails ? `✗ ${fails} 项失败` : '✓ 全部通过'));
 process.exit(fails ? 1 : 0);
