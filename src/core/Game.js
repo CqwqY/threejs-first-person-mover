@@ -892,6 +892,9 @@ export class Game {
     this._fineCharging = false;
     this._fineTarget = null;
     this._fineChargeMs = 900; // 长按多久算成功（毫秒）
+    this._fineCands = [];      // 当前可扣分学生列表（准星前方/近处）
+    this._fineSel = 0;         // 当前选中的候选序号（滚轮切换）
+    this._fineCandKey = '';    // 候选列表签名（变化才重建 DOM，避免每帧重建点不中）
     this._npcPanel = this._createNpcPanel(); // 学生状况面板（F 打开）
     this._monitorPanel = this._createMonitorPanel(); // 监控终端画面（F 打开）
     // 「拾取」按钮：走到别人（或自己）丢在地上的物品旁边就冒出来，手机点它 / PC 按 E 都能捡
@@ -1040,18 +1043,6 @@ export class Game {
       this.mapIndex.toggle();
     });
 
-    // 扣分备用键 G：也走长按蓄力（跟 F 一致，避免"一键秒扣"和长按两套理解）
-    window.addEventListener('keydown', (e) => {
-      if (e.code !== Config.FINE_KEY) return;
-      if (isEditableTarget(document.activeElement)) return;
-      if (e.repeat) return;
-      if (!this._beginFineCharge()) this._toast('对准学生后长按 F/G 扣分');
-    });
-    window.addEventListener('keyup', (e) => {
-      if (e.code !== Config.FINE_KEY) return;
-      if (this._fineCharging) this._cancelFineCharge();
-    });
-
     // 大足球 / 滑索：电脑端都已并入统一互动键 Config.INTERACT_KEY（见 _interactKey 分派），
     // 这里不再各挂一个 keydown —— 同一物理键挂两个监听会同时触发「抓索」和「进球」。
     // 手游端仍是按钮板里各自独立的「进入/出来」「抓索/松手」按钮（见 _createBallPad）。
@@ -1062,6 +1053,11 @@ export class Game {
       if (this._dead || this._soul) return;
       const ae = document.activeElement;
       if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return; // 输入框里滚动不抢
+      // 有多个可扣分学生时，滚轮切换选中目标（手机无滚轮，点按钮本身即可）
+      if (this._fineCands && this._fineCands.length > 1) {
+        this._cycleFineSel(e.deltaY < 0 ? 1 : -1);
+        return;
+      }
       if (this._enterCands && this._enterCands.length > 1) this._cycleEnterSel(e.deltaY < 0 ? 1 : -1);
     }, { passive: true });
     this.renderer.domElement.addEventListener('mousedown', (e) => {
@@ -3135,7 +3131,16 @@ export class Game {
   // 目标：PC 用准星 aimed（跟提示条一致），手机用 nearest（无准星）。
   _fineCandidate() {
     if (!this.schoolNpc || this._soul || this._dead || this._combat || this._isBuildActive()) return null;
-    return this._attackCoarse ? this.schoolNpc.nearest() : this.schoolNpc.aimed(this.localState.yaw);
+    const list = this._attackCoarse
+      ? this.schoolNpc.candidates(null)
+      : this.schoolNpc.candidates(this.localState.yaw);
+    return list.length ? list[Math.min(this._fineSel, list.length - 1)] : null;
+  }
+  _cycleFineSel(dir) {
+    if (!this._fineCands || this._fineCands.length < 2) return;
+    this._fineSel = (this._fineSel + dir + this._fineCands.length) % this._fineCands.length;
+    this._cancelFineCharge(); // 切换目标时清掉旧蓄力
+    this._renderFineButtons();
   }
   _beginFineCharge() {
     if (this._fineCharging) return true;
@@ -3167,46 +3172,65 @@ export class Game {
       this._toast('扣分确认 · +100 学币');
     }
   }
-  // 按钮底色随进度变化：绿 → 黄 → 红（满），文字显示百分比。
+  // 选中按钮底色随进度变化：绿 → 黄 → 红（满），文字显示百分比。
+  // 多目标时只有选中项刷进度，其它项保持普通底色。
   _paintFineCharge(p) {
-    const el = this._fineHint;
-    if (!el) return;
-    if (p <= 0) { el.style.background = ''; el.style.boxShadow = ''; return; }
+    const btn = this._fineHint && this._fineHint.children[this._fineSel];
+    if (!btn) return;
+    if (p <= 0) { btn.style.background = ''; btn.style.boxShadow = ''; return; }
     const hue = 120 * (1 - p); // 120 绿 → 0 红
-    el.style.background = 'linear-gradient(90deg, hsl(' + hue + ',75%,42%) ' + (p * 100).toFixed(0) + '%, rgba(24,32,44,.92) ' + (p * 100).toFixed(0) + '%)';
-    el.style.boxShadow = '0 0 ' + (4 + p * 14).toFixed(0) + 'px hsla(' + hue + ',85%,55%,' + (0.4 + p * 0.5).toFixed(2) + ')';
-    el.textContent = '扣分 ' + Math.round(p * 100) + '%';
-    // PC 端扣分按钮是隐藏的 → 进度画在准星提示条上（同一套底色）
+    const bg = 'linear-gradient(90deg, hsl(' + hue + ',75%,42%) ' + (p * 100).toFixed(0) + '%, rgba(24,32,44,.92) ' + (p * 100).toFixed(0) + '%)';
+    btn.style.background = bg;
+    btn.style.boxShadow = '0 0 ' + (4 + p * 14).toFixed(0) + 'px hsla(' + hue + ',85%,55%,' + (0.4 + p * 0.5).toFixed(2) + ')';
+    btn.textContent = '扣分 ' + Math.round(p * 100) + '%';
+    // PC 端按钮容器隐藏 → 进度画在准星提示条上
     const aim = this._aimNpcHint;
     if (aim && aim.style.display !== 'none' && !this._attackCoarse) {
-      aim.style.background = el.style.background;
+      aim.style.background = bg;
       aim.style.borderColor = 'hsl(' + hue + ',75%,50%)';
       aim.textContent = '扣分蓄力 ' + Math.round(p * 100) + '% · 松开取消';
     }
   }
 
-  // 靠近学生 NPC 的「扣分」按钮：手机端没有键盘，必须给触点；PC 也能点。
-  // 文案显示当前最近 NPC 是否疑似违纪（守纪/违纪），误扣会涨违纪等级（本地条，退出清零）。
+  // 横向排列多个可扣分学生按钮；选中项高亮。手机点任意按钮切到那一项并开始蓄力。
+  _renderFineButtons() {
+    const box = this._fineHint;
+    if (!box) return;
+    box.innerHTML = '';
+    const list = this._fineCands || [];
+    list.forEach((c, i) => {
+      const b = document.createElement('div');
+      b.className = 'kui-btn kui-btn--primary';
+      b.style.cssText =
+        'min-width:clamp(62px,17vmin,96px);box-sizing:border-box;text-align:center;' +
+        'padding:clamp(4px,1.4vmin,6px) clamp(8px,2.4vmin,12px);' +
+        (i === this._fineSel
+          ? 'outline:2px solid #8fd8ff;outline-offset:1px;font-weight:800;'
+          : 'opacity:.72;') +
+        'user-select:none;-webkit-user-select:none;touch-action:none;';
+      b.textContent = (i === this._fineSel ? '▸ ' : '') + '学生' + String(c.id).replace(/\D/g, '') +
+        (c.viol ? ' 违纪' : ' 守纪？');
+      const enter = (e) => {
+        e.preventDefault(); e.stopPropagation();
+        if (i !== this._fineSel) { this._fineSel = i; this._cancelFineCharge(); this._renderFineButtons(); }
+        this._beginFineCharge();
+      };
+      b.addEventListener('pointerdown', enter);
+      const leave = (e) => { e.preventDefault(); e.stopPropagation(); this._cancelFineCharge(); };
+      b.addEventListener('pointerup', leave);
+      b.addEventListener('pointercancel', leave);
+      b.addEventListener('pointerleave', leave);
+      box.appendChild(b);
+    });
+  }
+
+  // 可扣分学生按钮容器：横向排列，手机端显示；PC 用准星提示条 + F 长按。
   _createFineHint() {
     const el = document.createElement('div');
-    el.className = 'kui-btn kui-btn--primary';
     el.style.cssText =
-      'position:fixed;left:50%;transform:translateX(-50%);z-index:64;display:none;cursor:pointer;' +
-      'top:calc(50% + 108px);' +
-      'min-width:clamp(72px,20vmin,112px);box-sizing:border-box;text-align:center;' +
-      'padding:clamp(4px,1.4vmin,6px) clamp(9px,2.6vmin,14px);' +
-      'user-select:none;-webkit-user-select:none;touch-action:none;';
-    el.textContent = '长按扣分';
-    el.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this._beginFineCharge();
-    });
-    // 松手/移出/取消：未满就清零；满了 update 里已自动扣分
-    const release = (e) => { e.preventDefault(); e.stopPropagation(); this._cancelFineCharge(); };
-    el.addEventListener('pointerup', release);
-    el.addEventListener('pointercancel', release);
-    el.addEventListener('pointerleave', release);
+      'position:fixed;left:50%;transform:translateX(-50%);z-index:64;display:none;' +
+      'top:calc(50% + 108px);display:flex;gap:6px;justify-content:center;flex-wrap:nowrap;' +
+      'max-width:96vw;user-select:none;-webkit-user-select:none;touch-action:none;';
     document.body.appendChild(el);
     return el;
   }
@@ -9102,28 +9126,39 @@ export class Game {
       // 学生 NPC：服务端快照插值 + 程序化违纪挂件 + 扣分按钮/违纪条
       if (this.schoolNpc) {
         this.schoolNpc.update(dt);
-        const near = this.schoolNpc.nearest();
-        // 扣分按钮只给手机端（PC 用 F/G 长按）；蓄力中文字由 _paintFineCharge 管，别覆盖
-        const showFine = !!near && !!this._attackCoarse && !this._combat && !this._isBuildActive();
-        if (this._fineHint) {
-          if (this._fineHintShown !== showFine) { this._fineHintShown = showFine; this._fineHint.style.display = showFine ? '' : 'none'; }
-          if (showFine && !this._fineCharging) this._fineHint.textContent = near.viol > 0 ? '长按扣分 (违纪)' : '长按扣分 (守纪？)';
+        // 多候选：PC 取准星前方 30° 内学生，手机取近处全部；滚轮/点按钮切换选中项
+        const canFine = !this._combat && !this._isBuildActive() && !this._soul && !this._dead;
+        const cands = canFine
+          ? (this._attackCoarse ? this.schoolNpc.candidates(null) : this.schoolNpc.candidates(this.localState.yaw))
+          : [];
+        const key = cands.map((c) => c.id).join(',');
+        if (key !== this._fineCandKey) {
+          this._fineCands = cands;
+          this._fineCandKey = key;
+          if (this._fineSel >= cands.length) this._fineSel = 0;
+          this._cancelFineCharge();
+          this._renderFineButtons();
         }
-        // 蓄力推进：PC F/G 与手机按钮共用，满 900ms 自动扣分
+        const showFine = cands.length > 0 && !!this._attackCoarse;
+        if (this._fineHint && this._fineHintShown !== showFine) {
+          this._fineHintShown = showFine;
+          this._fineHint.style.display = showFine ? '' : 'none';
+        }
+        // 蓄力推进：F 长按与手机按钮共用，满 900ms 自动扣分
         this._updateFineCharge(dt);
-        // PC 准星指向提示：只在非触屏（指针锁定）时出，不跟手机扣分按钮抢位置
+        // PC 准星提示：显示选中项；多个时提示滚轮切换
         if (this._aimNpcHint) {
-          const aimed = !this._attackCoarse && !this._combat && !this._isBuildActive() &&
-            (this.input && this.input.locked) ? this.schoolNpc.aimed(this.localState.yaw) : null;
-          const showAim = !!aimed;
+          const cur = !this._attackCoarse && canFine && this.input && this.input.locked ? cands[this._fineSel] : null;
+          const showAim = !!cur;
           if (this._aimNpcHintShown !== showAim) {
             this._aimNpcHintShown = showAim;
             this._aimNpcHint.style.display = showAim ? '' : 'none';
           }
           if (showAim) {
-            const txt = aimed.viol > 0
-              ? '学生 · 违纪(' + aimed.missing.join('/') + ') · 长按F扣分'
-              : '学生 · 仪容规范 · 长按F扣分=误扣涨星';
+            const multi = cands.length > 1 ? ' · 滚轮切换 ' + (this._fineSel + 1) + '/' + cands.length : '';
+            const txt = cur.viol > 0
+              ? '学生' + String(cur.id).replace(/\D/g, '') + ' · 违纪(' + cur.missing.join('/') + ') · 长按F扣分' + multi
+              : '学生' + String(cur.id).replace(/\D/g, '') + ' · 仪容规范 · 长按F=误扣涨星' + multi;
             if (!this._fineCharging && this._aimNpcHint.textContent !== txt) this._aimNpcHint.textContent = txt;
           }
         }

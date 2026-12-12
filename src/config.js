@@ -131,7 +131,7 @@ export const Config = {
   // 见 src/util/UiVisibility.js（body 加类 + CSS 隐藏 body 直属 UI，加载屏豁免）。
   HIDE_UI_KEY: 'KeyH',
   MAP_KEY: 'KeyI',                // 地图索引追踪：俯视平面地图开关（为 NPC 寻路准备）
-  FINE_KEY: 'KeyG',               // 扣分：靠近学生 NPC 按 G 举报违纪（F 已被互动/上车占用）
+  FINE_KEY: 'KeyG',               // 历史保留键：扣分已统一走 F 长按，此键不再绑定（勿删，避免旧引用报错）
   RESET_KEY: 'KeyR',              // 复位回出生点（建造模式下 R 被旋转占用，Game 里会避让）
 
   // 数据采集（测帧率 + 加载耗时并上报服务端，供手机端性能分析）：

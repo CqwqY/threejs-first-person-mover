@@ -404,6 +404,28 @@ export class SchoolNpcManager {
       missing: [1, 2, 4].filter((b) => best.viol & b).map((b) => VIOL_LABEL[b]) } : null;
   }
 
+  // 准星前方锥形内的所有学生（多目标扣分用）：按「正对程度优先、再近」排序。
+  // PC 用 yaw 锥形；手机无准星传 yaw=null → 取半径内全部、按距离排序。
+  candidates(yaw, maxDist = REACH) {
+    const p = this.getPlayer();
+    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.z)) return [];
+    const useAim = Number.isFinite(yaw);
+    const fx = useAim ? -Math.sin(yaw) : 0, fz = useAim ? -Math.cos(yaw) : 0;
+    const out = [];
+    for (const npc of this.npcs.values()) {
+      const dx = npc.x - p.x, dz = npc.z - p.z;
+      const d = Math.hypot(dx, dz);
+      if (d > maxDist || d < 0.05) continue;
+      const cos = useAim ? (fx * dx + fz * dz) / d : 1;
+      if (useAim && cos < Math.cos(0.52)) continue; // 30° 半角（比 aimed 的 15° 宽，容纳多个）
+      out.push({ id: npc.id, dist: d, cos,
+        viol: npc.viol,
+        missing: [1, 2, 4].filter((b) => npc.viol & b).map((b) => VIOL_LABEL[b]) });
+    }
+    out.sort((a, b) => (b.cos - a.cos) * 2 + (a.dist - b.dist) / Math.max(0.01, maxDist));
+    return out;
+  }
+
   // 范围伤害命中检测（枪/手雷/球）：返回半径内最近的 NPC id。
   // y 也参与判定（2m 高），这样楼上打不到楼下的人。
   hitAt(x, y, z, radius) {
