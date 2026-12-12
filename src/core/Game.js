@@ -24,6 +24,7 @@ import { createTeacherBoss } from '../world/TeacherBoss.js';
 import { createPaperGlider } from '../world/PaperGlider.js';
 import { createMerchant } from '../world/Merchant.js';
 import { createBasketball } from '../world/Basketball.js';
+import { createDanceStage } from '../world/DanceStage.js';
 import { createMapIndex } from '../world/MapIndex.js';
 import { setUnlitTreeBrightness } from '../world/AssetLoader.js';
 import { createShopPanel } from '../ui/ShopPanel.js';
@@ -801,8 +802,12 @@ export class Game {
     // 触屏不显示按键提示，桌面端补上 "(F)"（coarsePointer 在上面设置面板前已判好）
     this._vehKeyHint = coarsePointer ? '' : (' (' + Config.VEHICLE_KEY.slice(-1) + ')');
     this._vehHint = this._createVehicleHint();
+    this._danceStage = createDanceStage(this);
+    this._danceHint = this._createDanceHint();
     // F 是统一互动键：准星/近处有学生时 → 长按蓄力扣分；否则走场景互动（上下车/索/球）。
     window.addEventListener('keydown', (e) => {
+      // 跳舞音游中：左右键判定、Esc 退出，其余键吞掉（防止走动/互动）
+      if (this._danceStage && this._danceStage.isPlaying()) { this._danceStage.onKey(e); return; }
       if (e.code !== Config.INTERACT_KEY) return;
       if (e.repeat) return;
       if (isEditableTarget(document.activeElement)) return;
@@ -2719,6 +2724,35 @@ export class Game {
     });
     document.body.appendChild(el);
     return el;
+  }
+
+  // 舞台跳舞按钮：靠近 zhuqitai 时出现，点击进入音游（手机点按钮即用户手势解锁音频）
+  _createDanceHint() {
+    const el = document.createElement('div');
+    el.className = 'kui-btn kui-btn--grey dance-hint';
+    el.style.cssText =
+      'position:fixed;left:50%;transform:translateX(-50%);z-index:62;display:none;cursor:pointer;' +
+      'bottom:calc(env(safe-area-inset-bottom, 0px) + 31%);' +
+      'min-width:clamp(64px,18vmin,104px);box-sizing:border-box;text-align:center;' +
+      'padding:clamp(5px,1.6vmin,8px) clamp(10px,3vmin,16px);' +
+      'user-select:none;-webkit-user-select:none;touch-action:none;';
+    el.textContent = '跳舞';
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (this._danceStage) this._danceStage.start();
+    });
+    document.body.appendChild(el);
+    return el;
+  }
+
+  _updateDanceHint() {
+    const el = this._danceHint;
+    if (!el || !this._danceStage) return;
+    if (this._danceStage.isPlaying() || this._soul || this._dead || this._combat) {
+      el.style.display = 'none'; return;
+    }
+    const s = this.localState;
+    el.style.display = this._danceStage.isNear(s.x, s.z) ? '' : 'none';
   }
 
   // ---- 瞬移标记 ----
@@ -8425,7 +8459,11 @@ export class Game {
   _createStdHint() {
     const style = document.createElement('style');
     // 与按钮板同一套显隐约定：打字界面打开（body.mc-hidden）时一起藏
-    style.textContent = 'body.mc-hidden .std-hints{visibility:hidden!important;pointer-events:none!important}';
+    style.textContent = 'body.mc-hidden .std-hints{visibility:hidden!important;pointer-events:none!important}'
+      + 'body.dance-active .std-hints,body.dance-active .dance-hint,body.dance-active .mc-zone,'
+      + 'body.dance-active .mc-joy,body.dance-active .mc-jump,body.dance-active .mc-drive,'
+      + 'body.dance-active .mc-brake,body.dance-active .mc-view,body.dance-active .sk-box,'
+      + 'body.dance-active .veh-hint{visibility:hidden!important;pointer-events:none!important}';
     document.head.appendChild(style);
     const box = document.createElement('div');
     box.className = 'std-hints';
@@ -8501,7 +8539,10 @@ export class Game {
     this._collectEnterCandidates();
     const acts = vehVisible ? [] : this._stdActions();
     this._updateEnterHighlight();
-    if (!acts.length) { box.style.display = 'none'; this._stdActsKey = ''; return; }
+    // ⚠⚠ 靠近车时 acts=[]，必须清空 _stdActs：否则里面残留着上一帧的候选（滑索/大球/扣分），
+    //   F 键 keydown 优先执行 _stdActs[_stdSel].fn() → 按 F 上车变成执行旧候选，卡住上不了车。
+    //   上车是唯一走「独立 vehHint 按钮 + _interactKey 兜底」的交互，故只有它中招。
+    if (!acts.length) { box.style.display = 'none'; this._stdActsKey = ''; this._stdActs = []; return; }
     this._stdActs = acts;
     if (this._stdSel >= acts.length) this._stdSel = 0;
     const key = acts.map((a) => a.text + (a.f ? '*' : '')).join('|');
@@ -9263,7 +9304,13 @@ export class Game {
       this._sanitizeLocalState(); // NaN 防线：坐标坏了会让相机 NaN → 整个场景消失
       // 监控：必须在 localPlayer.update 之后接管相机，否则会被它每帧写回玩家眼位（"切换没反应/镜头没变"）
       if (this.toys && this.toys.isMonitorOpen()) this.toys.applyMonitorCamera();
+      // 跳舞音游中：冻结常规移动，位置钉在舞台上，动画/谱面由 DanceStage.update 驱动
+      if (this._danceStage && this._danceStage.isPlaying()) {
+        this.localPlayer.physics.velocity.set(0, 0, 0);
+        this._danceStage.update(dt);
+      }
     }
+    if (this._danceStage) this._updateDanceHint();
     const _pt2 = performance.now(); // 物理（含 trimesh 解算）耗时
     this.playerManager.update(dt);
     // 建造模式：对准高亮 + 编辑中的家具跟随准星（在相机/玩家更新之后跑）
@@ -9399,6 +9446,11 @@ export class Game {
     } else if (this._spectate) {
       // 观战：自己的肉身留在原地（已经死了），相机跟着目标玩家走
       this._updateSpectate();
+      this.localPlayer.bobEnabled = false;
+    } else if (this._danceStage && this._danceStage.isPlaying()
+      && this._danceStage.applyCamera(this.camera, dt)) {
+      // 跳舞音游：绕舞台环绕运镜（优先于普通第三人称）
+      this.playerManager.setLocalVisible(true);
       this.localPlayer.bobEnabled = false;
     } else if (this.thirdPerson) {
       // 捉迷藏变成方块时，第三人称下显示方块而不是人形

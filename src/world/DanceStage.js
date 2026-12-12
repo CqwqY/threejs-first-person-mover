@@ -1,0 +1,364 @@
+// 舞台音游：靠近 zhuqitai 舞台点「跳舞」进入。
+// - 双轨下落式：音符从轨道顶落到判定线，按左/右（手机点左右按钮）判定。
+// - 玩家程序化编舞：直接改骨骼 quaternion（绕局部轴摆臂/扭腰），跟节拍走；无需新模型。
+// - 相机：自动第三人称 + 绕舞台缓慢运镜；退出还原原视角。
+// - 手机：进入时给 body 加 dance-active，隐藏摇杆/按钮板等其它 UI。
+//
+// 静默失效护栏：所有累加字段构造期赋初值；切换路径先加后摘；音频播放失败留提示不空 catch。
+import * as THREE from 'three';
+
+// 歌曲谱面：由 mp3 真实鼓点（onset 检测）生成，音符落在音乐实际节拍上，不是固定网格。
+// 加歌 = 在 dance-charts.js 的 DANCE_SONGS 里追加一项（并提供对应 mp3）。
+import { DANCE_SONGS as SONGS } from './dance-charts.js';
+
+// 判定窗口（秒）：Good 松一点手机好按，Perfect 紧一点
+const HIT_PERFECT = 0.09;
+const HIT_GOOD = 0.18;
+const FALL_SECONDS = 1.8;   // 音符从顶落到判定线的时长
+const STAGE = { x: 88, z: -36, radius: 9 }; // zhuqitai 舞台中心（场景里 id=294），触发半径
+
+export function createDanceStage(game) {
+  const g = game;
+  let song = SONGS[0];
+  let playing = false;
+  let startTime = 0;
+  let score = 0;
+  let combo = 0;
+  let maxCombo = 0;
+  let hits = { perfect: 0, good: 0, miss: 0 };
+  let notes = [];          // { t, lane, state:'idle'|'hit'|'miss' }
+  let prevThird = false;   // 进入前的视角
+  let prevSpeed = 0;       // 进入前的移动速度（退出还原）
+  let audio = null;
+  let beatCtx = null;
+  let beatTimer = null;
+  let danceT = 0;
+  let ui = null;
+  let judgeText = '';
+  let judgeUntil = 0;
+
+  // 骨骼编舞：拿到本地玩家模型的 SkinnedMesh 骨骼，按索引分配动作（随机命名不可靠，按层级顺序）
+  let bones = null;
+  let boneRest = null;
+  function grabBones() {
+    const local = g.playerManager && g.playerManager.getLocalPlayer();
+    const model = local && local.model;
+    if (!model) return false;
+    const found = [];
+    model.traverse((o) => {
+      if (o.isSkinnedMesh && o.skeleton && o.skeleton.bones) {
+        for (const b of o.skeleton.bones) if (!found.includes(b)) found.push(b);
+      }
+    });
+    if (!found.length) return false;
+    bones = found;
+    boneRest = bones.map((b) => b.quaternion.clone());
+    return true;
+  }
+
+  // 每帧骨骼摆动：手臂左右挥 + 躯干随拍扭。索引按 GLB joints 顺序（0 根、1 躯干、2/3 双臂、4/5 小臂…）
+  function animateBones(dt, beatPhase) {
+    if (!bones) return;
+    const sw = Math.sin(beatPhase * Math.PI * 2) * 0.55;
+    const sw2 = Math.cos(beatPhase * Math.PI * 2) * 0.32;
+    for (let i = 0; i < bones.length; i++) {
+      const rest = boneRest[i];
+      const b = bones[i];
+      if (!rest) continue;
+      if (i === 1) { // 躯干扭腰
+        b.quaternion.copy(rest).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), sw2 * 0.5));
+      } else if (i === 2 || i === 3) { // 左右大臂：反相上下挥
+        const sign = i === 2 ? 1 : -1;
+        b.quaternion.copy(rest).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), sign * sw));
+      } else if (i === 4 || i === 5) { // 小臂跟随
+        b.quaternion.copy(rest).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), sw * 0.6));
+      } else if (i > 5) { // 腿/头：轻微跟拍
+        b.quaternion.copy(rest).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), sw2 * 0.15));
+      }
+    }
+  }
+
+  function restoreBones() {
+    if (!bones) return;
+    bones.forEach((b, i) => { if (boneRest[i]) b.quaternion.copy(boneRest[i]); });
+    bones = null;
+    boneRest = null;
+  }
+
+  // ---- WebAudio 合成节拍（占位曲）：每拍一个短音，左右轨音高不同 ----
+  function ensureBeatCtx() {
+    if (beatCtx) return beatCtx;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    beatCtx = new AC();
+    return beatCtx;
+  }
+  function playTick(lane) {
+    if (song.src || !beatCtx || beatCtx.state === 'closed') return;
+    const t = beatCtx.currentTime;
+    const osc = beatCtx.createOscillator();
+    const gain = beatCtx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.value = lane === 0 ? 330 : 440;
+    gain.gain.setValueAtTime(0.12, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+    osc.connect(gain).connect(beatCtx.destination);
+    osc.start(t);
+    osc.stop(t + 0.13);
+  }
+
+  // ---- UI ----
+  function buildUI() {
+    if (ui) return;
+    const root = document.createElement('div');
+    root.className = 'dance-ui';
+    root.style.cssText = 'position:fixed;inset:0;z-index:80;pointer-events:none;display:none;'
+      + 'font-family:var(--font-sans,sans-serif);';
+    root.innerHTML = `
+      <div class="dance-top" style="position:absolute;top:16px;left:50%;transform:translateX(-50%);text-align:center;color:#fff;text-shadow:0 2px 8px #000">
+        <div class="dance-title" style="font-size:18px;font-weight:700"></div>
+        <div class="dance-score" style="font-size:14px;opacity:.9"></div>
+      </div>
+      <div class="dance-lanes" style="position:absolute;left:50%;top:0;transform:translateX(-50%);width:min(42vw,320px);height:100%;display:flex;gap:14px">
+        <div class="dance-lane" data-lane="0" style="position:relative;flex:1;border-left:1px solid rgba(255,255,255,.25);border-right:1px solid rgba(255,255,255,.25)"></div>
+        <div class="dance-lane" data-lane="1" style="position:relative;flex:1;border-left:1px solid rgba(255,255,255,.25);border-right:1px solid rgba(255,255,255,.25)"></div>
+        <div class="dance-judge-line" style="position:absolute;bottom:118px;left:0;right:0;height:3px;background:rgba(255,255,255,.75);box-shadow:0 0 12px #6cf"></div>
+      </div>
+      <div class="dance-judge" style="position:absolute;bottom:170px;left:50%;transform:translateX(-50%);font-size:26px;font-weight:800;color:#ffe08a;text-shadow:0 2px 10px #000;opacity:0"></div>
+      <div class="dance-btns" style="position:absolute;bottom:26px;left:0;right:0;display:flex;justify-content:space-between;padding:0 8vw">
+        <div class="dance-btn" data-lane="0" style="pointer-events:auto;width:88px;height:88px;border-radius:50%;background:rgba(80,160,255,.35);border:2px solid #8cf;color:#fff;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;touch-action:none;user-select:none">左</div>
+        <div class="dance-btn" data-lane="1" style="pointer-events:auto;width:88px;height:88px;border-radius:50%;background:rgba(255,140,120,.35);border:2px solid #fca;color:#fff;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;touch-action:none;user-select:none">右</div>
+      </div>
+      <div class="dance-exit" style="position:absolute;top:16px;right:18px;pointer-events:auto;padding:8px 14px;background:rgba(0,0,0,.45);border:1px solid #fff6;border-radius:8px;color:#fff;font-size:13px;touch-action:none;user-select:none">退出 (Esc)</div>
+      <div class="dance-songs" style="position:absolute;top:60px;left:50%;transform:translateX(-50%);display:flex;gap:8px;pointer-events:auto"></div>
+    `;
+    document.body.appendChild(root);
+    const lanes = [...root.querySelectorAll('.dance-lane')];
+    const noteEls = [];
+    for (let lane = 0; lane < 2; lane++) {
+      const arr = [];
+      for (let i = 0; i < 40; i++) {
+        const el = document.createElement('div');
+        el.style.cssText = 'position:absolute;left:12%;right:12%;height:18px;border-radius:4px;display:none;'
+          + (lane === 0 ? 'background:#5af;box-shadow:0 0 10px #5af' : 'background:#f95;box-shadow:0 0 10px #f95');
+        lanes[lane].appendChild(el);
+        arr.push(el);
+      }
+      noteEls.push(arr);
+    }
+    const songBox = root.querySelector('.dance-songs');
+    SONGS.forEach((s, idx) => {
+      const b = document.createElement('div');
+      b.textContent = s.name;
+      b.style.cssText = 'padding:5px 10px;border-radius:6px;font-size:12px;color:#fff;cursor:pointer;'
+        + (idx === 0 ? 'background:rgba(120,220,160,.45);border:1px solid #8f8' : 'background:rgba(0,0,0,.4);border:1px solid #fff6');
+      b.addEventListener('pointerdown', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        selectSong(idx);
+      });
+      songBox.appendChild(b);
+    });
+    for (const btn of root.querySelectorAll('.dance-btn')) {
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        hit(parseInt(btn.dataset.lane, 10));
+      });
+    }
+    root.querySelector('.dance-exit').addEventListener('pointerdown', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      stop();
+    });
+    ui = { root, noteEls, title: root.querySelector('.dance-title'),
+      score: root.querySelector('.dance-score'), judge: root.querySelector('.dance-judge'), songBox };
+  }
+
+  function selectSong(idx) {
+    song = SONGS[idx] || SONGS[0];
+    [...ui.songBox.children].forEach((b, i) => {
+      b.style.background = i === idx ? 'rgba(120,220,160,.45)' : 'rgba(0,0,0,.4)';
+      b.style.borderColor = i === idx ? '#8f8' : '#fff6';
+    });
+    if (playing) start(); // 切歌立即重开
+  }
+
+  // ---- 判定 ----
+  function hit(lane) {
+    if (!playing) return;
+    const now = (performance.now() - startTime) / 1000;
+    let best = null;
+    let bestErr = Infinity;
+    for (const n of notes) {
+      if (n.lane !== lane || n.state !== 'idle') continue;
+      const err = Math.abs(n.t - now);
+      if (err < bestErr) { bestErr = err; best = n; }
+    }
+    if (!best || bestErr > HIT_GOOD) return; // 空按不罚
+    best.state = 'hit';
+    if (bestErr <= HIT_PERFECT) { hits.perfect++; score += 100 + combo * 2; judgeText = 'PERFECT'; }
+    else { hits.good++; score += 50 + combo; judgeText = 'GOOD'; }
+    combo++;
+    maxCombo = Math.max(maxCombo, combo);
+    judgeUntil = performance.now() + 500;
+    playTick(lane);
+    refreshScore();
+  }
+
+  function refreshScore() {
+    if (!ui) return;
+    ui.score.textContent = `分数 ${score}   连击 ${combo}   P${hits.perfect} G${hits.good} M${hits.miss}`;
+    ui.judge.textContent = judgeText;
+    ui.judge.style.opacity = judgeUntil > performance.now() ? '1' : '0';
+  }
+
+  // ---- 开/停 ----
+  function start() {
+    buildUI();
+    stopAudio();
+    prevThird = !!g.thirdPerson;
+    g.thirdPerson = true;
+    if (g.playerManager && g.playerManager.setLocalVisible) g.playerManager.setLocalVisible(true);
+    document.body.classList.add('dance-active');
+    ui.root.style.display = 'block';
+    ui.title.textContent = song.name + ' · ' + song.bpm + ' BPM';
+    score = 0; combo = 0; maxCombo = 0;
+    hits = { perfect: 0, good: 0, miss: 0 };
+    judgeText = ''; judgeUntil = 0;
+    const spb = 60 / song.bpm;
+    notes = song.beats.map(([beat, lane]) => ({ t: beat * spb, lane, state: 'idle', el: null }));
+    startAudio();
+    startTime = performance.now();
+    playing = true;
+    grabBones();
+    refreshScore();
+    g._toast('跳舞开始：音符到白线时按左/右');
+  }
+
+  function stop() {
+    if (!playing && !ui) return;
+    playing = false;
+    stopAudio();
+    restoreBones();
+    document.body.classList.remove('dance-active');
+    if (ui) {
+      ui.root.style.display = 'none';
+      for (const arr of ui.noteEls) for (const el of arr) el.style.display = 'none';
+    }
+    if (g.thirdPerson !== prevThird) {
+      g.thirdPerson = prevThird;
+      if (g.playerManager && g.playerManager.setLocalVisible) g.playerManager.setLocalVisible(prevThird);
+    }
+    if (g.localPlayer && g.localPlayer.physics) {
+      g.localPlayer.physics.velocity.set(0, 0, 0);
+    }
+  }
+
+  function startAudio() {
+    if (song.src) {
+      audio = new Audio(song.src);
+      audio.volume = 0.6;
+      audio.play().catch((e) => g._toast('音乐播放被拦截：' + e.message));
+      return;
+    }
+    beatCtx = ensureBeatCtx();
+    if (beatCtx && beatCtx.state === 'suspended') beatCtx.resume().catch(() => {});
+  }
+
+  function stopAudio() {
+    if (audio) { audio.pause(); audio = null; }
+    if (beatTimer) { clearInterval(beatTimer); beatTimer = null; }
+  }
+
+  // ---- 每帧 ----
+  function update(dt) {
+    if (!playing) return;
+    const now = (performance.now() - startTime) / 1000;
+    const spb = 60 / song.bpm;
+    // 自动节拍音（无 src 时）：按拍号触发
+    if (!song.src) {
+      const beatIdx = Math.floor(now / spb);
+      if (beatIdx !== update._lastBeat) {
+        update._lastBeat = beatIdx;
+        // 用最近一拍的音符轨道决定音高；没有音符也敲一下保持节拍
+        const n = notes.find((x) => Math.abs(x.t - beatIdx * spb) < 0.05);
+        playTick(n ? n.lane : 0);
+      }
+    }
+    // 音符下落 + MISS
+    const H = ui.root.clientHeight || window.innerHeight;
+    const judgeY = H - 118;
+    const topY = 90;
+    for (let li = 0; li < 2; li++) {
+      const pool = ui.noteEls[li];
+      let pi = 0;
+      for (const n of notes) {
+        if (n.lane !== li || n.state !== 'idle') continue;
+        const remain = n.t - now;
+        if (remain < -HIT_GOOD) { n.state = 'miss'; hits.miss++; combo = 0; refreshScore(); continue; }
+        if (remain > FALL_SECONDS) continue;
+        if (pi >= pool.length) break;
+        const el = pool[pi++];
+        const y = judgeY - (remain / FALL_SECONDS) * (judgeY - topY);
+        el.style.display = 'block';
+        el.style.top = y + 'px';
+      }
+      for (; pi < pool.length; pi++) pool[pi].style.display = 'none';
+    }
+    // 编舞跟拍
+    danceT += dt;
+    animateBones(dt, now / spb);
+    refreshScore();
+    // 结束：最后音符时间 + 1s
+    const last = notes.length ? notes[notes.length - 1].t : 0;
+    if (now > last + 1.2) finish();
+  }
+  update._lastBeat = -1;
+
+  function finish() {
+    playing = false;
+    stopAudio();
+    const acc = hits.perfect + hits.good + hits.miss > 0
+      ? Math.round((hits.perfect + hits.good * 0.5) / (hits.perfect + hits.good + hits.miss) * 100) : 0;
+    g._toast(`跳舞结束：${score} 分 · 最高连击 ${maxCombo} · 准确率 ${acc}%`);
+    restoreBones();
+    document.body.classList.remove('dance-active');
+    if (ui) {
+      ui.root.style.display = 'none';
+      for (const arr of ui.noteEls) for (const el of arr) el.style.display = 'none';
+    }
+    if (g.thirdPerson !== prevThird) {
+      g.thirdPerson = prevThird;
+      if (g.playerManager && g.playerManager.setLocalVisible) g.playerManager.setLocalVisible(prevThird);
+    }
+  }
+
+  // 靠近舞台判定：用场景里 id=294 摆件的实际位置（场景坐标固定），半径 9m
+  function isNear(x, z) {
+    return Math.hypot(x - STAGE.x, z - STAGE.z) <= STAGE.radius;
+  }
+
+  // 运镜：进入后由 Game 的相机分支调用，绕舞台缓慢环绕并略微俯拍
+  function applyCamera(cam, dt) {
+    if (!playing) return false;
+    const s = g.localState;
+    const t = (performance.now() - startTime) / 1000;
+    const angle = t * 0.35; // 慢速环绕
+    const dist = 6.5;
+    cam.position.set(
+      s.x + Math.sin(angle) * dist,
+      s.y + 1.6 + Math.sin(t * 0.7) * 0.3,
+      s.z + Math.cos(angle) * dist,
+    );
+    cam.lookAt(s.x, s.y + 0.7, s.z);
+    return true;
+  }
+
+  function onKey(e) {
+    if (!playing) return false;
+    if (e.code === 'Escape') { stop(); return true; }
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') { hit(0); return true; }
+    if (e.code === 'ArrowRight' || e.code === 'KeyD') { hit(1); return true; }
+    return true; // 音游中吞掉其它键，避免走动/互动
+  }
+
+  return { start, stop, update, isNear, applyCamera, onKey, isPlaying: () => playing, SONGS };
+}

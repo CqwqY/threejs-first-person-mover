@@ -1,0 +1,54 @@
+// 舞台音游守卫：谱面真实鼓点 + 双轨判定 + 程序化编舞 + 相机运镜 + 手机 UI 隐藏 + F 键清空修复
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+const root = fileURLToPath(new URL('../', import.meta.url));
+const read = (p) => fs.readFileSync(root + p, 'utf8').replace(/\r\n/g, '\n');
+const stage = read('src/world/DanceStage.js');
+const charts = read('src/world/dance-charts.js');
+const game = read('src/core/Game.js');
+let fail = 0;
+const ok = (c, m) => { if (c) console.log('  OK  ' + m); else { console.error('  FAIL ' + m); fail++; } };
+
+console.log('== 舞台音游 ==');
+// 1) 谱面来自真实鼓点：4 首、每首有 beats、时间是秒不是拍号
+const songBlocks = charts.split(/\n\s*\{ name: /).slice(1);
+ok(songBlocks.length === 4, '4 首歌谱面齐全');
+for (const block of songBlocks) {
+  const name = block.match(/^'([^']+)'/)[1];
+  const bpm = parseInt(block.match(/bpm: (\d+)/)[1], 10);
+  const src = block.match(/src: '([^']+)'/)[1];
+  const beats = [...block.matchAll(/\[([\d.]+),([01])\]/g)].map((m) => [parseFloat(m[1]), parseInt(m[2], 10)]);
+  const times = beats.map((b) => b[0]);
+  const lanes = new Set(beats.map((b) => b[1]));
+  ok(beats.length > 50, `${name}: 音符数 ${beats.length} > 50`);
+  ok(src.includes('/audio/dance/song') && src.endsWith('.mp3'), `${name}: 音频源指向本地 mp3`);
+  ok(times.every((t) => t >= 0 && t <= 90) && bpm >= 80, `${name}: 时间/ BPM 合理`);
+  ok(lanes.size === 2 && [...lanes].every((l) => l === 0 || l === 1), `${name}: 双轨 (0/1)`);
+  ok(fs.existsSync(root + 'public' + src), `${name}: mp3 文件存在`);
+}
+// 2) 判定窗口 + 下落
+ok(/HIT_PERFECT = 0\.09/.test(stage) && /HIT_GOOD = 0\.18/.test(stage), 'Perfect/Good 判定窗口');
+ok(/FALL_SECONDS = 1\.8/.test(stage), '音符下落时长 1.8s');
+ok(/best\.state = 'hit'/.test(stage) && /n\.state !== 'idle'/.test(stage), '命中后音符状态切换（防重复计分）');
+ok(/remain < -HIT_GOOD[\s\S]{0,120}n\.state = 'miss'/.test(stage), '漏掉判 MISS 并断连击');
+// 3) 程序化编舞
+ok(/grabBones\(\)/.test(stage) && /skeleton\.bones/.test(stage), '运行时抓取玩家骨骼');
+ok(/animateBones\(dt, now \/ spb\)/.test(stage), '编舞跟拍（bpm 相位）');
+ok(/boneRest\[i\]\) b\.quaternion\.copy\(boneRest\[i\]\)/.test(stage), '退出还原骨骼初始姿态');
+// 4) 相机 + UI + 触发
+ok(/applyCamera\(cam, dt\)/.test(stage) && /Math\.sin\(angle\)/.test(stage), '绕舞台环绕运镜');
+ok(/document\.body\.classList\.add\('dance-active'\)/.test(stage), '进入时加 dance-active（手机 UI 隐藏）');
+ok(/isNear\(x, z\)/.test(stage) && /STAGE = \{ x: 88, z: -36/.test(stage), '靠近 zhuqitai (88,-36) 触发');
+ok(/ArrowLeft[\s\S]{0,80}hit\(0\)/.test(stage) && /ArrowRight[\s\S]{0,80}hit\(1\)/.test(stage), '电脑方向键判定');
+ok(/dance-btn[\s\S]{0,400}pointerdown/.test(stage), '手机左右按钮 pointerdown 判定');
+// 5) Game 接入
+ok(/createDanceStage\(this\)/.test(game) && /this\._danceStage\.start\(\)/.test(game), 'Game 创建舞台 + 按钮触发');
+ok(/this\._danceStage\.isPlaying\(\)[\s\S]{0,80}onKey\(e\)/.test(game), '音游中键盘优先（吞掉走动）');
+ok(/this\._danceStage\.applyCamera\(this\.camera, dt\)/.test(game), '相机 hook 优先于普通第三人称');
+ok(/body\.dance-active \.std-hints/.test(game) && /body\.dance-active \.mc-joy/.test(game), '手机摇杆/按钮板隐藏');
+// 6) F 键上车 bug 修复
+ok(/if \(!acts\.length\) \{ box\.style\.display = 'none'; this\._stdActsKey = ''; this\._stdActs = \[\]; return; \}/.test(game),
+  'vehVisible 空列表时清空 _stdActs（F 键上车不被旧候选拦截）');
+
+if (fail) { console.error('\n探针失败 ' + fail + ' 项'); process.exit(1); }
+console.log('\n全部通过');
