@@ -63,6 +63,8 @@ ok(/body\.dance-active \.std-hints/.test(game) && /body\.dance-active \.mc-joy/.
 // 退出链路：音游 UI 必须盖过所有顶部 HUD（对战≈9400/FPS 角标 11000），
 // 且 dance-active 要隐藏 body 直属的其它 UI（顶部 HUD 没藏 → 盖住退出钮 → 退不出卡死）。
 ok(/z-index:12000/.test(stage), '音游 UI z-index 12000 盖过顶部 HUD（退出按钮可点）');
+ok(/pointer-events:auto;display:none/.test(stage), '音游层 pointer-events:auto 接管触点（防穿透到 canvas 触发指针锁定）');
+ok(/exitPointerLock\(\)/.test(stage), '进入音游先解锁指针（否则鼠标点击全归 canvas，按钮点不动）');
 ok(/body\.dance-active > \*:not\(#app\):not\(\.dance-ui\):not\(\.npc-toast\)/.test(game)
   && /visibility:hidden!important;pointer-events:none!important/.test(game),
   'dance-active 隐藏 body 直属其它 UI（顶部 HUD 全藏，退出不再被盖）');

@@ -115,7 +115,9 @@ export function createDanceStage(game) {
     root.className = 'dance-ui';
     // ⚠ z-index 必须压过所有游戏 HUD：右上角对战按钮/状态条 z-index≈9400~9800、FPS 角标 11000。
     //   之前用 80，退出按钮(top:16px;right:18px)被它们盖住 → 手机上点「退出」没反应。
-    root.style.cssText = 'position:fixed;inset:0;z-index:12000;pointer-events:none;display:none;'
+    //   pointer-events:auto：整层接管触点，既保证退出/左右钮一定收得到，又防止点击穿透到 canvas
+    //   触发 requestPointerLock（锁定后指针事件全归 canvas，音游按钮会全部失灵）。
+    root.style.cssText = 'position:fixed;inset:0;z-index:12000;pointer-events:auto;display:none;'
       + 'font-family:var(--font-sans,sans-serif);';
     root.innerHTML = `
       <div class="dance-top" style="position:absolute;top:16px;left:50%;transform:translateX(-50%);text-align:center;color:#fff;text-shadow:0 2px 8px #000">
@@ -263,6 +265,9 @@ export function createDanceStage(game) {
     // 清掉残留输入：进入音游前若按着 WASD/摇杆，不清会让角色在音游里继续滑行
     if (g.input && g.input.clearKeys) g.input.clearKeys();
     if (g.input && g.input.setJoystick) g.input.setJoystick(0, 0);
+    // ⚠ 若玩家点过画布，指针处于锁定态 → 所有点击都归 canvas，音游按钮收不到（「点不动」真凶之一）。
+    //   进入音游必须解锁；退出后玩家再点画布会自动重新锁定，无需主动恢复。
+    if (document.exitPointerLock && document.pointerLockElement) document.exitPointerLock();
     prevThird = !!g.thirdPerson;
     g.thirdPerson = true;
     if (g.playerManager && g.playerManager.setLocalVisible) g.playerManager.setLocalVisible(true);
