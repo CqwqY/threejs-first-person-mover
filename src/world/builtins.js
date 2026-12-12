@@ -499,40 +499,23 @@ function buildMonitor() {
   return g;
 }
 
-// 大型 CCTV 播放屏（builtin:cctvscreen）：落地大屏 3.2×1.9m，底座 + 边框，
-// 屏幕朝 -Z。运行时由 CctvScreen.js 把直播流贴到 __cctv.screen 上。
-// 视觉与逻辑分离：这里只造几何，不碰视频/网络（编辑器预览也不会拉流）。
+// 大型 CCTV 播放屏（builtin:cctvscreen）：**只有一块平面**，画面直接对齐。
+// ⚠ 旧版做了底座 + 实心边框 + 台标，屏幕 z=-0.085 与框前面 -0.08 几乎共面 →
+//   深度冲突/被框挡住，用户看到"什么也没有"。按需求简化为单平面 + DoubleSide，
+//   两面都能看到画面，零遮挡、零 z-fighting。CctvScreen.js 把流贴到 __cctv.screen 上。
 function buildCctvScreen() {
   const g = new THREE.Group();
   g.name = 'CCTV 大屏';
-  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x1a1e24, roughness: 0.62, metalness: 0.3 });
-  // 底座：宽扁圆盘 + 立柱
-  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 1.05, 0.16, 20), bodyMat);
-  base.position.y = 0.08;
-  g.add(base);
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 1.0, 12), bodyMat);
-  pole.position.y = 0.62;
-  g.add(pole);
-  // 屏框：3.4×2.1m 的黑色边框
-  const CY = 2.35;
-  const frame = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.1, 0.16), bodyMat);
-  frame.position.y = CY;
-  g.add(frame);
-  // 屏幕面：3.2×1.9m，略前于框（朝 -Z），初始暗蓝占位；CctvScreen 接管后贴 VideoTexture
+  const CY = 1.7; // 画面中心离地 1.7m（平视）
   const screen = new THREE.Mesh(
-    new THREE.PlaneGeometry(3.2, 1.9),
-    new THREE.MeshBasicMaterial({ color: 0x0b2233, toneMapped: false }),
+    new THREE.PlaneGeometry(3.2, 1.8), // 16:9，画面直接对齐不变形
+    new THREE.MeshBasicMaterial({
+      color: 0x0b2233, toneMapped: false, side: THREE.DoubleSide,
+      depthWrite: true, // 单平面无遮挡，正常写深度即可
+    }),
   );
-  screen.position.set(0, CY, -0.085);
+  screen.position.set(0, CY, 0);
   g.add(screen);
-  // CCTV-1 台标（断流/未加载时也能认出这是台电视）：左上角小色块
-  const logo = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.52, 0.26),
-    new THREE.MeshBasicMaterial({ color: 0xe23b34, toneMapped: false }),
-  );
-  logo.position.set(-1.25, CY + 0.72, -0.09);
-  g.add(logo);
-  g.traverse((o) => { if (o.isMesh && o !== screen && o !== logo) { o.castShadow = true; o.receiveShadow = true; } });
   g.userData.__cctv = { screen };
   _cctvs.push(g);
   return g;

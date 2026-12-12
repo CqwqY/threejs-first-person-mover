@@ -18,6 +18,10 @@ ok(/export const CCTV_URL = 'builtin:cctvscreen'/.test(builtins), 'builtin URL �
 ok(/if \(kind === 'cctvscreen'\) return buildCctvScreen\(\)/.test(builtins), '工厂分支');
 ok(/function buildCctvScreen\(\)/.test(builtins) && /g\.userData\.__cctv = \{ screen \}/.test(builtins), '大屏几何 + screen 引用');
 ok(/_cctvs\.push\(g\)/.test(builtins) && /export function getCctvScreens\(\)/.test(builtins), '实例表 + getter');
+// 单平面：无底座/实心框（旧版屏幕被框挡住/共面 z-fighting 导致全黑），DoubleSide 两面可见
+ok(/function buildCctvScreen\(\)[\s\S]{0,700}PlaneGeometry\(3\.2, 1\.8\)/.test(builtins), '大屏是单平面 3.2x1.8（16:9）');
+ok(/side: THREE\.DoubleSide/.test(builtins), '平面双面可见（任意朝向都能看到画面）');
+ok(!/BoxGeometry\(3\.4|CylinderGeometry\(0\.9/.test(builtins.split('function buildCctvScreen')[1]||''), '无实心框/底座遮挡屏幕');
 ok(/CCTV 大屏/.test(editor) && /builtin:cctvscreen/.test(editor), '编辑器素材库可放置');
 ok(/isInteractiveBuiltin = /.test(eb) && /cctvscreen\)\$\/\.test\(it\.url/.test(eb),
   'cctvscreen 在 isInteractiveBuiltin 白名单（防合并搬走 screen 变游离节点）');
@@ -29,6 +33,7 @@ ok(/Hls\.isSupported\(\)/.test(cctv) && /video\.src = url/.test(cctv), '原生 H
 
 // 3) 视频纹理贴屏 + 自动播放政策
 ok(/new THREE\.VideoTexture\(video\)/.test(cctv) && /mesh\.material\.map = texture/.test(cctv), 'VideoTexture 贴到屏幕材质');
+ok(/mesh\.material\.color\.setHex\(0x8b1a1a\)/.test(cctv) && /FRAG_LOADED/.test(cctv), '断流染红屏 + 收到分片恢复（区分黑屏/流故障）');
 ok(/v\.muted = true/.test(cctv) && /v\.playsInline = true/.test(cctv), '静音 + playsInline（浏览器 autoplay 政策）');
 ok(/texture\.colorSpace = THREE\.SRGBColorSpace/.test(cctv), '视频纹理 sRGB 色彩空间');
 

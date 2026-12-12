@@ -76,10 +76,12 @@ export function createCctvScreens() {
     hls.on(Hls.Events.ERROR, (_evt, data) => {
       if (!data || !data.fatal) return;
       console.warn('[CCTV] 流错误:', data.type, data.details);
-      // 断流不销毁：保留台标底色 + 稍后由 hls 自身重试；彻底失败时回退占位
+      // 断流染色成红色：一眼区分「平面没渲染(全黑)」与「流没接上(红屏)」
+      mesh.material.color.setHex(0x8b1a1a);
       if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
       else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
     });
+    hls.on(Hls.Events.FRAG_LOADED, () => { mesh.material.color.setHex(0xffffff); });
   }
 
   // 每帧检查：新摆件出现就接上；已接的确保仍在播（被浏览器暂停时恢复）
