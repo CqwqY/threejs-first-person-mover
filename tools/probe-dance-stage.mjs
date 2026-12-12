@@ -38,6 +38,17 @@ ok(/boneRest\[i\]\) b\.quaternion\.copy\(boneRest\[i\]\)/.test(stage), '退出�
 // 4) 相机 + UI + 触发
 ok(/applyCamera\(cam, dt\)/.test(stage) && /Math\.sin\(angle\)/.test(stage), '绕舞台环绕运镜');
 ok(/document\.body\.classList\.add\('dance-active'\)/.test(stage), '进入时加 dance-active（手机 UI 隐藏）');
+// ⚠ 致命 bug 守卫：buildUI 里曾先写 ui.judgeLine=/ui.lanesEl=（ui 还 null）→ TypeError 崩在 start，
+//   入口按钮点了没反应。要求 ui 一次性整体赋值，且 judgeLine/lanesEl 在对象字面量里。
+{
+  const bi = stage.indexOf('function buildUI()');
+  const body = stage.slice(bi, stage.indexOf('\n  }', bi));
+  const assignAt = body.indexOf('ui = {');
+  const before = assignAt >= 0 ? body.slice(0, assignAt) : body;
+  const realCode = before.split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
+  ok(assignAt >= 0 && !/ui\.\w+\s*=/.test(realCode), 'buildUI 中 ui 整体赋值前无 ui.xxx=（防 null 崩溃）');
+  ok(/ui = \{[\s\S]*?judgeLine:[\s\S]*?lanesEl:/.test(body), 'ui 对象字面量含 judgeLine/lanesEl');
+}
 ok(/isNear\(x, z\)/.test(stage) && /STAGE = \{ x: 88, z: -36/.test(stage), '靠近 zhuqitai (88,-36) 触发');
 ok(/halfX: 6\.26 \+ 4, halfZ: 26\.16 \+ 4/.test(stage)
   && /Math\.abs\(x - STAGE\.x\) <= STAGE\.halfX && Math\.abs\(z - STAGE\.z\) <= STAGE\.halfZ/.test(stage),

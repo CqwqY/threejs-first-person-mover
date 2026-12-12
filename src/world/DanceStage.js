@@ -192,14 +192,16 @@ export function createDanceStage(game) {
         press(parseInt(lane.dataset.lane, 10));
       });
     }
-    ui.judgeLine = root.querySelector('.dance-judge-line');
-    ui.lanesEl = root.querySelector('.dance-lanes');
     root.querySelector('.dance-exit').addEventListener('pointerdown', (e) => {
       e.preventDefault(); e.stopPropagation();
       stop();
     });
+    // ⚠⚠ ui 必须一次性整体赋值：之前在这里先写 ui.judgeLine=/ui.lanesEl=（ui 还 null）
+    //   抛 TypeError: Cannot set properties of null → start() 崩在 buildUI，入口按钮点了没反应。
     ui = { root, noteEls, title: root.querySelector('.dance-title'),
-      score: root.querySelector('.dance-score'), judge: root.querySelector('.dance-judge'), songBox };
+      score: root.querySelector('.dance-score'), judge: root.querySelector('.dance-judge'), songBox,
+      judgeLine: root.querySelector('.dance-judge-line'),
+      lanesEl: root.querySelector('.dance-lanes') };
   }
 
   function selectSong(idx) {
