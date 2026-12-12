@@ -294,6 +294,9 @@ export class Game {
     this._cheapCache = new Map(); // base.uuid -> 廉价副本材质
     this._lodOn = true;         // 默认开；_applyQuality 按画质档纠正（high 关）
     this._lodDist = 42;         // 水平距离阈值（米），超过即视为"远处"
+    // 远处哑光材质 Lambert 降级：默认开，?lodmat=0 可整块关掉做 A/B 对照
+    this._lodMatOn = true;
+    try { if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('lodmat') === '0') this._lodMatOn = false; } catch (e) { /* 无 location：保持默认 */ }
     this._lodFrame = 0;         // 每 6 帧评估一次，摊薄遍历成本
     // 色调映射：用 ACES 把（太阳光 + 环境 IBL + 用户摆放的灯）的累加柔和压回 [0,1]，
     // 高光不再硬 clip 成死白 —— 解决"白天光跟着太阳叠加更亮、且发硬不柔"。
@@ -1596,7 +1599,34 @@ export class Game {
   _lodCheap(base) {
     let c = this._cheapCache.get(base.uuid);
     if (c) return c;
-    c = base.clone();
+    // 哑光（metalness=0、无 normal/金属粗糙度贴图）的远处物体改用 Lambert：
+    // Standard 是逐片元 PBR（GGX + IBL + 多光源），Lambert 只算漫反射 —— 远处只占几个像素，
+    // 差异看不出，但省掉整个 BRDF。这是"画质几乎无损 + 填充率下降"的双赢。
+    // ⚠ 只在 _lodMatOn（?lodmat=0 可 A/B 关掉）时降级；金属/光滑体一律保留 Standard。
+    const canLambert = this._lodMatOn && base && base.isMeshStandardMaterial
+      && !base.normalMap && !base.metalnessMap && !base.roughnessMap
+      && (!base.metalness || base.metalness <= 0.001);
+    if (canLambert) {
+      c = new THREE.MeshLambertMaterial({
+        color: base.color ? base.color.clone() : new THREE.Color(0xffffff),
+        map: base.map || null,
+        emissive: base.emissive ? base.emissive.clone() : new THREE.Color(0x000000),
+        emissiveMap: base.emissiveMap || null,
+        emissiveIntensity: base.emissiveIntensity !== undefined ? base.emissiveIntensity : 1,
+        alphaMap: base.alphaMap || null,
+        lightMap: base.lightMap || null,
+        aoMap: base.aoMap || null,
+        vertexColors: !!base.vertexColors,
+        transparent: !!base.transparent,
+        opacity: base.opacity !== undefined ? base.opacity : 1,
+        alphaTest: base.alphaTest || 0,
+        side: base.side,
+        fog: base.fog !== false,
+        envMap: base.envMap || null,
+      });
+    } else {
+      c = base.clone();
+    }
     c.receiveShadow = false;   // 主 pass 少一次阴影采样（阴影才是远处 LOD 的主要省帧来源）
     // ⚠ 不再把 envMapIntensity 归零：远处金属/光滑物体一旦失去 IBL 反射会明显变暗发黑，
     //   而 perf E4 实测「关 IBL」只省 ~0.3fps（收益可忽略、视觉代价大），故保留 IBL 反射。
