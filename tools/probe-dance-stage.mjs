@@ -39,8 +39,22 @@ ok(/boneRest\[i\]\) b\.quaternion\.copy\(boneRest\[i\]\)/.test(stage), '退出�
 ok(/applyCamera\(cam, dt\)/.test(stage) && /Math\.sin\(angle\)/.test(stage), '绕舞台环绕运镜');
 ok(/document\.body\.classList\.add\('dance-active'\)/.test(stage), '进入时加 dance-active（手机 UI 隐藏）');
 ok(/isNear\(x, z\)/.test(stage) && /STAGE = \{ x: 88, z: -36/.test(stage), '靠近 zhuqitai (88,-36) 触发');
-ok(/ArrowLeft[\s\S]{0,80}hit\(0\)/.test(stage) && /ArrowRight[\s\S]{0,80}hit\(1\)/.test(stage), '电脑方向键判定');
+ok(/ArrowLeft[\s\S]{0,80}press\(0\)/.test(stage) && /ArrowRight[\s\S]{0,80}press\(1\)/.test(stage), '电脑方向键判定');
 ok(/dance-btn[\s\S]{0,400}pointerdown/.test(stage), '手机左右按钮 pointerdown 判定');
+ok(/function press\(lane\)/.test(stage) && /flashLane\(lane, false\)/.test(stage) && /hit\(lane\)/.test(stage),
+  '按下立即亮轨道+按钮（打不中也有反馈，不再像卡死）');
+ok(/lane\.addEventListener\('pointerdown'/.test(stage) && /press\(parseInt\(lane\.dataset\.lane/.test(stage),
+  '整条轨道可点判定（不只底部按钮）');
+ok(/flashLane\(lane/.test(stage) && /flash-perfect|flash-good/.test(stage), '命中时对应轨道+按钮亮起（Perfect/Good 分色）');
+ok(/notes = song\.beats\.map\(\(\[sec, lane\]\) => \(\{ t: sec/.test(stage),
+  '谱面秒数直接用，不误乘 spb（判定线与音乐对齐）');
+ok(/getBoundingClientRect\(\)/.test(stage) && /lr\.top \+ lr\.height \/ 2 - laneRect\.top - 9/.test(stage),
+  '判定线位置从真实 DOM 量（手机地址栏/安全区不错位）');
+ok(/animation:danceFlashP/.test(stage) && /@keyframes danceFlashP/.test(stage), '闪光用 CSS 动画（自动淡出不残留）');
+const input = read('src/core/Input.js');
+ok(/setGate\(fn\)/.test(input) && /this\._gate && this\._gate\(\)/.test(input), 'Input 输入闸门（音游中按左右不移动人物）');
+ok(/input\.setGate/.test(game) && /_danceStage\.isPlaying\(\)/.test(game), 'Game 给 Input 装闸门');
+ok(/跳舞 \(F\)/.test(game) && /_danceStage\.isNear[\s\S]{0,200}_danceStage\.start\(\)/.test(game), 'F 键靠近舞台直接开始跳舞');
 // 5) Game 接入
 ok(/createDanceStage\(this\)/.test(game) && /this\._danceStage\.start\(\)/.test(game), 'Game 创建舞台 + 按钮触发');
 ok(/this\._danceStage\.isPlaying\(\)[\s\S]{0,80}onKey\(e\)/.test(game), '音游中键盘优先（吞掉走动）');

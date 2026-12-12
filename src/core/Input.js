@@ -55,6 +55,9 @@ export class Input {
   _onKeyDown(e) {
     // 正在文本输入（聊天 / 对话栏）时不接管按键，否则打字会顺带走路
     if (isEditableTarget(e.target)) return;
+    // 跳舞音游中：左右键用于轨道判定，绝不能进 _keys —— 否则 LocalPlayer 读到后人物跟着左右移动。
+    // 用回调查询而不直接引用 Game，保持 Input 层独立。
+    if (this._gate && this._gate()) { this._keys.clear(); return; }
     const key = e.code;
     this._keys.add(key);
     if (key === 'Space') {
@@ -73,6 +76,9 @@ export class Input {
   clearKeys() {
     this._keys.clear();
   }
+
+  // 设置「输入闸门」：返回 true 时忽略所有按键（如跳舞音游中），并清空已按住的键。
+  setGate(fn) { this._gate = fn; }
 
   // 指针锁定状态变化：同步 locked 标志
   _onLockChange() {
@@ -128,6 +134,8 @@ export class Input {
 
   // 设置虚拟摇杆轴向：x 右为正、y 前为正，范围 [-1,1]
   setJoystick(x, y) {
+    // 音游中摇杆 UI 已隐藏；旧值残留也会让人物继续走，直接归零
+    if (this._gate && this._gate()) { this._joy.x = 0; this._joy.y = 0; return; }
     this._joy.x = x;
     this._joy.y = y;
   }

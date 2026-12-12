@@ -34,6 +34,7 @@ export function createDanceStage(game) {
   let beatTimer = null;
   let danceT = 0;
   let ui = null;
+  let laneBtns = [];
   let judgeText = '';
   let judgeUntil = 0;
 
@@ -132,6 +133,15 @@ export function createDanceStage(game) {
       <div class="dance-exit" style="position:absolute;top:16px;right:18px;pointer-events:auto;padding:8px 14px;background:rgba(0,0,0,.45);border:1px solid #fff6;border-radius:8px;color:#fff;font-size:13px;touch-action:none;user-select:none">退出 (Esc)</div>
       <div class="dance-songs" style="position:absolute;top:60px;left:50%;transform:translateX(-50%);display:flex;gap:8px;pointer-events:auto"></div>
     `;
+    // 轨道/按钮命中闪光：动画结束自动移除类，不残留样式
+    const style = document.createElement('style');
+    style.textContent = `
+      .dance-lane.flash-perfect,.dance-btn.flash-perfect{animation:danceFlashP .34s ease-out}
+      .dance-lane.flash-good,.dance-btn.flash-good{animation:danceFlashG .34s ease-out}
+      @keyframes danceFlashP{0%{background:rgba(255,230,120,.85);box-shadow:0 0 44px rgba(255,230,120,1);filter:brightness(2)}70%{background:rgba(255,230,120,.45);box-shadow:0 0 24px rgba(255,230,120,.7)}100%{background:transparent;box-shadow:none;filter:none}}
+      @keyframes danceFlashG{0%{background:rgba(140,220,255,.75);box-shadow:0 0 36px rgba(140,220,255,1);filter:brightness(1.8)}70%{background:rgba(140,220,255,.35);box-shadow:0 0 18px rgba(140,220,255,.6)}100%{background:transparent;box-shadow:none;filter:none}}
+    `;
+    root.appendChild(style);
     document.body.appendChild(root);
     const lanes = [...root.querySelectorAll('.dance-lane')];
     const noteEls = [];
@@ -158,12 +168,24 @@ export function createDanceStage(game) {
       });
       songBox.appendChild(b);
     });
-    for (const btn of root.querySelectorAll('.dance-btn')) {
+    laneBtns = [...root.querySelectorAll('.dance-btn')];
+    for (const btn of laneBtns) {
       btn.addEventListener('pointerdown', (e) => {
         e.preventDefault(); e.stopPropagation();
-        hit(parseInt(btn.dataset.lane, 10));
+        press(parseInt(btn.dataset.lane, 10));
       });
     }
+    // 轨道本身也能点（整条左/右轨道都是判定区，不只是底部圆按钮）
+    for (const lane of lanes) {
+      lane.style.pointerEvents = 'auto';
+      lane.style.touchAction = 'none';
+      lane.addEventListener('pointerdown', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        press(parseInt(lane.dataset.lane, 10));
+      });
+    }
+    ui.judgeLine = root.querySelector('.dance-judge-line');
+    ui.lanesEl = root.querySelector('.dance-lanes');
     root.querySelector('.dance-exit').addEventListener('pointerdown', (e) => {
       e.preventDefault(); e.stopPropagation();
       stop();
@@ -179,6 +201,14 @@ export function createDanceStage(game) {
       b.style.borderColor = i === idx ? '#8f8' : '#fff6';
     });
     if (playing) start(); // 切歌立即重开
+  }
+
+  // 按下瞬间就给反馈（不管有没有判定到音符）：轨道+按钮立即亮，这是音游最基本的响应感。
+  // 之前只有命中才亮 → 手机上判定线偏了根本打不中，按下去完全没反应，像卡死。
+  function press(lane) {
+    flashLane(lane, false);
+    playTick(lane);
+    hit(lane);
   }
 
   // ---- 判定 ----
@@ -199,8 +229,22 @@ export function createDanceStage(game) {
     combo++;
     maxCombo = Math.max(maxCombo, combo);
     judgeUntil = performance.now() + 500;
-    playTick(lane);
+    flashLane(lane, bestErr <= HIT_PERFECT); // 命中再闪一次金色，覆盖 press 的普通闪光
     refreshScore();
+  }
+
+  // 命中反馈：对应轨道整条 + 按钮亮起再淡出。用 CSS 动画类，重放时先移除再强制 reflow。
+  function flashLane(lane, perfect) {
+    if (!ui) return;
+    const laneEl = ui.root.querySelector(`.dance-lane[data-lane="${lane}"]`);
+    const btn = laneBtns[lane];
+    const cls = perfect ? 'flash-perfect' : 'flash-good';
+    for (const el of [laneEl, btn]) {
+      if (!el) continue;
+      el.classList.remove('flash-perfect', 'flash-good');
+      void el.offsetWidth; // 强制 reflow，保证连续命中也能重放动画
+      el.classList.add(cls);
+    }
   }
 
   function refreshScore() {
@@ -214,6 +258,9 @@ export function createDanceStage(game) {
   function start() {
     buildUI();
     stopAudio();
+    // 清掉残留输入：进入音游前若按着 WASD/摇杆，不清会让角色在音游里继续滑行
+    if (g.input && g.input.clearKeys) g.input.clearKeys();
+    if (g.input && g.input.setJoystick) g.input.setJoystick(0, 0);
     prevThird = !!g.thirdPerson;
     g.thirdPerson = true;
     if (g.playerManager && g.playerManager.setLocalVisible) g.playerManager.setLocalVisible(true);
@@ -224,7 +271,9 @@ export function createDanceStage(game) {
     hits = { perfect: 0, good: 0, miss: 0 };
     judgeText = ''; judgeUntil = 0;
     const spb = 60 / song.bpm;
-    notes = song.beats.map(([beat, lane]) => ({ t: beat * spb, lane, state: 'idle', el: null }));
+    // ⚠⚠ dance-charts.js 的 beats 已经是「秒」（由 mp3 真实 onset 检测生成），
+    //   绝不能再乘 spb —— 那会把每个音符提前到 0.2~0.6s，判定线与音乐全错位、打不到。
+    notes = song.beats.map(([sec, lane]) => ({ t: sec, lane, state: 'idle', el: null }));
     startAudio();
     startTime = performance.now();
     playing = true;
@@ -284,9 +333,15 @@ export function createDanceStage(game) {
       }
     }
     // 音符下落 + MISS
-    const H = ui.root.clientHeight || window.innerHeight;
-    const judgeY = H - 118;
-    const topY = 90;
+    // ⚠ 判定线位置从实际 DOM 量，不再写死 H-118：手机浏览器地址栏/安全区会改可视高度，
+    //   写死会让音符判定线与白线错位（用户看到的「判定线不对齐」）。
+    let judgeY = (ui.root.clientHeight || window.innerHeight) - 118;
+    if (ui.judgeLine && ui.lanesEl) {
+      const lr = ui.judgeLine.getBoundingClientRect();
+      const laneRect = ui.lanesEl.getBoundingClientRect();
+      judgeY = lr.top + lr.height / 2 - laneRect.top - 9; // 减去音符半高，让音符中心压线
+    }
+    const topY = 46;
     for (let li = 0; li < 2; li++) {
       const pool = ui.noteEls[li];
       let pi = 0;
@@ -355,8 +410,8 @@ export function createDanceStage(game) {
   function onKey(e) {
     if (!playing) return false;
     if (e.code === 'Escape') { stop(); return true; }
-    if (e.code === 'ArrowLeft' || e.code === 'KeyA') { hit(0); return true; }
-    if (e.code === 'ArrowRight' || e.code === 'KeyD') { hit(1); return true; }
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') { press(0); return true; }
+    if (e.code === 'ArrowRight' || e.code === 'KeyD') { press(1); return true; }
     return true; // 音游中吞掉其它键，避免走动/互动
   }
 

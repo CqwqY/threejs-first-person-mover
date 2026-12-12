@@ -803,6 +803,10 @@ export class Game {
     this._vehKeyHint = coarsePointer ? '' : (' (' + Config.VEHICLE_KEY.slice(-1) + ')');
     this._vehHint = this._createVehicleHint();
     this._danceStage = createDanceStage(this);
+    // 音游中屏蔽输入层（document.keydown 先于 Game 的 window 监听，不拦这里人物会跟着左右键走）
+    if (this.input && this.input.setGate) {
+      this.input.setGate(() => !!(this._danceStage && this._danceStage.isPlaying()));
+    }
     this._danceHint = this._createDanceHint();
     // F 是统一互动键：准星/近处有学生时 → 长按蓄力扣分；否则走场景互动（上下车/索/球）。
     window.addEventListener('keydown', (e) => {
@@ -811,6 +815,11 @@ export class Game {
       if (e.code !== Config.INTERACT_KEY) return;
       if (e.repeat) return;
       if (isEditableTarget(document.activeElement)) return;
+      // 靠近舞台时 F = 开始跳舞（与「跳舞 (F)」按钮同义，不占场景互动）
+      if (this._danceStage && this._danceStage.isNear(this.localState.x, this.localState.z)
+        && !this._soul && !this._dead && !this._combat) {
+        this._danceStage.start(); return;
+      }
       // F 作用于当前选中的交互候选：扣分 → 蓄力；其它 → 立即执行
       const act = this._stdActs && this._stdActs[this._stdSel];
       if (act && act.fn) { act.fn(); return; }
@@ -2736,7 +2745,7 @@ export class Game {
       'min-width:clamp(64px,18vmin,104px);box-sizing:border-box;text-align:center;' +
       'padding:clamp(5px,1.6vmin,8px) clamp(10px,3vmin,16px);' +
       'user-select:none;-webkit-user-select:none;touch-action:none;';
-    el.textContent = '跳舞';
+    el.textContent = '跳舞 (F)';
     el.addEventListener('pointerdown', (e) => {
       e.preventDefault(); e.stopPropagation();
       if (this._danceStage) this._danceStage.start();
