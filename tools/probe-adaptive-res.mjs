@@ -37,10 +37,11 @@ console.log('\n[1] 自适应常量（真值，来自 AdaptiveScale.js）');
 eq(ADAPT.FLOOR, 0.5, '地板 0.5×：实测甜点，再低收益递减（E5: 0.5×→49.4fps）');
 eq(ADAPT.DROP, 42, 'DROP = 42');
 eq(ADAPT.RAISE, 50, 'RAISE = 50（53fps 也能升档；42~50 死区防横跳）');
-eq(ADAPT.DROP_STEP, 0.15, '降档步长 0.15');
-eq(ADAPT.RAISE_STEP, 0.04, '升档步长 0.04（旧 0.08 太跳）');
+eq(ADAPT.DROP_STEP, 0.08, '降档步长 0.08（温和降，不一刀砍 20% 画质）');
+ok(ADAPT.DROP_STEP <= 0.1, '单次降档不超过 10% 画质（用户实测 0.15 太狠）');
+eq(ADAPT.RAISE_STEP, 0.06, '升档步长 0.06（能爬回来）');
 eq(ADAPT.MIN_INTERVAL, 2000, '节流 2s（旧 1s 会频繁重建 drawingBuffer）');
-eq(ADAPT.RAISE_COOLDOWN, 5000, '降档后 5s 冷却，治降→升→降震荡');
+eq(ADAPT.RAISE_COOLDOWN, 3000, '降档后 3s 冷却（旧 5s 太长）');
 eq(ADAPT.CEIL, 0.95, '自动上限 0.95');
 eq(ADAPT.UPSCALE_LIMIT, 0.98, '超分路径阈值 0.98');
 ok(ADAPT.DROP < ADAPT.RAISE && ADAPT.CEIL < ADAPT.UPSCALE_LIMIT,
@@ -51,7 +52,7 @@ ok(/只读入参|不改入参/.test(logic), '纯函数不改入参');
 // ---------------------------------------------------------------- ② 真跑决策
 console.log('\n[2] 真跑：降档 / 地板 / 升档 / 节流 / 冷却');
 const d1 = adaptScaleDecision({ scale: 0.8, lastChange: 0, lastDrop: -1e9 }, 30, 10000);
-near(d1.scale, 0.65, 1e-9, 'fps=30 从 0.8 降 0.15');
+near(d1.scale, 0.72, 1e-9, 'fps=30 从 0.8 降 0.08');
 let low = { scale: 0.6, lastChange: 0, lastDrop: -1e9 };
 for (let i = 0; i < 6; i++) {
   low = adaptScaleDecision(low, 20, 10000 + i * (ADAPT.MIN_INTERVAL + 1)) || low;
