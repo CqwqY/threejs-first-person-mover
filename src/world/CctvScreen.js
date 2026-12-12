@@ -24,17 +24,26 @@ export function createCctvScreens() {
   function setMuted(muted) {
     mutedWanted = !!muted;
     for (const entry of attached.values()) {
-      if (entry.video) entry.video.muted = mutedWanted;
+      const v = entry.video;
+      if (!v) continue;
+      v.muted = mutedWanted;
+      // ⚠ 浏览器 autoplay 策略：取消静音后必须重新 play() 才会解锁音频输出。
+      //   只改 muted 属性，某些浏览器音轨仍保持挂起 → 「按钮开了也没声音」。
+      if (!mutedWanted && v.paused && v.readyState > 0) {
+        v.play().catch((e) => console.warn('[CCTV] 开声后恢复播放失败:', e));
+      }
     }
     return mutedWanted;
   }
   function isMuted() { return mutedWanted; }
   // 玩家是否靠近任意一块 CCTV 屏（供 Game 显示/响应开声交互）
-  function isNear(x, z, maxDist = 8) {
+  function isNear(x, z, maxDist = 20) {
     const list = getCctvScreens();
     const wp = new THREE.Vector3();
     for (const g of list) {
-      if (!g.parent) continue;
+      // ⚠ 不再要求 g.parent：编辑器摆件 often 在 preview/重建瞬间 parent 为空，
+      //   但摆件确实在场景里；世界矩阵仍可算（无 parent 时就是 g.position）。
+      if (!g.userData || !g.userData.__cctv) continue;
       // ⚠⚠ 必须用世界坐标：cctvscreen 是 holder 的子节点，g.position 是局部 (0,0,0)，
       //   直接用它判定 → 永远只有站在世界原点附近才算靠近 → 按钮/V键从不触发。
       g.getWorldPosition(wp);

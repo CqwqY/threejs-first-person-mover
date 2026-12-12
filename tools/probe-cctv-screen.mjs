@@ -44,12 +44,21 @@ ok(/texture\.colorSpace = THREE\.SRGBColorSpace/.test(cctv), '视频纹理 sRGB 
 ok(/lowLatencyMode: false/.test(cctv) && /maxBufferLength: 20/.test(cctv), '关低延迟+稳健缓冲（6MB分片不反复卡）');
 ok(/'waiting', 'stalled', 'error'/.test(cctv), 'video 卡顿事件恢复播放');
 ok(/function setMuted\(muted\)/.test(cctv) && /v\.muted = mutedWanted/.test(cctv), '声音开关（继承状态）');
-ok(/isNear\(x, z, maxDist = 8\)/.test(cctv), '靠近判定供交互提示');
+ok(/isNear\(x, z, maxDist = 20\)/.test(cctv), '靠近判定放宽到 20m（大屏很远也能开声）');
+ok(/if \(!g\.userData \|\| !g\.userData\.__cctv\) continue/.test(cctv) && !/if \(!g\.parent\) continue/.test(cctv),
+  'isNear 不再依赖 g.parent（摆件重建瞬间 parent 为空也生效）');
+ok(/v\.muted = mutedWanted/.test(cctv) && /v\.play\(\)\.catch/.test(cctv),
+  '取消静音后在用户手势内重新 play()（修复「开了没声音」）');
 ok(/getWorldPosition\(wp\)/.test(cctv) && /Math\.hypot\(wp\.x - x, wp\.z - z\)/.test(cctv),
   '靠近判定用世界坐标（cctv 是 holder 子节点，局部坐标=0,0,0 会永远判不靠近）');
 ok(!/const p = g\.position;/.test(cctv), '不再用 g.position 局部坐标判定');
 ok(/KeyV/.test(game) && /cctvScreens\.setMuted/.test(game), 'V 键切换 CCTV 声音');
 ok(/CCTV 开声音/.test(game) && /CCTV 静音/.test(game), '靠近大屏显示声音按钮');
+ok(/this\._cctvHint = this\._createCctvHint\(\)/.test(game) && /_updateCctvHint\(\)/.test(game),
+  'CCTV 按钮是独立固定按钮（不进 stdActions，避免被 vehVisible 抢占隐藏）');
+ok(/el\.addEventListener\('pointerdown'/.test(game) && /this\.cctvScreens\.setMuted\(next\)/.test(game),
+  '按钮用 pointerdown 用户手势切静音（浏览器解锁音频必需）');
+ok(!/CCTV 开声音 \(V\)'[\s\S]{0,200}out\.push/.test(game), 'stdActions 不再塞 CCTV 按钮');
 
 // 4) 服务端代理：CORS 绕过 + 白名单 + 缓存
 ok(/url\.pathname === '\/live\/cctv1\.m3u8'/.test(relay), '服务端 m3u8 代理端点');

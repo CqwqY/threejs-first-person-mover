@@ -806,6 +806,10 @@ export class Game {
     // 触屏不显示按键提示，桌面端补上 "(F)"（coarsePointer 在上面设置面板前已判好）
     this._vehKeyHint = coarsePointer ? '' : (' (' + Config.VEHICLE_KEY.slice(-1) + ')');
     this._vehHint = this._createVehicleHint();
+    // CCTV 声音按钮：独立固定按钮，不进 _stdActions —— 之前它被「上车/下车」按钮的
+    //   vehVisible 抢占整块隐藏，且 isNear 依赖 parent 经常判 false ⇒ 按钮完全看不到。
+    //   现在只要靠近大屏就常驻显示，且点击就是用户手势（浏览器解锁音频必须）。
+    this._cctvHint = this._createCctvHint();
     // F 是统一互动键：准星/近处有学生时 → 长按蓄力扣分；否则走场景互动（上下车/索/球）。
     window.addEventListener('keydown', (e) => {
       if (e.code !== Config.INTERACT_KEY) return;
@@ -2734,6 +2738,41 @@ export class Game {
     });
     document.body.appendChild(el);
     return el;
+  }
+
+  // CCTV 大屏声音开关：独立按钮，放在载具提示上方一点，避免与 std-hints 同一排被挤掉。
+  _createCctvHint() {
+    const el = document.createElement('div');
+    el.className = 'kui-btn kui-btn--grey cctv-hint';
+    el.style.cssText =
+      'position:fixed;left:50%;transform:translateX(-50%);z-index:63;display:none;cursor:pointer;' +
+      'bottom:calc(env(safe-area-inset-bottom, 0px) + 24%);' +
+      'min-width:clamp(58px,16vmin,92px);box-sizing:border-box;text-align:center;' +
+      'padding:clamp(4px,1.4vmin,6px) clamp(9px,2.6vmin,14px);' +
+      'user-select:none;-webkit-user-select:none;touch-action:none;';
+    // pointerdown = 用户手势，满足浏览器解锁音频的要求
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!this.cctvScreens) return;
+      const next = !this.cctvScreens.isMuted();
+      this.cctvScreens.setMuted(next);
+      this._toast(next ? 'CCTV 已静音' : 'CCTV 声音已开启');
+      this._cctvHint.textContent = next ? 'CCTV 开声音 (V)' : 'CCTV 静音 (V)';
+    });
+    document.body.appendChild(el);
+    return el;
+  }
+
+  // 每帧刷新 CCTV 按钮显隐：靠近大屏才露，不依赖任何 stdActions 抢占逻辑
+  _updateCctvHint() {
+    const el = this._cctvHint;
+    if (!el || !this.cctvScreens) return;
+    if (this._soul || this._dead || this._combat) { el.style.display = 'none'; return; }
+    if (!this.cctvScreens.isNear(this.localState.x, this.localState.z)) { el.style.display = 'none'; return; }
+    const text = this.cctvScreens.isMuted() ? 'CCTV 开声音 (V)' : 'CCTV 静音 (V)';
+    if (el.textContent !== text) el.textContent = text;
+    el.style.display = '';
   }
 
   // ---- 瞬移标记 ----
@@ -7078,6 +7117,7 @@ export class Game {
     if (this._portalHint) this._portalHint.style.display = 'none';
     if (this._merchantHint) this._merchantHint.style.display = 'none';
     if (this._vehHint) this._vehHint.style.display = 'none';
+    if (this._cctvHint) this._cctvHint.style.display = 'none';
 
     this._mainColliders = this.colliders.slice(); // 快照主世界碰撞体内容（退出时还原）
     // 按模式换场景：陨石混战 = 平地竞技场；疯狂抓钩 = 柱子林 + 底部岩浆
@@ -8440,7 +8480,7 @@ export class Game {
   _createStdHint() {
     const style = document.createElement('style');
     // 与按钮板同一套显隐约定：打字界面打开（body.mc-hidden）时一起藏
-    style.textContent = 'body.mc-hidden .std-hints{visibility:hidden!important;pointer-events:none!important}';
+    style.textContent = 'body.mc-hidden .std-hints,body.mc-hidden .cctv-hint{visibility:hidden!important;pointer-events:none!important}';
     document.head.appendChild(style);
     const box = document.createElement('div');
     box.className = 'std-hints';
@@ -8460,16 +8500,7 @@ export class Game {
     if (this._soul || this._dead) return out;
     let fTaken = false;
     const markF = (a) => { if (!fTaken) { a.f = true; fTaken = true; } return a; };
-    // CCTV 大屏声音开关：靠近时显示按钮（也支持 V 键），不占 F 优先级
-    if (this.cctvScreens && this.cctvScreens.isNear(this.localState.x, this.localState.z)) {
-      out.push({ text: (this.cctvScreens.isMuted() ? 'CCTV 开声音 (V)' : 'CCTV 静音 (V)'),
-        fn: () => {
-          const next = !this.cctvScreens.isMuted();
-          this.cctvScreens.setMuted(next);
-          this._toast(next ? 'CCTV 已静音' : 'CCTV 声音已开启');
-          this._stdForceRender = true;
-        } });
-    }
+    // CCTV 声音开关已改为独立按钮 _cctvHint（不再进 stdActions，避免被 vehVisible 抢占隐藏）
     // 学生扣分：作为 F 候选项之一（长按蓄力，fn 交给 F keydown 特殊分流）
     const fineList = this._fineCands || [];
     if (fineList.length) {
@@ -9304,7 +9335,10 @@ export class Game {
       this._updatePickups(dt);
       // 投篮：球场内按住跳键蓄力（减慢下落）/ 松手出手 + 判定条游标
       if (this.basketball) this.basketball.update(dt);
-      if (this.cctvScreens) this.cctvScreens.update(dt);
+      if (this.cctvScreens) {
+        this.cctvScreens.update(dt);
+        this._updateCctvHint();
+      }
       // 地图索引：I 键打开时绘制俯视平面地图（追踪玩家/楼房）
       if (this.mapIndex) this.mapIndex.update(dt);
       // 学生 NPC：服务端快照插值 + 程序化违纪挂件 + 扣分按钮/违纪条
