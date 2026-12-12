@@ -821,6 +821,15 @@ export class Game {
       if (e.code !== Config.INTERACT_KEY) return;
       if (this._fineCharging) this._cancelFineCharge();
     });
+    // V 键：靠近 CCTV 大屏切换声音（浏览器要求用户手势才能开声，所以必须按键触发）
+    window.addEventListener('keydown', (e) => {
+      if (e.code !== 'KeyV' || e.repeat) return;
+      if (isEditableTarget(document.activeElement)) return;
+      if (!this.cctvScreens || !this.cctvScreens.isNear(this.localState.x, this.localState.z)) return;
+      const nextMuted = !this.cctvScreens.isMuted();
+      this.cctvScreens.setMuted(nextMuted);
+      this._toast(nextMuted ? 'CCTV 已静音' : 'CCTV 声音已开启');
+    });
 
     // ---- 玩家聊天：PC 按 T 开输入框，手机点左下角的「聊」按钮 ----
     this.chat = createChatBox({ logMax: Config.CHAT_LOG_MAX, lineLife: Config.CHAT_LINE_LIFE, fade: Config.CHAT_LINE_FADE });
@@ -8446,6 +8455,16 @@ export class Game {
     if (this._soul || this._dead) return out;
     let fTaken = false;
     const markF = (a) => { if (!fTaken) { a.f = true; fTaken = true; } return a; };
+    // CCTV 大屏声音开关：靠近时显示按钮（也支持 V 键），不占 F 优先级
+    if (this.cctvScreens && this.cctvScreens.isNear(this.localState.x, this.localState.z)) {
+      out.push({ text: (this.cctvScreens.isMuted() ? 'CCTV 开声音 (V)' : 'CCTV 静音 (V)'),
+        fn: () => {
+          const next = !this.cctvScreens.isMuted();
+          this.cctvScreens.setMuted(next);
+          this._toast(next ? 'CCTV 已静音' : 'CCTV 声音已开启');
+          this._stdForceRender = true;
+        } });
+    }
     // 学生扣分：作为 F 候选项之一（长按蓄力，fn 交给 F keydown 特殊分流）
     const fineList = this._fineCands || [];
     if (fineList.length) {

@@ -18,6 +18,28 @@ export function createCctvScreens() {
 
   function setRelayBase(url) { relayBase = url || ''; }
 
+  // 声音开关：浏览器要求用户手势才能取消静音，故只由 F 交互回调触发。
+  // 返回当前是否静音（true=静音）。没有已连接的屏幕时也记住状态，接上后生效。
+  let mutedWanted = true;
+  function setMuted(muted) {
+    mutedWanted = !!muted;
+    for (const entry of attached.values()) {
+      if (entry.video) entry.video.muted = mutedWanted;
+    }
+    return mutedWanted;
+  }
+  function isMuted() { return mutedWanted; }
+  // 玩家是否靠近任意一块 CCTV 屏（供 Game 显示/响应开声交互）
+  function isNear(x, z, maxDist = 8) {
+    const list = getCctvScreens();
+    for (const g of list) {
+      if (!g.parent) continue;
+      const p = g.position;
+      if (Math.hypot(p.x - x, p.z - z) <= maxDist) return true;
+    }
+    return false;
+  }
+
   async function loadHls() {
     if (hlsModule) return hlsModule;
     if (loading) return null;
@@ -35,10 +57,13 @@ export function createCctvScreens() {
 
   function makeVideo() {
     const v = document.createElement('video');
-    v.muted = true;            // 浏览器自动播放政策：静音才能 autoplay
+    v.muted = mutedWanted;     // 初始静音才能 autoplay；用户按 F 开声后，新屏也继承状态
     v.autoplay = true;
     v.playsInline = true;
-    v.style.display = 'none';
+    // ⚠⚠ 绝不能 display:none（2026-12-12）：Chrome 会暂停不可见 video 的解码，
+    //   表现就是「只显示第一帧然后卡住」。移到视口外 + 透明，保持 DOM 渲染。
+    v.style.cssText = 'position:fixed;left:-9999px;top:0;width:2px;height:2px;'
+      + 'opacity:0;pointer-events:none;z-index:-1;';
     document.body.appendChild(v);
     return v;
   }
@@ -66,7 +91,9 @@ export function createCctvScreens() {
       video.play().catch((e) => console.warn('[CCTV] 原生播放失败:', e));
       return;
     }
-    const hls = new Hls({ lowLatencyMode: true, backBufferLength: 30, maxBufferLength: 12 });
+    // ⚠ 关掉低延迟模式：该源分片 6MB/5s，低延迟会不等缓冲够就播 → 反复卡住。
+    //   稳健缓冲（能撑 1~2 个分片）换流畅，直播延迟几秒无所谓。
+    const hls = new Hls({ lowLatencyMode: false, backBufferLength: 60, maxBufferLength: 20 });
     entry.hls = hls;
     hls.loadSource(url);
     hls.attachMedia(video);
@@ -82,6 +109,12 @@ export function createCctvScreens() {
       else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
     });
     hls.on(Hls.Events.FRAG_LOADED, () => { mesh.material.color.setHex(0xffffff); });
+    // 网络抖动卡顿：video 触发 waiting/stalled 时尝试恢复，不等每帧轮询
+    for (const ev of ['waiting', 'stalled', 'error']) {
+      video.addEventListener(ev, () => {
+        if (video.paused && video.readyState > 0) video.play().catch(() => {});
+      });
+    }
   }
 
   // 每帧检查：新摆件出现就接上；已接的确保仍在播（被浏览器暂停时恢复）
@@ -125,5 +158,5 @@ export function createCctvScreens() {
     // attached 是 WeakMap，mesh 被回收时条目自动释放，无需手动清空
   }
 
-  return { update, setRelayBase, dispose };
+  return { update, setRelayBase, setMuted, isMuted, isNear, dispose };
 }

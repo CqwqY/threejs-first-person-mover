@@ -34,8 +34,19 @@ ok(/Hls\.isSupported\(\)/.test(cctv) && /video\.src = url/.test(cctv), '原生 H
 // 3) 视频纹理贴屏 + 自动播放政策
 ok(/new THREE\.VideoTexture\(video\)/.test(cctv) && /mesh\.material\.map = texture/.test(cctv), 'VideoTexture 贴到屏幕材质');
 ok(/mesh\.material\.color\.setHex\(0x8b1a1a\)/.test(cctv) && /FRAG_LOADED/.test(cctv), '断流染红屏 + 收到分片恢复（区分黑屏/流故障）');
-ok(/v\.muted = true/.test(cctv) && /v\.playsInline = true/.test(cctv), '静音 + playsInline（浏览器 autoplay 政策）');
+ok(/v\.muted = mutedWanted/.test(cctv) && /mutedWanted = true/.test(cctv) && /v\.playsInline = true/.test(cctv), '初始静音 + playsInline（浏览器 autoplay 政策）');
+ok(!/v\.style\.display\s*=/.test(cctv), 'video 不用 display:none（Chrome 会暂停解码，只剩第一帧）');
+ok(/left:-9999px/.test(cctv) && /opacity:0/.test(cctv), 'video 移出视口但保持渲染');
+ok(!/v\.style\.display\s*=/.test(cctv), 'video 不用 display:none（Chrome 会暂停解码，只剩第一帧）');
+ok(/left:-9999px/.test(cctv) && /opacity:0/.test(cctv), 'video 移出视口但保持渲染');
 ok(/texture\.colorSpace = THREE\.SRGBColorSpace/.test(cctv), '视频纹理 sRGB 色彩空间');
+// 抗卡顿 + 声音
+ok(/lowLatencyMode: false/.test(cctv) && /maxBufferLength: 20/.test(cctv), '关低延迟+稳健缓冲（6MB分片不反复卡）');
+ok(/'waiting', 'stalled', 'error'/.test(cctv), 'video 卡顿事件恢复播放');
+ok(/function setMuted\(muted\)/.test(cctv) && /v\.muted = mutedWanted/.test(cctv), '声音开关（继承状态）');
+ok(/isNear\(x, z, maxDist = 8\)/.test(cctv), '靠近判定供交互提示');
+ok(/KeyV/.test(game) && /cctvScreens\.setMuted/.test(game), 'V 键切换 CCTV 声音');
+ok(/CCTV 开声音/.test(game) && /CCTV 静音/.test(game), '靠近大屏显示声音按钮');
 
 // 4) 服务端代理：CORS 绕过 + 白名单 + 缓存
 ok(/url\.pathname === '\/live\/cctv1\.m3u8'/.test(relay), '服务端 m3u8 代理端点');
