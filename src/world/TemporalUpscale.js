@@ -272,17 +272,37 @@ export class TemporalUpscale {
     //   之间的颜色差同量级 → 写进历史图时细节被量化抹平，多帧累积等于白做。
     //   TSR 路径（sceneRT + 2 张历史图）一律 HalfFloat；单 pass CAS 路径仍可用 8bit 省带宽。
     if (Config.TSR_HDR_RT) type = THREE.HalfFloatType;
-    const same = this.sceneRT && this.hist[0] && this.hist[1]
-      && this.renderW === rw && this.renderH === rh
+    // ⚠⚠ 分离重建判据（2026-12-12 抽帧修复）：历史图是**显示分辨率**，与内部 render scale 无关。
+    //   旧版 scale 每变一档就 _disposeTargets() 重建全部 3 张 RT —— 含 2 张 1920×1080 HalfFloat
+    //   历史图（≈33MB 显存分配）= 一次 100ms 巨帧。现在：
+    //   · sceneRT 尺寸变（scale 变化）→ 只重建这张小图；历史内容 reset 但不重新分配显存。
+    //   · hist 尺寸/类型变（窗口 resize / 画质档切换）→ 才重建历史图。
+    const histSame = this.hist[0] && this.hist[1]
       && this.displayW === dw && this.displayH === dh
+      && this.hist[0].texture.type === type;
+    const sceneSame = this.sceneRT && this.renderW === rw && this.renderH === rh
       && this.sceneRT.texture.type === type;
-    if (same) return true;
+    if (histSame && sceneSame) return true;
     try {
-      this._disposeTargets();
-      this.renderW = rw;
-      this.renderH = rh;
-      this.displayW = dw;
-      this.displayH = dh;
+      if (!histSame) {
+        for (let i = 0; i < 2; i++) {
+          if (this.hist[i]) { try { this.hist[i].dispose(); } catch (e) {} this.hist[i] = null; }
+        }
+        this.displayW = dw;
+        this.displayH = dh;
+        for (let i = 0; i < 2; i++) {
+          const rth = new THREE.WebGLRenderTarget(dw, dh, {
+            minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+            type, depthBuffer: false, stencilBuffer: false, samples: 0,
+          });
+          rth.texture.generateMipmaps = false;
+          this.hist[i] = rth;
+        }
+      }
+      if (!sceneSame) {
+        if (this.sceneRT) { try { this.sceneRT.dispose(); } catch (e) {} this.sceneRT = null; }
+        this.renderW = rw;
+        this.renderH = rh;
 
       const depth = new THREE.DepthTexture(rw, rh, THREE.UnsignedIntType);
       depth.format = THREE.DepthFormat;
@@ -301,18 +321,7 @@ export class TemporalUpscale {
       });
       this.sceneRT.texture.generateMipmaps = false;
 
-      for (let i = 0; i < 2; i++) {
-        const rt = new THREE.WebGLRenderTarget(dw, dh, {
-          minFilter: THREE.LinearFilter,
-          magFilter: THREE.LinearFilter,
-          type,
-          depthBuffer: false,
-          stencilBuffer: false,
-          samples: 0,
-        });
-        rt.texture.generateMipmaps = false;
-        this.hist[i] = rt;
-      }
+      } // sceneSame
       this._ensurePass();
       this.reset();
       return true;
