@@ -774,12 +774,19 @@ export class Game {
     // 触屏不显示按键提示，桌面端补上 "(F)"（coarsePointer 在上面设置面板前已判好）
     this._vehKeyHint = coarsePointer ? '' : (' (' + Config.VEHICLE_KEY.slice(-1) + ')');
     this._vehHint = this._createVehicleHint();
-    // F 是统一互动键（上下车 / 抓松滑索 / 进出大球），分派逻辑见 _interactKey()
+    // F 是统一互动键：准星/近处有学生时 → 长按蓄力扣分；否则走场景互动（上下车/索/球）。
     window.addEventListener('keydown', (e) => {
       if (e.code !== Config.INTERACT_KEY) return;
-      if (e.repeat) return; // 长按自动重复会把「抓上索」立刻变「松手」
+      if (e.repeat) return;
       if (isEditableTarget(document.activeElement)) return;
+      // 有扣分目标：F 按下开始蓄力，吞掉这次互动（不会误上车/抓索）
+      if (this._beginFineCharge()) return;
       this._interactKey();
+    });
+    // F 松开：蓄力未满就取消（满了在 update 里已自动扣分并清零）
+    window.addEventListener('keyup', (e) => {
+      if (e.code !== Config.INTERACT_KEY) return;
+      if (this._fineCharging) this._cancelFineCharge();
     });
 
     // ---- 玩家聊天：PC 按 T 开输入框，手机点左下角的「聊」按钮 ----
@@ -877,8 +884,14 @@ export class Game {
     this.merchant = createMerchant();
     this.scene.add(this.merchant.group);
     this._merchantHint = this._createMerchantHint();
-    this._fineHint = this._createFineHint(); // 靠近学生 NPC 的「扣分」按钮（手机端必用，PC 也可点）
+    this._fineHint = this._createFineHint(); // 靠近学生 NPC 的「扣分」按钮（长按蓄力，PC/手机共用）
     this._aimNpcHint = this._createAimNpcHint(); // PC 准星指着学生时的信息提示（独占，不叠加按钮）
+    // F 长按扣分蓄力：t 从 0 → 1，满了自动扣分；中途松开/离开目标取消。
+    // 初值必须在构造期给（静默失效 #2：累加字段未初始化 → NaN 恒 false）。
+    this._fineCharge = 0;
+    this._fineCharging = false;
+    this._fineTarget = null;
+    this._fineChargeMs = 900; // 长按多久算成功（毫秒）
     this._npcPanel = this._createNpcPanel(); // 学生状况面板（F 打开）
     this._monitorPanel = this._createMonitorPanel(); // 监控终端画面（F 打开）
     // 「拾取」按钮：走到别人（或自己）丢在地上的物品旁边就冒出来，手机点它 / PC 按 E 都能捡
@@ -1027,15 +1040,16 @@ export class Game {
       this.mapIndex.toggle();
     });
 
-    // 扣分：靠近学生 NPC 按 G 举报违纪（服务端权威判定，误扣涨违纪等级）
+    // 扣分备用键 G：也走长按蓄力（跟 F 一致，避免"一键秒扣"和长按两套理解）
     window.addEventListener('keydown', (e) => {
       if (e.code !== Config.FINE_KEY) return;
       if (isEditableTarget(document.activeElement)) return;
       if (e.repeat) return;
-      if (!this.schoolNpc) return;
-      const near = this.schoolNpc.nearest();
-      if (!near) { this._toast('靠近学生后才能扣分（8m 内）'); return; }
-      this.schoolNpc.tryFine();
+      if (!this._beginFineCharge()) this._toast('对准学生后长按 F/G 扣分');
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.code !== Config.FINE_KEY) return;
+      if (this._fineCharging) this._cancelFineCharge();
     });
 
     // 大足球 / 滑索：电脑端都已并入统一互动键 Config.INTERACT_KEY（见 _interactKey 分派），
@@ -1053,12 +1067,7 @@ export class Game {
     this.renderer.domElement.addEventListener('mousedown', (e) => {
       if (e.button !== 0) return;
       if (document.pointerLockElement !== this.renderer.domElement) return;
-      // 靠近学生时左键直接扣分（PC 简化操作；手机端走屏幕按钮，不受影响）。
-      // 放在最前面：扣分优先于加特林/控制枪/踢道具/攻击，避免"想扣分却先打了一枪"。
-      if (!this._attackCoarse && this.schoolNpc && this.schoolNpc.nearest()) {
-        this.schoolNpc.tryFine();
-        return;
-      }
+      // 扣分已改为 F 长按（见 _beginFineCharge），左键不再扣分 —— 避免"想攻击却先扣了分"。
       // 抱着课桌时左键砸人（优先于枪/踢道具）
       if (this.toys && this.toys.smash()) return;
       if (this._gatlingOn) { this._gatlingHeld = true; return; }
@@ -3122,6 +3131,60 @@ export class Game {
     return el;
   }
 
+  // ---- F 长按扣分（PC F 键 / 手机按钮共用）----
+  // 目标：PC 用准星 aimed（跟提示条一致），手机用 nearest（无准星）。
+  _fineCandidate() {
+    if (!this.schoolNpc || this._soul || this._dead || this._combat || this._isBuildActive()) return null;
+    return this._attackCoarse ? this.schoolNpc.nearest() : this.schoolNpc.aimed(this.localState.yaw);
+  }
+  _beginFineCharge() {
+    if (this._fineCharging) return true;
+    const target = this._fineCandidate();
+    if (!target) return false;
+    this._fineCharging = true;
+    this._fineCharge = 0;
+    this._fineTarget = target.id;
+    return true;
+  }
+  _cancelFineCharge() {
+    this._fineCharging = false;
+    this._fineCharge = 0;
+    this._fineTarget = null;
+    this._paintFineCharge(0);
+    if (this._aimNpcHint) { this._aimNpcHint.style.background = ''; this._aimNpcHint.style.borderColor = ''; }
+  }
+  // 主循环每帧推进蓄力。满 → 一次扣分并清零；中途目标变了/松开 → 取消。
+  _updateFineCharge(dt) {
+    if (!this._fineCharging) return;
+    const cur = this._fineCandidate();
+    if (!cur || cur.id !== this._fineTarget) { this._cancelFineCharge(); return; }
+    this._fineCharge = Math.min(1, this._fineCharge + (dt * 1000) / this._fineChargeMs);
+    this._paintFineCharge(this._fineCharge);
+    if (this._fineCharge >= 1) {
+      const id = this._fineTarget;
+      this._cancelFineCharge();
+      if (this.schoolNpc) this.schoolNpc.tryFine(id);
+      this._toast('扣分确认 · +100 学币');
+    }
+  }
+  // 按钮底色随进度变化：绿 → 黄 → 红（满），文字显示百分比。
+  _paintFineCharge(p) {
+    const el = this._fineHint;
+    if (!el) return;
+    if (p <= 0) { el.style.background = ''; el.style.boxShadow = ''; return; }
+    const hue = 120 * (1 - p); // 120 绿 → 0 红
+    el.style.background = 'linear-gradient(90deg, hsl(' + hue + ',75%,42%) ' + (p * 100).toFixed(0) + '%, rgba(24,32,44,.92) ' + (p * 100).toFixed(0) + '%)';
+    el.style.boxShadow = '0 0 ' + (4 + p * 14).toFixed(0) + 'px hsla(' + hue + ',85%,55%,' + (0.4 + p * 0.5).toFixed(2) + ')';
+    el.textContent = '扣分 ' + Math.round(p * 100) + '%';
+    // PC 端扣分按钮是隐藏的 → 进度画在准星提示条上（同一套底色）
+    const aim = this._aimNpcHint;
+    if (aim && aim.style.display !== 'none' && !this._attackCoarse) {
+      aim.style.background = el.style.background;
+      aim.style.borderColor = 'hsl(' + hue + ',75%,50%)';
+      aim.textContent = '扣分蓄力 ' + Math.round(p * 100) + '% · 松开取消';
+    }
+  }
+
   // 靠近学生 NPC 的「扣分」按钮：手机端没有键盘，必须给触点；PC 也能点。
   // 文案显示当前最近 NPC 是否疑似违纪（守纪/违纪），误扣会涨违纪等级（本地条，退出清零）。
   _createFineHint() {
@@ -3133,18 +3196,23 @@ export class Game {
       'min-width:clamp(72px,20vmin,112px);box-sizing:border-box;text-align:center;' +
       'padding:clamp(4px,1.4vmin,6px) clamp(9px,2.6vmin,14px);' +
       'user-select:none;-webkit-user-select:none;touch-action:none;';
-    el.textContent = '扣分';
+    el.textContent = '长按扣分';
     el.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      if (this.schoolNpc) this.schoolNpc.tryFine();
+      this._beginFineCharge();
     });
+    // 松手/移出/取消：未满就清零；满了 update 里已自动扣分
+    const release = (e) => { e.preventDefault(); e.stopPropagation(); this._cancelFineCharge(); };
+    el.addEventListener('pointerup', release);
+    el.addEventListener('pointercancel', release);
+    el.addEventListener('pointerleave', release);
     document.body.appendChild(el);
     return el;
   }
 
-  // PC 准星指向学生时的提示条：显示违纪状态 + 左键扣分说明。
-  // 只做显示，不接指针事件（PC 左键直接扣分，跟准星提示不冲突）。
+  // PC 准星指向学生时的提示条：显示违纪状态 + 长按 F 扣分说明。
+  // 只做显示，不接指针事件（扣分走 F/G 长按，跟准星提示不冲突）。
   _createAimNpcHint() {
     const el = document.createElement('div');
     el.style.cssText =
@@ -9035,12 +9103,14 @@ export class Game {
       if (this.schoolNpc) {
         this.schoolNpc.update(dt);
         const near = this.schoolNpc.nearest();
-        // 蓝色扣分按钮只给手机端（PC 已改成左键扣分，再显示一个按钮就是重复入口）
+        // 扣分按钮只给手机端（PC 用 F/G 长按）；蓄力中文字由 _paintFineCharge 管，别覆盖
         const showFine = !!near && !!this._attackCoarse && !this._combat && !this._isBuildActive();
         if (this._fineHint) {
           if (this._fineHintShown !== showFine) { this._fineHintShown = showFine; this._fineHint.style.display = showFine ? '' : 'none'; }
-          if (showFine) this._fineHint.textContent = near.viol > 0 ? '扣分 (违纪)' : '扣分 (守纪？)';
+          if (showFine && !this._fineCharging) this._fineHint.textContent = near.viol > 0 ? '长按扣分 (违纪)' : '长按扣分 (守纪？)';
         }
+        // 蓄力推进：PC F/G 与手机按钮共用，满 900ms 自动扣分
+        this._updateFineCharge(dt);
         // PC 准星指向提示：只在非触屏（指针锁定）时出，不跟手机扣分按钮抢位置
         if (this._aimNpcHint) {
           const aimed = !this._attackCoarse && !this._combat && !this._isBuildActive() &&
@@ -9052,9 +9122,9 @@ export class Game {
           }
           if (showAim) {
             const txt = aimed.viol > 0
-              ? '学生 · 违纪(' + aimed.missing.join('/') + ') · 左键扣分'
-              : '学生 · 仪容规范 · 左键扣分=误扣涨星';
-            if (this._aimNpcHint.textContent !== txt) this._aimNpcHint.textContent = txt;
+              ? '学生 · 违纪(' + aimed.missing.join('/') + ') · 长按F扣分'
+              : '学生 · 仪容规范 · 长按F扣分=误扣涨星';
+            if (!this._fineCharging && this._aimNpcHint.textContent !== txt) this._aimNpcHint.textContent = txt;
           }
         }
         this._updateWantBar();
