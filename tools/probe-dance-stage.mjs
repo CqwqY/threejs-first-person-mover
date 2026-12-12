@@ -61,6 +61,9 @@ const input = read('src/core/Input.js');
 ok(/setGate\(fn\)/.test(input) && /this\._gate && this\._gate\(\)/.test(input), 'Input 输入闸门（音游中按左右不移动人物）');
 ok(/input\.setGate/.test(game) && /_danceStage\.isPlaying\(\)/.test(game), 'Game 给 Input 装闸门');
 ok(/跳舞 \(F\)/.test(game) && /_danceStage\.isNear[\s\S]{0,200}_danceStage\.start\(\)/.test(game), 'F 键靠近舞台直接开始跳舞');
+ok(/el\.addEventListener\('click'[\s\S]{0,180}_danceStage\.start\(\)/.test(game), '入口按钮 pointerdown+click 双绑定（WebView 不派发 pointerdown 也能进）');
+ok(/function start\(\) \{\s*\/\/[\s\S]{0,80}if \(playing\) return;/.test(stage), 'start 幂等守卫（双触发不重置分数/不双份音乐）');
+ok(/exitPointerLock\(\)/.test(game.slice(game.indexOf('_createDanceHint'), game.indexOf('_updateDanceHint'))), '入口点击兜底解锁指针（锁定态按钮收不到点击）');
 // 5) Game 接入
 ok(/createDanceStage\(this\)/.test(game) && /this\._danceStage\.start\(\)/.test(game), 'Game 创建舞台 + 按钮触发');
 ok(/this\._danceStage\.isPlaying\(\)[\s\S]{0,80}onKey\(e\)/.test(game), '音游中键盘优先（吞掉走动）');

@@ -264,6 +264,8 @@ export function createDanceStage(game) {
 
   // ---- 开/停 ----
   function start() {
+    // 幂等守卫：pointerdown + click 兜底可能同一手势触发两次，重复启动会重置分数/双份音乐。
+    if (playing) return;
     buildUI();
     stopAudio();
     // 清掉残留输入：进入音游前若按着 WASD/摇杆，不清会让角色在音游里继续滑行

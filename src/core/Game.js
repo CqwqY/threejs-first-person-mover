@@ -2749,7 +2749,24 @@ export class Game {
     el.textContent = '跳舞 (F)';
     el.addEventListener('pointerdown', (e) => {
       e.preventDefault(); e.stopPropagation();
-      if (this._danceStage) this._danceStage.start();
+      if (!this._danceStage) { this._toast('跳舞入口未就绪'); return; }
+      // 指针锁定时所有鼠标事件都派发给 canvas，DOM 按钮根本收不到 → 点「跳舞」没反应。
+      // 这里兜底解锁再启动；start() 内部也会解锁，双保险。
+      if (document.pointerLockElement) document.exitPointerLock();
+      try {
+        this._danceStage.start();
+      } catch (err) {
+        this._toast('跳舞启动失败：' + ((err && err.message) || String(err)));
+        console.error('[dance] start failed', err);
+      }
+    });
+    // 手机端 click 兜底：某些 WebView 不派发 pointerdown 到非 <button> 元素，
+    // 只在 pointerdown 绑定会「看得见点不动」。click 也接一份，start 内部幂等（重复调用无害）。
+    el.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (this._danceStage && !this._danceStage.isPlaying()) {
+        try { this._danceStage.start(); } catch (err) { this._toast('跳舞启动失败：' + ((err && err.message) || String(err))); }
+      }
     });
     document.body.appendChild(el);
     return el;
