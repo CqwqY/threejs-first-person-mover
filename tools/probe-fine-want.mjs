@@ -18,21 +18,20 @@ mgr.npcs.set('s2',{id:'s2',x:0,z:-3,viol:3,model:{},target:{},bubble:null});
 const r1=mgr.tryFine('s1');
 ok(r1&&r1.id==='s1','守纪学生也能提交（交给服务端判误扣）');
 ok(sent&&sent.npc==='s1','守纪学生发出 fine 请求');
-mgr._fined.clear();
 const r=mgr.tryFine('s2');
 ok(r&&r.id==='s2','违纪学生可以扣分');
 ok(sent&&sent.npc==='s2','发出 fine 请求带正确 id');
-mgr._fined.add('s1');
-ok(mgr.tryFine('s1')===null,'本机已扣过的学生被拦截（防重复涨星）');
+// 「被扣后 viol 清零变守纪」的学生再扣：必须照样发请求（服务端判误扣涨星）
+const r2=mgr.tryFine('s1');
+ok(r2&&r2.id==='s1','被扣后变守纪的学生再扣照样发请求（再扣=误扣涨星）');
+ok(sent&&sent.npc==='s1','第二次扣发往服务端判定');
 
 // ---- B. 源码断言：乐观涨星 + 三分支校正 + 防白嫖 ----
 const gsrc = readFileSync(new URL('../src/core/Game.js', import.meta.url), 'utf8');
 ok(!/扣分确认 · \+100 学币/.test(gsrc), '提交时不提前报成功');
 ok(/this\._finePendingWant = \{ before: this\.schoolNpc\.wantLevel, at: performance\.now\(\) \}/.test(gsrc),
    '长按满时记录乐观涨星的 before + 时间戳');
-ok(/if \(!wasViol && !alreadyFined && this\.schoolNpc\)/.test(gsrc), '仅守纪 + 未扣过的学生本地即时涨星');
-ok(/const alreadyFined = this\.schoolNpc && this\.schoolNpc\._fined && this\.schoolNpc\._fined\.has\(id\)/.test(gsrc),
-   '已扣过(_fined)的学生本地不涨（防白嫖）');
+ok(/if \(!wasViol && this\.schoolNpc\)/.test(gsrc), '守纪学生（含被扣后变守纪）本地即时涨星');
 ok(/if \(!wasViol/.test(gsrc) === false || /!wasViol/.test(gsrc), 'wasViol 参与判定');
 
 // onFineResult 三分支

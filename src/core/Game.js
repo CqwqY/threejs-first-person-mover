@@ -447,7 +447,8 @@ export class Game {
         if (r.ok) {
           // 服务端判真违纪（快照曾显示守纪、服务端已变）→ 回滚乐观涨的星，加学分
           rollbackWant();
-          if (this.schoolNpc && r.viol) this.schoolNpc.markFined(r.npc || this.schoolNpc._sel);
+          // 不再 markFined：客户端不记「扣过谁」。服务端 viol 清零后该生再被扣即误扣涨星，
+          // 这是核心玩法；客户端标记会把它挡住（2026-12-12 删除）。
           // 查实违纪 → 加学分（走现有客户端钱包；服务端只判定、不记余额）
           import('../player/Shop.js').then((m) => {
             const profile = this._profile;
@@ -3250,9 +3251,9 @@ export class Game {
       //   一旦回包因冷却/网络/id 不匹配丢失 → 长按守纪学生"无任何提示、完全不涨星"。
       //   现在：长按满 → 若选中项是守纪学生(viol=0) → 本地立即涨一星 + 提示；
       //   服务端请求照发（老师判定用它的权威 level），onFineResult 不再重复 +1。
-      // 已本机扣过(_fined)的学生：tryFine 会拦截不发请求，服务端无从判定 → 本地也不能涨（否则白嫖）
-      const alreadyFined = this.schoolNpc && this.schoolNpc._fined && this.schoolNpc._fined.has(id);
-      if (!wasViol && !alreadyFined && this.schoolNpc) {
+      // 守纪学生（含「被扣后 viol 清零」的）一律乐观涨星——服务端设计就是再扣即误扣涨星。
+      // 防刷分交给服务端冷却；真违纪/冷却失败由 onFineResult 回滚。
+      if (!wasViol && this.schoolNpc) {
         this._finePendingWant = { before: this.schoolNpc.wantLevel, at: performance.now() };
         this.schoolNpc.setWant(this.schoolNpc.wantLevel + 1);
         this._updateWantBar();

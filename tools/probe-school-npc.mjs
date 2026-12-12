@@ -102,7 +102,7 @@ ok(/_createFineHint\(\)/.test(gsrc)&&/pointerdown/.test(gsrc),'扣分按钮用 p
 ok(/this\.schoolNpc\.candidates\(/.test(gsrc)&&/showFine/.test(gsrc),'靠近 NPC 才显示扣分按钮（多候选）');
 ok(/c\.viol \? ' 违纪' : ' 守纪？'/.test(gsrc)||/viol/.test(gsrc),'按钮文案提示是否违纪');
 ok(/_updateWantBar\(\)/.test(gsrc)&&/_hpStars/.test(gsrc),'违纪星有更新逻辑');
-ok(/!wasViol && !alreadyFined && this\.schoolNpc\)[\s\S]{0,160}setWant\(this\.schoolNpc\.wantLevel \+ 1\)/.test(gsrc),'误扣守纪学生本地即时+1（乐观更新，不等回包；不读服务端level）');
+ok(/!wasViol && this\.schoolNpc\)[\s\S]{0,160}setWant\(this\.schoolNpc\.wantLevel \+ 1\)/.test(gsrc),'误扣守纪学生本地即时+1（乐观更新，不等回包；不读服务端level）');
 ok(!/typeof msg\.want === 'number'/.test(gsrc),'welcome 不恢复 want（退出清零）');
 ok(/case 'want':[\s\S]{0,120}break/.test(gsrc),'want广播不消费（本地条为准）');
 // 本地条累加封顶

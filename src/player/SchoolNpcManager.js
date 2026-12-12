@@ -38,8 +38,11 @@ export class SchoolNpcManager {
     this.onTeacherAlert = opts.onTeacherAlert || (() => {});
     this.wantLevel = 0;
     this._miss = new Map();
-    this._fined = new Set();   // 本机已成功扣过的学生：再扣会变误扣涨星，直接挡住
     this._sel = null;          // 当前靠近的 NPC（面板用）
+    // ⚠ 不再维护 _fined「本机已扣过」集合（2026-12-12 删除）：
+    //   服务端设计就是「学生被扣后 viol 清零 → 再扣即误扣涨星」，这是核心玩法。
+    //   旧版客户端 _fined 把这类学生挡在发请求前 → 「再扣涨星」永远不触发。
+    //   防刷分交给服务端（4s 全局冷却 + 同 NPC 8s 冷却 + viol 清零），客户端不再插手。
   }
 
   _makeAccessories(viol) {
@@ -455,19 +458,14 @@ export class SchoolNpcManager {
     const pick = npc || this.nearest();
     if (!pick) return null;
     const nid = npc ? npc.id : pick.id;
-    // ⚠⚠ 只拦「本机已成功扣过」的重复请求。绝不能拦 viol===0 的守纪学生——
-    //   误扣必须照样发到服务端，由它权威判定 wrong 并涨违纪星。
-    //   旧版这里写了 `|| npc.viol === 0`（本意保护玩家），结果守纪学生根本不发请求，
-    //   服务端永远判不了误扣 → 涨星机制被彻底架空（用户实测「怎么扣都不张星」）。
-    if (this._fined.has(nid)) {
-      if (this.onFineBlocked) this.onFineBlocked('这名学生已处理过');
-      return null;
-    }
+    // ⚠⚠ 客户端不做任何「该不该扣」的本地拦截（2026-12-12）：
+    //   守纪学生、被扣过又变守纪的学生，一律发请求交服务端权威判定。
+    //   服务端设计：真违纪→学分；误扣守纪→wrong 涨星；刚扣过(8s)/太快(4s)→拒绝。
+    //   旧版这里先后拦过 `viol===0`、`_fined.has(nid)`，两次都把涨星机制架空。
     this.sendFine(nid);
     return { id: nid, viol: npc ? npc.viol : pick.viol };
   }
 
-  markFined(id) { if (id) this._fined.add(id); }
 
   setWant(level) { this.wantLevel = Math.max(0, Math.min(4, level | 0)); }
 
@@ -476,7 +474,6 @@ export class SchoolNpcManager {
     for (const t of this.teachers.values()) this.scene.remove(t.model);
     this.npcs.clear();
     this.teachers.clear();
-    this._fined.clear();
     this._miss.clear();
     this._sel = null;
   }
