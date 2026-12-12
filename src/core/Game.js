@@ -421,6 +421,8 @@ export class Game {
       onToast: (m) => this._toast(m),
       isEnabled: () => !this._combat && !this._dead && !this._soul && !this._zip
         && !(this.props && this.props.ridingBall) && !this._isBuildActive() && !!this.localState,
+      // 手持球挂在相机下：第三人称必须收起，否则贴在屏幕上（与棍子/加特林/控制枪一致）
+      isFirstPerson: () => !this.thirdPerson,
     });
     // 物理球与玩家共用同一条碰撞体数组（原地改写引用，不能整体替换）
     if (this.basketball.setColliders) this.basketball.setColliders(this.colliders);

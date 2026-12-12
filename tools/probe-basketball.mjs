@@ -21,6 +21,20 @@ let fail = 0;
 const ok = (cond, name) => { if (cond) console.log('  OK  ' + name); else { console.error('  FAIL ' + name); fail++; } };
 
 console.log('== 投篮玩法 ==');
+// 第三人称相机挂件守卫（2026-12-12）：挂在相机下的手持模型必须在第一人称才显示，
+// 否则第三人称相机拉远后会变成贴屏巨物。四个 rig（篮球/棍子/控制枪/加特林）都要判。
+ok(/isFirstPerson = \(\) => true/.test(bb) && /handRig\.visible = inHand && enabled && isFirstPerson\(\)/.test(bb),
+  '手持篮球可见性含 isFirstPerson 判据（第三人称收起）');
+ok(/isFirstPerson: \(\) => !this\.thirdPerson/.test(game), 'Game 给 Basketball 传 !thirdPerson');
+ok(/if \(cam && isFirstPerson\(\)\)/.test(bb) && /const yaw = Number\.isFinite\(pl\.viewYaw\) \? pl\.viewYaw : pl\.yaw/.test(bb),
+  '出手点第三人称分支：用玩家位置+视线，不用相机位置');
+ok(/new THREE\.Vector3\(pl\.x, \(pl\.y \|\| 0\), pl\.z\)/.test(bb),
+  '第三人称出手点用 localState.y 眼睛高度（不多加 1.5m 抬高）');
+
+ok(/this\._clubRig\.visible =[\s\S]{0,120}!this\.thirdPerson/.test(game), '棍子第三人称收起');
+ok(/this\._ctrlRig\.visible = held/.test(game) && /const held =[\s\S]{0,120}!this\.thirdPerson/.test(game), '控制枪第三人称收起');
+ok(/this\._gatlingRig\.visible = held/.test(game) && /const held = this\._gatlingOn && !this\.thirdPerson/.test(game), '加特林第三人称收起');
+
 ok(/HIT_RATE\s*=\s*\{\s*green:\s*90,\s*yellow:\s*50,\s*red:\s*10\s*\}/.test(bb), '命中率 绿90/黄50/红10');
 ok(/let\s+shot\s*=\s*null/.test(bb) && /let\s+spaceWasDown\s*=\s*false/.test(bb)
   && /let\s+made\s*=\s*0/.test(bb) && /let\s+attempted\s*=\s*0/.test(bb), '累加/状态字段构造时给初值');

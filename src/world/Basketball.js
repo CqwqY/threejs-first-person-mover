@@ -38,6 +38,8 @@ export function createBasketball(scene, opts = {}) {
     input = null,
     onToast = () => {},
     isEnabled = () => true,
+    // 手持球挂在相机下，只在第一人称显示；第三人称相机拉远后会贴在屏幕上（2026-12-12 修）
+    isFirstPerson = () => true,
   } = opts;
 
   const balls = [];   // [{ hoop, mesh, beam, phys:{x,y,z,vx,vy,vz}|null, flight, settleT, resetT, life }]
@@ -270,15 +272,25 @@ export function createBasketball(scene, opts = {}) {
     return true;
   }
 
-  // 球出手起点：玩家视线前方 0.45m（手里那颗球的位置），不是球场原点
+  // 球出手起点：玩家视线前方 0.55m（手里那颗球的位置），不是球场原点。
+  // ⚠ 第三人称时相机在玩家后上方 4m，用 cam 世界位置会让球从相机前/玩家身后飞出（贴屏）；
+  //   此时改由玩家位置 + localState 的 yaw/pitch 重建视线，与第一人称等效。
   function launchPoint() {
     const cam = getCamera();
-    if (cam) {
+    const pl = getPlayer();
+    if (cam && isFirstPerson()) {
       const p = cam.getWorldPosition(new THREE.Vector3());
       const dir = cam.getWorldDirection(new THREE.Vector3());
       return p.addScaledVector(dir, 0.55).add(new THREE.Vector3(0, -0.18, 0));
     }
-    const pl = getPlayer();
+    if (pl && Number.isFinite(pl.yaw)) {
+      // 与 Game._thirdPerson 的 viewDir 同源：yaw 水平转向 + pitch 俯仰
+      const yaw = Number.isFinite(pl.viewYaw) ? pl.viewYaw : pl.yaw;
+      const cp = Math.cos(pl.pitch || 0), sp = Math.sin(pl.pitch || 0);
+      const dir = new THREE.Vector3(-Math.sin(yaw) * cp, sp, -Math.cos(yaw) * cp);
+      return new THREE.Vector3(pl.x, (pl.y || 0), pl.z) // localState.y 就是眼睛高度（与 _thirdPerson 的 eye 同源）
+        .addScaledVector(dir, 0.55).add(new THREE.Vector3(0, -0.18, 0));
+    }
     return new THREE.Vector3(pl ? pl.x : 0, (pl ? pl.y : 1.6) || 1.6, pl ? pl.z : 0);
   }
 
@@ -356,7 +368,9 @@ export function createBasketball(scene, opts = {}) {
     const court = findCourt();
     const inHand = !!court && !shot && !court.flight && !court.phys && court.resetT <= 0;
     if (handRig) {
-      handRig.visible = inHand && enabled;
+      // 第三人称必须收起手持球：它挂在相机下（cam.add），第三人称相机拉远后
+      // 会变成贴在屏幕中央的巨球。球场里的球/光柱是 scene 子节点，不受影响。
+      handRig.visible = inHand && enabled && isFirstPerson();
       // 蓄力时球往后拉一点、微微上抬，出手前有个"举球"的感觉
       if (inHand) {
         const pull = shot ? 0.08 : 0;
