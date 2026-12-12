@@ -23,6 +23,16 @@ ok(t.hist[0] === hist0[0] && t.hist[1] === hist0[1], '历史图未重建（关�
 ok(t.sceneRT !== scene0, 'sceneRT 已按新 scale 重建');
 ok(t.renderW === 768 && t.renderH === 432, 'sceneRT 尺寸更新');
 
+// 泄漏守卫：重建 sceneRT 必须先 dispose depthTexture（否则每次切档泄漏一张）
+let depthDisposed = 0;
+const fakeDepth = { dispose: () => { depthDisposed++; } };
+const oldRT = t.sceneRT;
+oldRT.depthTexture = fakeDepth;
+t.ensure(640, 360, 1920, 1080, 1009);
+ok(depthDisposed === 1, '重建 sceneRT 时旧 depthTexture 被 dispose（防显存泄漏巨帧）');
+const src2 = fs.readFileSync(new URL('../src/world/TemporalUpscale.js', import.meta.url), 'utf8');
+ok(/if \(this\.sceneRT\.depthTexture\) this\.sceneRT\.depthTexture\.dispose\(\)/.test(src2), '源码有 depthTexture dispose 守卫');
+
 // 显示尺寸变化（窗口 resize）→ 历史图必须重建
 ok(t.ensure(768, 432, 1600, 900, 1009) === true, '窗口 resize ensure 成功');
 ok(t.hist[0] !== hist0[0] && t.hist[1] !== hist0[1], '窗口 resize 时历史图重建');

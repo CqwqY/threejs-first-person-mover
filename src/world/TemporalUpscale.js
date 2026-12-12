@@ -300,7 +300,14 @@ export class TemporalUpscale {
         }
       }
       if (!sceneSame) {
-        if (this.sceneRT) { try { this.sceneRT.dispose(); } catch (e) {} this.sceneRT = null; }
+        // ⚠⚠ 必须先单独 dispose depthTexture，再 dispose RT —— WebGLRenderTarget.dispose()
+        //   不会自动释放挂上去的 depthTexture。漏掉就是每次 scale 变化泄漏一张 DepthTexture，
+        //   显存堆积后表现为间歇性巨帧（用户实测 renderMs 8→29ms）。
+        if (this.sceneRT) {
+          try { if (this.sceneRT.depthTexture) this.sceneRT.depthTexture.dispose(); } catch (e) {}
+          try { this.sceneRT.dispose(); } catch (e) {}
+          this.sceneRT = null;
+        }
         this.renderW = rw;
         this.renderH = rh;
 
