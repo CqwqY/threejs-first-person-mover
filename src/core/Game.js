@@ -1353,9 +1353,13 @@ export class Game {
           '  vec3 blur = (l + r + u + d + lu + ru + ld + rd) * 0.125;\n' +
           '  vec3 mn = min(min(min(l, r), min(u, d)), min(min(lu, ru), min(ld, rd)));\n' +
           '  vec3 mx = max(max(max(l, r), max(u, d)), max(max(lu, ru), max(ld, rd)));\n' +
-          // 自适应收力：局部对比越大越不敢锐，否则高光/黑边会过冲成描边和锯齿。
+          // ⚠⚠ 边缘感知锐化（2026-12-12 锯齿修复）：旧式 `1-0.55*smoothstep` 在对比最大时
+          //   仍留 45% 强度 → 黑白交界/栏杆/文字被过冲成描边和锯齿（用户实测）。
+          //   现在系数 1.0：高对比处 edgeFade 归零，**完全不锐化边缘**，只锐化平坦/中对比区；
+          //   TSR 的多帧重建已经提供真实细节，边缘不需要再靠空域锐化硬拉。零帧率成本（同 shader）。
           '  float contrast = dot(mx - mn, vec3(0.25, 0.5, 0.25));\n' +
-          '  float k = uSharp * 2.0 * (1.0 - 0.55 * smoothstep(0.02, 0.5, contrast));\n' +
+          '  float edgeFade = 1.0 - smoothstep(0.015, 0.25, contrast);\n' +
+          '  float k = uSharp * 2.0 * edgeFade;\n' +
           '  vec3 sharp = c + (c - blur) * k;\n' +
           '  sharp = clamp(sharp, min(mn, c), max(mx, c));\n' +
           // 场景渲进 RT 时 Three 不做 toneMapping（WebGLPrograms 里 currentRenderTarget !== null
