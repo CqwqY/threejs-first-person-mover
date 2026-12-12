@@ -36,5 +36,13 @@ ok(/if \(!histSame\) \{/.test(src) && /if \(!sceneSame\) \{/.test(src), '两块�
 ok(!/_disposeTargets\(\);[\s\S]{0,80}this\.displayW = dw/.test(src.slice(src.indexOf('ensure(rw'), src.indexOf('_ensurePass()'))),
   'ensure 内不再无条件销毁全部 RT');
 
+{
+  const game = fs.readFileSync(new URL('../src/core/Game.js', import.meta.url), 'utf8');
+  ok(/this\._sharpen = 0\.85/.test(game), '默认锐化 0.85（零帧率成本提升清晰度）');
+  ok(/\?sharp=0\.7/.test(game) && /get\('sharp'\)/.test(game), '?sharp= A/B 开关存在');
+  // 确认改的是 uniform，不是加 pass：渲染 pass 数不能变
+  ok(/u\.uSharp\.value = this\._sharpen/.test(game), '锐化只改 uniform（不增全屏 pass，帧率不变）');
+}
+
 console.log('结果: ' + pass + '/' + (pass + fail));
 process.exit(fail ? 1 : 0);

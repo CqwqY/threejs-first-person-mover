@@ -224,7 +224,11 @@ export class Game {
     // 热路径零分配：帧成本对象复用，不在每帧 new（GC 微卡来源）
     this._lastFrameCost = { phys: 0, render: 0, total: 0 };
     // 超分（低分辨率渲染 + 锐化升采样）：_sharpen=0 表示关闭，退回浏览器直接拉伸
-    this._sharpen = 0.7;
+    // 锐化强度：同一趟全屏 pass 里只改 uniform，零帧率成本。
+    // 0.85 比 0.7 更清晰；shader 内有高对比自适应收力 + 邻域 clamp，不会过锐成描边。
+    // ?sharp=0.7 可回退旧值做 A/B。
+    this._sharpen = 0.85;
+    try { if (typeof location !== 'undefined') { const q = new URLSearchParams(location.search).get('sharp'); if (q !== null && isFinite(Number(q))) this._sharpen = Math.max(0, Math.min(1.2, Number(q))); } } catch (e) {}
     this._upRT = null; this._upScene = null; this._upCam = null; this._upMat = null;
     this._upFailed = false;
     // 时域超分（低分辨率 + 多帧重建，WebGL2 下的 DLSS 效果）：默认开。
