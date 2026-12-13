@@ -198,6 +198,13 @@ ok(/spikeShadowMs:\s*avgOf\(/.test(tel) && /spikeOtherMs:\s*avgOf\(/.test(tel), 
 ok(/_shadowRedrawAt = this\._frameNo/.test(game), 'Game 在置位阴影重渲时记帧号');
 ok(/this\._frameNo = \(this\._frameNo \|\| 0\) \+ 1/.test(game), 'Game 主循环维护帧序号（构造期安全）');
 
+console.log('\n[11] 对照实验分组字段（不同 URL 开关各玩一局，按 tag 分组对比尖峰）');
+ok(/this\._telTag = ''/.test(game), '分组标签有构造期初值（空串，防 undefined 拼接）');
+ok(/q\.get\('tag'\)/.test(game) && /slice\(0, 24\)\.replace\(\/\[\^\\w-\]\/g, ''\)/.test(game), '?tag= 截 24 字符、只留 [\\w-]');
+ok(/tsr: this\._tsrActive\(\)/.test(game) && /charShadow: !!\(this\._charShadow && this\._charShadow\.on/.test(game)
+  && /baked: !!this\._bakedReady/.test(game) && /tag: this\._telTag \|\| null/.test(game), '上报带 tsr/charShadow/baked/tag 实验标记');
+ok(/sharpen: Math\.round\(\(this\._sharpen \|\| 0\) \* 100\) \/ 100/.test(game), '上报带锐化强度（保留两位）');
+
 console.log('');
 if (fails) { console.log('✗ 数据采集探针失败 ' + fails + ' 项'); process.exit(1); }
 console.log('✓ 数据采集探针全部通过');

@@ -237,8 +237,13 @@ export class Game {
     // WebGL1 没有可靠的可读深度纹理，做不了重投影，直接退回单 pass CAS。
     this._tsrCapable = TemporalUpscale.supported(this.renderer);
     this._tsrOn = !!Config.TSR_ENABLED && loadSettings('scene-settings-game-v1').tsr !== false;
+    // 遥测分组标签 ?tag=xxx：现场对照实验时给每局打标记，服务端数据按它分组对比
+    this._telTag = '';
     try {
-      const tsrQ = new URLSearchParams(location.search).get('tsr');
+      const q = new URLSearchParams(location.search);
+      const tg = q.get('tag');
+      if (tg) this._telTag = String(tg).slice(0, 24).replace(/[^\w-]/g, '');
+      const tsrQ = q.get('tsr');
       if (tsrQ === '0') this._tsrOn = false;
       else if (tsrQ === '1') this._tsrOn = true;
     } catch (e) { /* 非浏览器环境没有 location，忽略 URL 开关 */ }
@@ -9615,6 +9620,12 @@ export class Game {
         colliders: Array.isArray(this.colliders) ? this.colliders.length : null,
         players: (this.playerManager && this.playerManager.players)
           ? (this.playerManager.players.size || this.playerManager.players.length || 0) : 0,
+        // 现场对照实验标记：不同 URL 开关各玩一局，靠这些字段把数据分组对比
+        tsr: this._tsrActive(),
+        sharpen: Math.round((this._sharpen || 0) * 100) / 100,
+        charShadow: !!(this._charShadow && this._charShadow.on && !this._charShadow.failed),
+        baked: !!this._bakedReady,
+        tag: this._telTag || null, // ?tag=xxx 自定义分组名
       });
       if (res && res.ok) {
         const fps = summary ? summary.avgFps : '--';
