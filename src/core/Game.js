@@ -9270,6 +9270,7 @@ export class Game {
     // 计算本帧时间间隔；clamp 到 MAX_DELTA_TIME，防止切后台恢复时瞬间跳帧导致角色瞬移
     const dt = Math.min(this.clock.getDelta(), Config.MAX_DELTA_TIME);
     const _pt0 = performance.now(); // 帧分段起点：perf HUD 与遥测共用
+    this._frameNo = (this._frameNo || 0) + 1; // 帧序号：遥测尖峰归因用（判断某帧是否重渲了阴影）
 
     // 昼夜循环：先更新太阳角度与光照，后面阴影定位要用到最新的 _sunOffset
     this._updateDayNight(dt);
@@ -9550,6 +9551,7 @@ export class Game {
         this._shadowPhaseDirty = false;
         this._shadowLastX = this.localState.x;
         this._shadowLastZ = this.localState.z;
+        this._shadowRedrawAt = this._frameNo; // 遥测尖峰归因：这一帧要付全场景 shadow pass
       }
     }
     const _pt3 = performance.now(); // 遥测采样需要它（_perf 关闭时也要有）

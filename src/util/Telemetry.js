@@ -105,9 +105,27 @@ export function startRenderSample(game, seconds) {
     // ⚠ 帧间隔(p50Ms)含 vsync 阻塞，不能区分 CPU/GPU；这三个才是真耗时。
     physAcc: 0, renderAcc: 0, cpuAcc: 0, costN: 0,
     maxMs: 0,
+    // 尖峰归因：保留最差 N 帧的 {ms, shadow, calls, cpu}，用来定位「抽帧」来源。
+    // shadow=1 表示该帧重渲了全场景阴影（移动 >0.75m 触发），是已知的周期性重任务。
+    spikes: [],
     game,
   };
   return _rs;
+}
+
+const SPIKE_KEEP = 20; // 只留最差 20 帧，payload 增量 < 1KB
+function pushSpike(rs, rec) {
+  const s = rs.spikes;
+  if (s.length < SPIKE_KEEP) {
+    s.push(rec);
+    if (s.length === SPIKE_KEEP) s.sort((a, b) => a.ms - b.ms); // 升序，末位最差
+  } else if (rec.ms > s[0].ms) {
+    s[0] = rec; // 比当前保留里最好的还差 → 顶掉它
+    let i = 0;
+    while (i < s.length - 1 && s[i].ms > s[i + 1].ms) { // 冒泡回正确位置
+      const t = s[i]; s[i] = s[i + 1]; s[i + 1] = t; i++;
+    }
+  }
 }
 
 // 每帧调用（从 Game 主循环接进来）。dt 单位秒。
@@ -141,6 +159,18 @@ export function sampleFrame(dt, game) {
     const c = g._lastFrameCost;
     if (c && Number.isFinite(c.phys) && Number.isFinite(c.render) && Number.isFinite(c.total)) {
       rs.physAcc += c.phys; rs.renderAcc += c.render; rs.cpuAcc += c.total; rs.costN++;
+      // 只对「卡顿帧」做归因（>33ms），正常帧不进尖峰表
+      if (ms > 33.3) {
+        // ⚠ dt 是「上一帧 → 本帧」的间隔，即这个 ms 描述的是上一帧的耗时。
+        //   阴影标记要在上一帧的帧号上比对，否则归因会整体错位一帧。
+        const prev = (g._frameNo || 0) - 1;
+        pushSpike(rs, {
+          ms: Math.round(ms * 10) / 10,
+          sh: g._shadowRedrawAt === prev ? 1 : 0,
+          cpu: Math.round(c.total * 10) / 10,
+          calls: Number.isFinite(g._sceneCalls) ? g._sceneCalls : null,
+        });
+      }
     }
   }
 
@@ -153,6 +183,13 @@ function quantile(sorted, p) {
   const lo = Math.floor(idx), hi = Math.ceil(idx);
   if (lo === hi) return sorted[lo];
   return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+}
+
+function avgOf(list, key) {
+  if (!list.length) return null;
+  let s = 0;
+  for (const v of list) s += v[key];
+  return Math.round((s / list.length) * 10) / 10;
 }
 
 let _rsSummary = null;
@@ -190,6 +227,12 @@ function finishRenderSample() {
     avgCpuMs: rs.costN ? Math.round((rs.cpuAcc / rs.costN) * 100) / 100 : null,
     avgPhysMs: rs.costN ? Math.round((rs.physAcc / rs.costN) * 100) / 100 : null,
     avgRenderMs: rs.costN ? Math.round((rs.renderAcc / rs.costN) * 100) / 100 : null,
+    // 尖峰归因：最差 20 帧里，多少是阴影重渲帧、其平均帧耗时 vs 非阴影帧
+    spikeShadowN: rs.spikes.filter((s) => s.sh).length,
+    spikeOtherN: rs.spikes.filter((s) => !s.sh).length,
+    spikeShadowMs: avgOf(rs.spikes.filter((s) => s.sh), 'ms'),
+    spikeOtherMs: avgOf(rs.spikes.filter((s) => !s.sh), 'ms'),
+    spikes: rs.spikes.slice().sort((a, b) => b.ms - a.ms), // 降序，最差在前
   };
   _rs = null;
   const ws = _rsWaiters.slice();

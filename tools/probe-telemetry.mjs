@@ -184,6 +184,20 @@ const mainJs = read('src/main.js');
 ok(/_telemetryAutoEnabled\(\)/.test(mainJs), 'main.js 进游戏时读开关决定是否自动采集');
 ok(/_telParam\s*===\s*'0'\s*\?\s*false/.test(mainJs), '?tel=0 强制关优先级最高');
 
+console.log('\n[10] 尖峰归因（最差帧是阴影重渲帧还是别的）');
+const tel = read('src/util/Telemetry.js');
+ok(/SPIKE_KEEP = 20/.test(tel), '尖峰表只留最差 20 帧（payload 增量 <1KB）');
+ok(/if \(ms > 33\.3\) \{[\s\S]{0,200}pushSpike\(rs, \{/.test(tel), '只对卡顿帧(>33ms)做归因');
+// ⚠ 时序易错点：dt 是「上一帧→本帧」间隔，描述的是上一帧耗时；阴影标记在上一帧置位，
+//   比对必须用 _frameNo-1，否则归因整体错位一帧（阴影帧全被记成非阴影帧）。
+ok(/const prev = \(g\._frameNo \|\| 0\) - 1;/.test(tel) && /_shadowRedrawAt === prev/.test(tel),
+  '尖峰归因按上一帧帧号比对（dt 与阴影标记差一帧）');
+ok(/spikeShadowN:\s*rs\.spikes\.filter\(\(s\) => s\.sh\)\.length/.test(tel)
+  && /spikeOtherN:\s*rs\.spikes\.filter\(\(s\) => !s\.sh\)\.length/.test(tel), '汇总阴影/非阴影尖峰帧数');
+ok(/spikeShadowMs:\s*avgOf\(/.test(tel) && /spikeOtherMs:\s*avgOf\(/.test(tel), '汇总两类尖峰的平均帧耗时');
+ok(/_shadowRedrawAt = this\._frameNo/.test(game), 'Game 在置位阴影重渲时记帧号');
+ok(/this\._frameNo = \(this\._frameNo \|\| 0\) \+ 1/.test(game), 'Game 主循环维护帧序号（构造期安全）');
+
 console.log('');
 if (fails) { console.log('✗ 数据采集探针失败 ' + fails + ' 项'); process.exit(1); }
 console.log('✓ 数据采集探针全部通过');
