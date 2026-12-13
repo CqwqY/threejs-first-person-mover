@@ -6,6 +6,7 @@
 //
 // 静默失效护栏：所有累加字段构造期赋初值；切换路径先加后摘；音频播放失败留提示不空 catch。
 import * as THREE from 'three';
+import { Config } from '../config.js';
 
 // 歌曲谱面：由 mp3 真实鼓点（onset 检测）生成，音符落在音乐实际节拍上，不是固定网格。
 // 加歌 = 在 dance-charts.js 的 DANCE_SONGS 里追加一项（并提供对应 mp3）。
@@ -132,6 +133,8 @@ export function createDanceStage(game) {
         <div class="dance-lane" data-lane="0" style="position:relative;flex:1;border-left:1px solid rgba(255,255,255,.25);border-right:1px solid rgba(255,255,255,.25)"></div>
         <div class="dance-lane" data-lane="1" style="position:relative;flex:1;border-left:1px solid rgba(255,255,255,.25);border-right:1px solid rgba(255,255,255,.25)"></div>
         <div class="dance-judge-line" style="position:absolute;bottom:118px;left:0;right:0;height:3px;background:rgba(255,255,255,.75);box-shadow:0 0 12px #6cf"></div>
+        <div class="dance-ring" data-lane="0" style="position:absolute;bottom:110px;left:25%;width:54px;height:54px;margin-left:-27px;border-radius:50%;border:3px solid #ffe08a;opacity:0;pointer-events:none"></div>
+        <div class="dance-ring" data-lane="1" style="position:absolute;bottom:110px;left:75%;width:54px;height:54px;margin-left:-27px;border-radius:50%;border:3px solid #ffe08a;opacity:0;pointer-events:none"></div>
       </div>
       <div class="dance-judge" style="position:absolute;bottom:170px;left:50%;transform:translateX(-50%);font-size:26px;font-weight:800;color:#ffe08a;text-shadow:0 2px 10px #000;opacity:0"></div>
       <div class="dance-btns" style="position:absolute;bottom:26px;left:0;right:0;display:flex;justify-content:space-between;padding:0 8vw">
@@ -148,6 +151,11 @@ export function createDanceStage(game) {
       .dance-lane.flash-good,.dance-btn.flash-good{animation:danceFlashG .34s ease-out}
       @keyframes danceFlashP{0%{background:rgba(255,230,120,.85);box-shadow:0 0 44px rgba(255,230,120,1);filter:brightness(2)}70%{background:rgba(255,230,120,.45);box-shadow:0 0 24px rgba(255,230,120,.7)}100%{background:transparent;box-shadow:none;filter:none}}
       @keyframes danceFlashG{0%{background:rgba(140,220,255,.75);box-shadow:0 0 36px rgba(140,220,255,1);filter:brightness(1.8)}70%{background:rgba(140,220,255,.35);box-shadow:0 0 18px rgba(140,220,255,.6)}100%{background:transparent;box-shadow:none;filter:none}}
+      /* 判定线光圈：命中时从白线处扩散。Perfect 金色、Good 蓝色。scale+opacity 动画自动淡出。 */
+      .dance-ring.ring-perfect{animation:danceRingP .42s ease-out}
+      .dance-ring.ring-good{animation:danceRingG .42s ease-out}
+      @keyframes danceRingP{0%{opacity:1;transform:scale(.35);border-color:#ffe08a;box-shadow:0 0 30px #ffe08a,inset 0 0 18px #ffe08a}100%{opacity:0;transform:scale(1.9);border-color:#ffe08a;box-shadow:0 0 0 #ffe08a}}
+      @keyframes danceRingG{0%{opacity:.95;transform:scale(.35);border-color:#8dcbff;box-shadow:0 0 24px #8dcbff,inset 0 0 14px #8dcbff}100%{opacity:0;transform:scale(1.7);border-color:#8dcbff;box-shadow:0 0 0 #8dcbff}}
     `;
     root.appendChild(style);
     document.body.appendChild(root);
@@ -210,7 +218,7 @@ export function createDanceStage(game) {
       b.style.background = i === idx ? 'rgba(120,220,160,.45)' : 'rgba(0,0,0,.4)';
       b.style.borderColor = i === idx ? '#8f8' : '#fff6';
     });
-    if (playing) start(); // 切歌立即重开
+    if (playing) start(true); // 切歌立即重开；force 绕过幂等守卫
   }
 
   // 按下瞬间就给反馈（不管有没有判定到音符）：轨道+按钮立即亮，这是音游最基本的响应感。
@@ -243,17 +251,20 @@ export function createDanceStage(game) {
     refreshScore();
   }
 
-  // 命中反馈：对应轨道整条 + 按钮亮起再淡出。用 CSS 动画类，重放时先移除再强制 reflow。
+  // 命中反馈：判定线光圈从白线处扩散 + 对应轨道整条/按钮亮起，再淡出。
+  // CSS 动画类，重放时先移除再强制 reflow。
   function flashLane(lane, perfect) {
     if (!ui) return;
     const laneEl = ui.root.querySelector(`.dance-lane[data-lane="${lane}"]`);
     const btn = laneBtns[lane];
+    const ring = ui.root.querySelector(`.dance-ring[data-lane="${lane}"]`);
     const cls = perfect ? 'flash-perfect' : 'flash-good';
-    for (const el of [laneEl, btn]) {
+    const ringCls = perfect ? 'ring-perfect' : 'ring-good';
+    for (const [el, c] of [[laneEl, cls], [btn, cls], [ring, ringCls]]) {
       if (!el) continue;
-      el.classList.remove('flash-perfect', 'flash-good');
+      el.classList.remove('flash-perfect', 'flash-good', 'ring-perfect', 'ring-good');
       void el.offsetWidth; // 强制 reflow，保证连续命中也能重放动画
-      el.classList.add(cls);
+      el.classList.add(c);
     }
   }
 
@@ -265,18 +276,21 @@ export function createDanceStage(game) {
   }
 
   // ---- 开/停 ----
-  function start() {
+  // force=true 供切歌重开：playing 已为 true，绕过幂等守卫，但保留最初 prevThird / 还原骨骼。
+  function start(force) {
     // 幂等守卫：pointerdown + click 兜底可能同一手势触发两次，重复启动会重置分数/双份音乐。
-    if (playing) return;
+    if (playing && !force) return;
+    const restarting = !!force && playing;
     buildUI();
     stopAudio();
+    if (restarting) restoreBones(); // 切歌先把上一次的骨骼姿态还原，重抓时 rest 才正确
     // 清掉残留输入：进入音游前若按着 WASD/摇杆，不清会让角色在音游里继续滑行
     if (g.input && g.input.clearKeys) g.input.clearKeys();
     if (g.input && g.input.setJoystick) g.input.setJoystick(0, 0);
     // ⚠ 若玩家点过画布，指针处于锁定态 → 所有点击都归 canvas，音游按钮收不到（「点不动」真凶之一）。
     //   进入音游必须解锁；退出后玩家再点画布会自动重新锁定，无需主动恢复。
     if (document.exitPointerLock && document.pointerLockElement) document.exitPointerLock();
-    prevThird = !!g.thirdPerson;
+    if (!restarting) prevThird = !!g.thirdPerson; // 切歌不覆盖最初视角，退出才能回原样
     g.thirdPerson = true;
     if (g.playerManager && g.playerManager.setLocalVisible) g.playerManager.setLocalVisible(true);
     document.body.classList.add('dance-active');
@@ -289,12 +303,16 @@ export function createDanceStage(game) {
     // ⚠⚠ dance-charts.js 的 beats 已经是「秒」（由 mp3 真实 onset 检测生成），
     //   绝不能再乘 spb —— 那会把每个音符提前到 0.2~0.6s，判定线与音乐全错位、打不到。
     notes = song.beats.map(([sec, lane]) => ({ t: sec, lane, state: 'idle', el: null }));
+    // 切歌清掉上一首残留在屏幕上的音符（update 首帧会重新按新 notes 摆位，但先清干净更稳）
+    for (const arr of ui.noteEls) for (const el of arr) el.style.display = 'none';
+    update._lastBeat = -1;
+    danceT = 0;
     startAudio();
     startTime = performance.now();
     playing = true;
     grabBones();
     refreshScore();
-    g._toast('跳舞开始：音符到白线时按左/右');
+    g._toast('跳舞开始：' + song.name + ' · 音符到白线时按左/右');
   }
 
   function stop() {
@@ -373,7 +391,8 @@ export function createDanceStage(game) {
       }
       for (; pi < pool.length; pi++) pool[pi].style.display = 'none';
     }
-    // 编舞跟拍
+    // 编舞跟拍（applyCamera 里还会再摆一次：tickPlayerModels 的 Idle 动画在 update 之后跑，
+    //   会把这里的骨骼覆盖掉；applyCamera 在它之后执行，重摆一次才能让编舞真正生效）。
     danceT += dt;
     animateBones(dt, now / spb);
     refreshScore();
@@ -414,6 +433,17 @@ export function createDanceStage(game) {
     const t = (performance.now() - startTime) / 1000;
     const angle = t * 0.35; // 慢速环绕
     const dist = 6.5;
+    // ⚠ 音游走这个相机分支时 Game 跳过了 _thirdPerson（那里才把本地模型摆到 s.x/s.y/s.z）。
+    //   第一人称时模型 visible=false 且停在旧位置 → 不在这里同步，相机就会对着空地转，看不到自己。
+    const local = g.playerManager && g.playerManager.getLocalPlayer && g.playerManager.getLocalPlayer();
+    if (local && local.model) {
+      const size = (g.localPlayer && g.localPlayer.physics && g.localPlayer.physics.sizeScale) || 1;
+      local.model.position.set(s.x, s.y - Config.PLAYER_HEIGHT * size, s.z);
+      local.model.rotation.set(0, s.yaw, 0);
+      local.model.visible = true;
+      // tickPlayerModels 的 Idle 动画每帧会覆盖骨骼；这里在其之后重摆编舞，玩家才真的在跳。
+      animateBones(dt, t / (60 / song.bpm));
+    }
     cam.position.set(
       s.x + Math.sin(angle) * dist,
       s.y + 1.6 + Math.sin(t * 0.7) * 0.3,

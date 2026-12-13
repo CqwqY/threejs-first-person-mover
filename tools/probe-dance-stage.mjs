@@ -73,7 +73,21 @@ ok(/setGate\(fn\)/.test(input) && /this\._gate && this\._gate\(\)/.test(input), 
 ok(/input\.setGate/.test(game) && /_danceStage\.isPlaying\(\)/.test(game), 'Game 给 Input 装闸门');
 ok(/跳舞 \(F\)/.test(game) && /_danceStage\.isNear[\s\S]{0,200}_danceStage\.start\(\)/.test(game), 'F 键靠近舞台直接开始跳舞');
 ok(/el\.addEventListener\('click'[\s\S]{0,180}_danceStage\.start\(\)/.test(game), '入口按钮 pointerdown+click 双绑定（WebView 不派发 pointerdown 也能进）');
-ok(/function start\(\) \{\s*\/\/[\s\S]{0,80}if \(playing\) return;/.test(stage), 'start 幂等守卫（双触发不重置分数/不双份音乐）');
+ok(/function start\(force\)/.test(stage) && /if \(playing && !force\) return;/.test(stage), 'start 幂等守卫（双触发不重置分数/不双份音乐）');
+// 切歌：selectSong 用 force 绕过守卫，且不覆盖最初 prevThird（否则退出回不到原视角）
+ok(/if \(playing\) start\(true\); \/\/ 切歌立即重开/.test(stage), '选曲调用 start(true) 切歌重开');
+ok(/if \(!restarting\) prevThird = !!g\.thirdPerson/.test(stage), '切歌不覆盖最初 prevThird');
+ok(/if \(restarting\) restoreBones\(\)/.test(stage), '切歌先还原骨骼再重抓（rest 正确）');
+// 判定线光圈：命中时从白线扩散，Perfect 金/Good 蓝
+ok(/class="dance-ring"/.test(stage) && /dance-ring.ring-perfect\{animation:danceRingP/.test(stage)
+  && /@keyframes danceRingP/.test(stage), '判定线光圈元素 + 扩散动画');
+ok(/ringCls = perfect \? 'ring-perfect' : 'ring-good'/.test(stage)
+  && /\[ring, ringCls\]/.test(stage), 'flashLane 同时触发判定线光圈');
+// 看不到自己：applyCamera 必须把本地模型摆到 localState 坐标（Game 跳过 _thirdPerson）
+ok(/import \{ Config \} from '..\/config\.js'/.test(stage), 'DanceStage 引入 Config（模型对地高度）');
+ok(/local\.model\.position\.set\(s\.x, s\.y - Config\.PLAYER_HEIGHT \* size, s\.z\)/.test(stage)
+  && /local\.model\.visible = true/.test(stage), 'applyCamera 摆正本地模型位置并强制可见（看得到自己）');
+ok(/animateBones\(dt, t \/ \(60 \/ song\.bpm\)\)/.test(stage), 'applyCamera 在 tickPlayerModels 之后重摆编舞（不被 Idle 覆盖）');
 ok(/exitPointerLock\(\)/.test(game.slice(game.indexOf('_createDanceHint'), game.indexOf('_updateDanceHint'))), '入口点击兜底解锁指针（锁定态按钮收不到点击）');
 // 5) Game 接入
 ok(/createDanceStage\(this\)/.test(game) && /this\._danceStage\.start\(\)/.test(game), 'Game 创建舞台 + 按钮触发');
