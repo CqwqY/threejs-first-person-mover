@@ -409,6 +409,7 @@ export class Game {
       })
       .then(() => this._precompileShaders())   // 预编译材质变体，灭掉首帧重编译冻结（在加载屏期间执行）
       .then(() => { this._collectFishPonds(); })   // GLB 加载完 → 登记钓鱼池
+      .then(() => { if (this._tpParam) this._teleportLocal(+this._tpParam[1], 0, +this._tpParam[2]); })  // 调试直达
       .then(() => { if (this.mapIndex && this.mapIndex.invalidateBake) this.mapIndex.invalidateBake(); }) // GLB 异步加载完 → 重烘焙俯瞰图（只一次）
       .catch((e) => { console.warn('[Game] 场景优化失败（保持原样）:', e); });
 
@@ -2478,11 +2479,8 @@ export class Game {
           this.localState.x = msg.spawn.x;
           this.localState.z = msg.spawn.z;
           this.localState.yaw = msg.spawn.yaw;
-          // 调试直达：?tp=x,z 进场后瞬移到指定坐标（仅本机验证用，正常玩家不带此参数）
-          {
-            const m = /[?&]tp=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/.exec(String(location.search || ''));
-            if (m) { this.localState.x = +m[1]; this.localState.z = +m[2]; }
-          }
+          // 调试直达：?tp=x,z 场景就绪后瞬移到指定坐标（仅本机验证用，正常玩家不带此参数）
+          this._tpParam = /[?&]tp=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/.exec(String(location.search || ''));
           this._placed = true;
           this._markTeleport();
         }
