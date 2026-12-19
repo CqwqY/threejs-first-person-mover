@@ -102,10 +102,16 @@ export function optimizeLoadedModel(gltf, url) {
     if (gltf.animations && gltf.animations.length) return null; // ① 动画模型：不合并
     const before = countMeshes(scene);
     if (before < 8) return null; // 网格太少，合并收益抵不上开销
-    const st = mergeStaticMeshes(scene);
+    // 大模型（整栋楼）按 16m 空间格切块合并：整栋合一批 = 包围盒整栋楼，视锥剔除对楼内部失效，
+    // 背后/被挡的三角形照样全提交 + 全着色（overdraw）。切块后视野外的格整块剔除。
+    // 对角线 < 40m 的小模型不切（切了只会多出 draw call，没有剔除收益）。
+    scene.updateMatrixWorld(true);
+    const bb = new THREE.Box3().setFromObject(scene);
+    const diag = bb.isEmpty() ? 0 : bb.min.distanceTo(bb.max);
+    const st = mergeStaticMeshes(scene, diag > 40 ? { cell: 16 } : undefined);
     if (st.after < st.before) {
       console.info('[AssetLoader] ' + (url || 'model') + ' 网格合并 ' + st.before + ' → ' + st.after +
-        '（' + st.mergedGroups + ' 批；主渲染 + 阴影贴图两趟各少 ' + (st.before - st.after) + ' 次 draw call）');
+        '（' + st.mergedGroups + ' 批' + (diag > 40 ? '，16m 空间格' : '') + '；主渲染 + 阴影贴图两趟各少 ' + (st.before - st.after) + ' 次 draw call）');
     }
     return st;
   } catch (e) {

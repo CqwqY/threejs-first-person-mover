@@ -40,6 +40,9 @@ const HOLE_DEPTH = 1.2;
 // 本次构建的「模型加载」Promise 列表（不含 trimesh 烘焙）——
 // optimizeEditorScene 要等它们全都 settle 才能做跨物件合并。
 let _pendingLoads = [];
+// 本次构建的 trimesh 烘焙 Promise 列表：加载屏**不等**它（分片烘焙、进游戏后烘完即可），
+// 但 optimizeEditorScene 登记 LOD 前要等它 —— 决定 complex 楼能否被远处隐藏（__bakeDone）。
+let _pendingBakes = [];
 // 构建代数：异步 trimesh 烘焙是「先返回、后回调」的，
 // 回调里必须校验代数，避免上一份场景的烘焙结果被 push 进重建后的碰撞体数组。
 let _buildGen = 0;
@@ -185,6 +188,7 @@ export function buildEditorBuildings(scene, roots, dataOverride, outColliders) {
   clearShadowBudgets(); // 同理：上一轮的阴影名额登记全部作废（旧灯会被 disposeLight 逐个注销，这里先兜底防漏）
   const gen = ++_buildGen; // 本次构建代数（异步烘焙回调据此丢弃过期结果）
   _pendingLoads = [];  // 本次构建的模型加载 Promise（供 optimizeEditorScene 等待「都加载完」）
+  _pendingBakes = [];  // 本次构建的 trimesh 烘焙 Promise（供 LOD 登记前等待）
   let data = dataOverride || editorMapData || {};
   // 兼容旧格式：纯数组（仅含 placed）
   if (Array.isArray(data)) data = { scenery: [], placed: data };
@@ -298,15 +302,21 @@ export function buildEditorBuildings(scene, roots, dataOverride, outColliders) {
       : '';
     const bakeComplex = () => {
       holder.updateMatrixWorld(true);
-      bakeTriMeshAsync(holder, { key: bakeKey })
+      const p = bakeTriMeshAsync(holder, { key: bakeKey })
         .then((tm) => {
           // 场景已重建 → 丢弃过期结果（否则上一份场景的碰撞体会混进新场景）
           if (gen !== _buildGen) return;
           if (tm && tm.triCount > 0) colliders.push(tm);
+          // 烘焙完成 → 解禁 LOD 隐藏。noHide 的唯一理由是「烘焙要读可见的渲染网格」，
+          // 烘完就没有这个依赖了；继续 noHide = 这栋楼在 300 米外也永远全细节渲染。
+          holder.userData.__bakeDone = true;
         })
         // ⚠ 这里曾经是 .catch(() => {})：2026-10-05 那次「碰撞全没了、控制台却不报错」就是它干的 ——
         //    回调里一个 ReferenceError 被静默吞掉，碰撞体永远 push 不进去。现在必须打日志。
         .catch((e) => { console.error('[EditorBuildings] trimesh 烘焙失败:', e); });
+      // ⚠ 不进 _pendingLoads：加载屏不等它（烘焙分片让出主线程，进游戏后再烘完也不影响游玩）。
+      //   LOD 登记处（optimizeEditorScene）单独等这些 Promise，以决定该楼能否被远处隐藏。
+      _pendingBakes.push(p);
     };
 
     // 模型加载完成后的统一处理：合并静态子网格 → 开阴影 → 按需烘焙 trimesh
@@ -356,6 +366,11 @@ export function buildEditorBuildings(scene, roots, dataOverride, outColliders) {
         m.traverse((o) => { if (o.isMesh) o.frustumCulled = false; });
       }
       const lightmaps = (it.lightmaps && it.lightmaps.length) ? it.lightmaps : null;
+      // 是否真的会套用烘焙光照图：只有烘焙功能开着（默认关，?bake=1 才开）才算。
+      // ⚠ 以前只看存档里有没有 lightmaps 字段 → 游戏端烘焙明明是关的（图根本不贴），
+      //   却因为字段存在就跳过 EditorBuildings 层合并 + 跨物件合并：行政楼/111 这种大模型
+      //   只剩「不合并」的坏处，一点光照收益都没有。
+      const useBake = !!lightmaps && bakeFeatureEnabled();
       // ⚠ 烘焙过的物体：绝不做跨子网格合并 —— 合并会把网格名改掉，烘焙按「网格名」存的 key 就对不上了。
       //   保留原始网格结构，烘焙结果才能按名套回；同时静态体改走 lightMap（关第 1 层、收实时太阳）。
       // ⚠ builtin 交互摆件：**只合并运行时不单独操作的那部分网格**。
@@ -368,7 +383,7 @@ export function buildEditorBuildings(scene, roots, dataOverride, outColliders) {
       //   ⚠ 钓鱼池是 GLB（water 子节点按名字找，不是引用）：整件不动。
       const isInteractiveBuiltin = /^builtin:(hydrant|trashbin|trampoline|desk|vending|securitycam|monitor|swing|seesaw|merry|hammock|fountain|firework|portal|fishpond|arcade|chess|sled|dance|lift)$/.test(it.url || '');
       const isFishPondGlb = /\/fishpond\.glb(\?|$)/.test(it.url || '');   // 钓鱼池：运行时要找 water 子节点，不能合并
-      const doMerge = !lightmaps && !isFishPondGlb;
+      const doMerge = !useBake && !isFishPondGlb;
       if (doMerge) {
         // 交互 builtin：收集 userData（任意层级）里引用到的 Object3D，合并时原样保留
         let keep = null;
@@ -394,10 +409,10 @@ export function buildEditorBuildings(scene, roots, dataOverride, outColliders) {
       // 交互 builtin 仍不参与**跨物件**合并：keep 的那些 mesh 留在各自 holder 里，
       // 跨物件合并按材质分组时会把不同实例的同材质 mesh 并走，holder 内结构就乱了。
       holder.userData.__batchable = !isComplex && doMerge && !isInteractiveBuiltin;
-      if (isComplex) bakeComplex();
+      if (isComplex) { holder.userData.__complex = true; bakeComplex(); }
       // 光照烘焙分层：默认开第 1 层（受太阳实时照）；下面若带烘焙结果则关掉第 1 层改走 lightMap。
       enableDynamicLighting(holder);
-      if (bakeFeatureEnabled() && lightmaps) {
+      if (useBake) {
         applyBakedLightmapsToMeshes(collectBakeableMeshes(holder), lightmaps)
           .then(() => markBakedLayers(holder))
           .catch((e) => console.error('[EditorBuildings] 烘焙光照应用失败（退回实时太阳）:', e));
@@ -825,14 +840,22 @@ export async function optimizeEditorScene(scene) {
   } catch (e) {
     console.warn('[EditorBuildings] 场景合并失败（保持原样）:', e);
   }
+  // 等 trimesh 烘焙完成：登记 LOD 时要据此决定 complex 楼能不能被远处隐藏。
+  // 烘焙失败/超时也不能卡住场景优化 —— 用 allSettled 语义，等它们全部落地（无论成败）。
+  try {
+    const bakes = _pendingBakes.slice();
+    if (bakes.length) await Promise.all(bakes.map((p) => (p && p.catch) ? p.catch(() => {}) : p));
+  } catch (e) { /* 上面已逐个 catch，这里只是兜底 */ }
   for (const h of _addedHolders) {
     if (!h.parent) continue;
     if (h.name === 'scene-batches') {
       for (const b of h.children) registerLodTarget(b);
     } else {
       // ⚠ complex 碰撞（trimesh）的物件：碰撞是从**渲染网格**烘出来的，而烘焙会跳过不可见网格
-      //   （trimesh.js: `if (!isVisible(o)) return;`）→ 这类对象只许关投影，**绝不许隐藏**。
-      const noHide = h.userData && h.userData.__batchable === false;
+      //   （trimesh.js: `if (!isVisible(o)) return;`）→ 烘焙**没完成前**只许关投影、不许隐藏。
+      //   烘焙完成（__bakeDone）后这个依赖就没了 → 允许远处隐藏，否则这栋楼 300 米外也全细节渲染。
+      //   交互 builtin（__batchable=false 但不是 complex）本来就允许隐藏。
+      const noHide = !!(h.userData && h.userData.__complex && !h.userData.__bakeDone);
       registerLodTarget(h, { noHide });
     }
   }

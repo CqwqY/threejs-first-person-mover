@@ -183,8 +183,37 @@ export function planBatches(list, material, normalize) {
   return batches;
 }
 
+// 几何在自身局部空间里的最长边（包围盒，已缓存则直接用）
+function _maxExtent(geo) {
+  if (!geo.boundingBox) geo.computeBoundingBox();
+  const bb = geo.boundingBox;
+  if (!bb) return 0;
+  return Math.max(bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z);
+}
+
+// 矩阵里最大的缩放分量（列向量长度），用于把局部尺寸换算成世界尺寸
+const _sv = new THREE.Vector3();
+function _maxScale(m) {
+  const sx = _sv.setFromMatrixColumn(m, 0).length();
+  const sy = _sv.setFromMatrixColumn(m, 1).length();
+  const sz = _sv.setFromMatrixColumn(m, 2).length();
+  return Math.max(sx, sy, sz);
+}
+
+// mesh 中心（相对 root 局部空间）所在的空间格键：floor(x/cell)_floor(y/cell)_floor(z/cell)。
+// 用几何包围盒中心而不是节点原点：导出模型里节点原点常在世界原点、顶点却偏到很远。
+function _cellKey(mesh, cell, toRoot, out) {
+  if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+  const bb = mesh.geometry.boundingBox;
+  if (!bb) return '0_0_0';
+  out.set((bb.min.x + bb.max.x) / 2, (bb.min.y + bb.max.y) / 2, (bb.min.z + bb.max.z) / 2);
+  // 局部 → 世界 → root 局部（与下面合并用的 rel 同一空间，格子划分才与烘焙后的几何一致）
+  out.applyMatrix4(mesh.matrixWorld).applyMatrix4(toRoot);
+  return Math.floor(out.x / cell) + '_' + Math.floor(out.y / cell) + '_' + Math.floor(out.z / cell);
+}
+
 // 把 root 下的静态子网格按「几何布局 + 材质外观」合并，返回 { before, after, mergedGroups } 供日志。
-// opts: { minMeshes? = 8, pruneEmpty? = true, normalizeAttributes? = true }
+// opts: { minMeshes? = 8, pruneEmpty? = true, normalizeAttributes? = true, keep?: Set<Object3D>, cell?: number }
 export function mergeStaticMeshes(root, opts = {}) {
   const minMeshes = Number.isFinite(opts.minMeshes) ? opts.minMeshes : 8;
   const pruneEmpty = opts.pruneEmpty !== false;
@@ -209,7 +238,14 @@ export function mergeStaticMeshes(root, opts = {}) {
 
   // 先按「材质外观」分组（同一材质下再按几何属性布局分批）
   const keep = opts.keep || null; // 调用方指定「绝不能被合并」的 mesh（运行时要单独操作它的）
-  const matGroups = new Map(); // matSig -> { material, list: [mesh] }
+  // 按空间格切块（米；0 = 不切，整模型合成一批）。
+  // 为什么大模型必须切：整栋楼合成 1 个 mesh 后包围盒 = 整栋楼，**视锥剔除对它内部完全失效** ——
+  //   站在楼北侧，南侧/内部/背后的几万个三角形照样全部提交、像素照样着色再被深度测试丢弃（overdraw）。
+  //   切成 16m 格后每格一个独立包围盒：视野外的格整块剔除，early-Z 命中率也更高（同格三角形空间上相邻）。
+  //   draw call 从 7 升到几十，仍远低于合并前的几百；而像素侧省下的是「整栋楼 × 遮挡层数」的无效着色。
+  const cellSize = Number.isFinite(opts.cell) && opts.cell > 0 ? opts.cell : 0;
+  const _c = new THREE.Vector3();
+  const matGroups = new Map(); // matSig(+#cell) -> { material, list: [mesh] }
   for (const o of meshes) {
     // 不能合并的：骨骼/morph 网格（几何会随动画变）、材质数组网格（各部分要各自渲染）。
     // 注意**不要**按 geometry.groups 跳过：three 里只有「材质是数组」时才会按 group 分开提交，
@@ -218,16 +254,24 @@ export function mergeStaticMeshes(root, opts = {}) {
     if (o.isSkinnedMesh || (o.morphTargetInfluences && o.morphTargetInfluences.length)) continue;
     if (Array.isArray(o.material)) continue;
     if (keep && keep.has(o)) continue;
-    const ms = materialSigKey(o.material);
+    let ck = '';
+    if (cellSize) {
+      // 大件（楼板/整面墙：任一边 > 1.5 格）不进合并：它们本来 1 个 mesh = 1 次 draw call，
+      // 自身包围盒就能被视锥剔除；硬并进格子反而把格子包围盒撑成整栋楼，切块就没意义了。
+      // 尺寸要算上节点的缩放（几何是局部空间的，烘进 root 后才是真实大小）。
+      if (_maxExtent(o.geometry) * _maxScale(o.matrixWorld) > cellSize * 1.5) continue;
+      ck = _cellKey(o, cellSize, toRoot, _c);
+    }
+    const ms = materialSigKey(o.material) + (ck ? '#' + ck : '');
     let mg = matGroups.get(ms);
-    if (!mg) { mg = { material: o.material, list: [] }; matGroups.set(ms, mg); }
+    if (!mg) { mg = { material: o.material, list: [], cellKey: ck, seq: 0 }; matGroups.set(ms, mg); }
     mg.list.push(o);
   }
 
   // 分批（含「属性归一化」）：见 planBatches
   const batches = [];
   for (const mg of matGroups.values()) {
-    for (const b of planBatches(mg.list, mg.material, normalize)) batches.push({ material: mg.material, members: b });
+    for (const b of planBatches(mg.list, mg.material, normalize)) batches.push({ material: mg.material, members: b, cellKey: mg.cellKey });
   }
 
   let mergedGroups = 0;
@@ -263,7 +307,10 @@ export function mergeStaticMeshes(root, opts = {}) {
     }
 
     const mesh = new THREE.Mesh(merged, grp.material);
-    mesh.name = (grp.material && grp.material.name) ? 'merged-' + grp.material.name : 'merged';
+    // 名字：切格时带格子键 + 序号（同材质会有多个合并网格，名字必须唯一）；
+    // 不切格时保持原命名（光照图存档按「merged-材质名」匹配，不能改）
+    const base = (grp.material && grp.material.name) ? 'merged-' + grp.material.name : 'merged';
+    mesh.name = grp.cellKey ? base + '@' + grp.cellKey + '#' + mergedGroups : base;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     root.add(mesh); // 几何已烘到 root 局部空间，所以直接挂在 root 下、保持单位变换
