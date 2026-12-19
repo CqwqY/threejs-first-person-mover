@@ -1,64 +1,58 @@
-// 搏鱼 UI：屏幕右侧竖向张力条 + 鱼图标 + 进度条。
-// 由 FamilyFun 通过 ui.fight() / ui.update() / ui.hide() 驱动。DOM 实现，移动端自适应。
-export function createFishFightUI() {
-  let root = null, track, zone, marker, fishIcon, progEl, progInner, label, nameEl;
+// 搏鱼 UI（连点收线）：屏幕下方一条进度条 + 一个大按钮「收线」。
+// 电脑：连点 F 或鼠标左键；手机：点按钮。鱼挣扎时进度条闪红 + 按钮抖一下。
+// 由 FamilyFun 通过 ui.fight() / ui.update(st) / ui.jerk() / ui.hide() 驱动。
+export function createFishFightUI({ onTap } = {}) {
+  let root = null, progEl, progInner, fillEl, btn, nameEl, tipEl;
   let visible = false;
+  let lastProg = -1, lastReel = null;
 
   function build() {
     if (root) return;
     root = document.createElement('div');
     root.id = 'fish-fight';
     root.style.cssText =
-      'position:fixed;right:calc(env(safe-area-inset-right,0px) + 22px);top:50%;transform:translateY(-50%);' +
-      'z-index:9600;display:none;pointer-events:none;font:14px/1.4 system-ui,"Microsoft YaHei",sans-serif;color:#fff;' +
-      'text-shadow:0 1px 3px rgba(0,0,0,.8);';
-    // 竖向张力条：高 260px，宽 30px
-    track = document.createElement('div');
-    track.style.cssText =
-      'position:relative;width:30px;height:260px;border-radius:15px;background:rgba(0,0,0,.55);' +
-      'box-shadow:0 0 0 2px rgba(255,255,255,.35),inset 0 0 12px rgba(0,0,0,.6);overflow:hidden;';
-    // 有效区（跟随鱼图标）
-    zone = document.createElement('div');
-    zone.style.cssText =
-      'position:absolute;left:0;right:0;background:linear-gradient(180deg,rgba(80,220,120,.25),rgba(80,220,120,.55),rgba(80,220,120,.25));' +
-      'border-top:2px solid rgba(120,255,160,.9);border-bottom:2px solid rgba(120,255,160,.9);box-sizing:border-box;';
-    // 鱼图标
-    fishIcon = document.createElement('div');
-    fishIcon.textContent = '鱼';
-    fishIcon.style.cssText =
-      'position:absolute;left:50%;transform:translate(-50%,50%);font-size:13px;font-weight:700;color:#c8f7d0;';
-    // 张力指针（横线）
-    marker = document.createElement('div');
-    marker.style.cssText =
-      'position:absolute;left:-6px;right:-6px;height:4px;border-radius:2px;background:#ffd54a;' +
-      'box-shadow:0 0 8px rgba(255,213,74,.9);';
-    track.appendChild(zone);
-    track.appendChild(fishIcon);
-    track.appendChild(marker);
-
-    // 进度条（竖条右侧，竖向）
+      'position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 96px);transform:translateX(-50%);' +
+      'z-index:9600;display:none;font:14px/1.4 system-ui,"Microsoft YaHei",sans-serif;color:#fff;' +
+      'text-shadow:0 1px 3px rgba(0,0,0,.8);text-align:center;width:min(360px,78vw);pointer-events:none;';
+    nameEl = document.createElement('div');
+    nameEl.style.cssText = 'font-weight:700;font-size:16px;margin-bottom:6px;';
+    tipEl = document.createElement('div');
+    tipEl.style.cssText = 'font-size:12px;opacity:.9;margin-bottom:6px;';
+    tipEl.textContent = '连点收线 · 鱼挣扎时张力会掉';
     progEl = document.createElement('div');
     progEl.style.cssText =
-      'position:absolute;left:40px;top:0;width:10px;height:260px;border-radius:5px;background:rgba(0,0,0,.55);' +
-      'box-shadow:0 0 0 2px rgba(255,255,255,.35);overflow:hidden;';
+      'position:relative;height:22px;border-radius:11px;background:rgba(0,0,0,.55);overflow:hidden;' +
+      'box-shadow:0 0 0 2px rgba(255,255,255,.35);';
     progInner = document.createElement('div');
     progInner.style.cssText =
-      'position:absolute;left:0;right:0;bottom:0;height:100%;background:linear-gradient(0deg,#4fc3f7,#29b6f6);' +
-      'transform-origin:bottom;transform:scaleY(.5);border-radius:5px;';
+      'position:absolute;left:0;top:0;bottom:0;width:100%;transform-origin:left;transform:scaleX(.35);' +
+      'background:linear-gradient(90deg,#29b6f6,#4fc3f7);border-radius:11px;transition:background .12s;';
+    // 张力指示：进度条下沿一条细黄线，长度 = 张力
+    fillEl = document.createElement('div');
+    fillEl.style.cssText =
+      'position:absolute;left:0;bottom:0;height:4px;width:100%;transform-origin:left;transform:scaleX(0);' +
+      'background:#ffd54a;box-shadow:0 0 6px rgba(255,213,74,.9);';
     progEl.appendChild(progInner);
-
-    // 顶部：鱼名 + 提示
-    nameEl = document.createElement('div');
-    nameEl.style.cssText = 'position:absolute;left:-30px;right:-50px;bottom:calc(100% + 10px);text-align:center;font-weight:700;font-size:15px;white-space:nowrap;';
-    label = document.createElement('div');
-    label.style.cssText = 'position:absolute;left:-30px;right:-50px;top:calc(100% + 10px);text-align:center;font-size:12px;opacity:.9;white-space:nowrap;';
-    label.textContent = '按住 F / 鼠标左键';
-
-    root.appendChild(track);
-    root.appendChild(progEl);
+    progEl.appendChild(fillEl);
+    btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = '收线';
+    btn.style.cssText =
+      'margin-top:10px;padding:14px 0;width:100%;font:700 18px system-ui,"Microsoft YaHei",sans-serif;color:#fff;' +
+      'background:linear-gradient(180deg,#e53935,#c62828);border:2px solid #fff;border-radius:14px;' +
+      'box-shadow:0 4px 14px rgba(0,0,0,.45);cursor:pointer;pointer-events:auto;touch-action:manipulation;' +
+      'user-select:none;-webkit-user-select:none;transition:transform .06s;';
+    btn.addEventListener('pointerdown', (e) => { e.preventDefault(); if (onTap) onTap(); pulse(); });
     root.appendChild(nameEl);
-    root.appendChild(label);
+    root.appendChild(tipEl);
+    root.appendChild(progEl);
+    root.appendChild(btn);
     document.body.appendChild(root);
+  }
+
+  function pulse() {
+    btn.style.transform = 'scale(.96)';
+    setTimeout(() => { btn.style.transform = ''; }, 60);
   }
 
   function fight(opts) {
@@ -66,35 +60,35 @@ export function createFishFightUI() {
     const fish = opts.fish || {};
     nameEl.textContent = fish.name || '鱼';
     nameEl.style.color = fish.color ? '#' + fish.color.toString(16).padStart(6, '0') : '#fff';
-    setZone(opts.zoneW || 0.22);
-    progInner.style.transform = 'scaleY(.5)';
-    marker.style.bottom = '50%';
-    fishIcon.style.bottom = '50%';
+    progInner.style.transform = 'scaleX(.35)';
+    progInner.style.background = 'linear-gradient(90deg,#29b6f6,#4fc3f7)';
+    fillEl.style.transform = 'scaleX(0)';
+    lastProg = -1; lastReel = null;
     root.style.display = 'block';
     visible = true;
   }
 
-  function setZone(w) {
-    const h = Math.max(0.06, Math.min(0.6, w)) * 260;
-    zone.style.height = h + 'px';
-    zone.style.marginBottom = (-h / 2) + 'px';
-    zone.style.transform = 'translateY(50%)';
-    zone.style.bottom = '50%';
+  // st = { tension, prog, reeling, jerk }
+  function update(st) {
+    if (!visible) return;
+    const p = Math.max(0, Math.min(1, st.prog));
+    if (Math.abs(p - lastProg) > 0.004) { progInner.style.transform = 'scaleX(' + p + ')'; lastProg = p; }
+    fillEl.style.transform = 'scaleX(' + Math.max(0, Math.min(1, st.tension)) + ')';
+    if (st.reeling !== lastReel) {
+      progInner.style.background = st.reeling
+        ? 'linear-gradient(90deg,#29b6f6,#4fc3f7)'
+        : 'linear-gradient(90deg,#ef5350,#e57373)';
+      lastReel = st.reeling;
+    }
   }
 
-  // f = { tension, fishPos, prog, inZone, zoneW }
-  function update(f) {
+  function jerk() {
     if (!visible) return;
-    const fp = Math.max(0, Math.min(1, f.fishPos));
-    const tn = Math.max(0, Math.min(1, f.tension));
-    fishIcon.style.bottom = (fp * 100) + '%';
-    zone.style.bottom = (fp * 100) + '%';
-    marker.style.bottom = (tn * 100) + '%';
-    marker.style.background = f.inZone ? '#80e8a0' : '#ffd54a';
-    progInner.style.transform = 'scaleY(' + Math.max(0, Math.min(1, f.prog)) + ')';
-    progInner.style.background = f.inZone
-      ? 'linear-gradient(0deg,#4fc3f7,#29b6f6)'
-      : 'linear-gradient(0deg,#ef5350,#e57373)';
+    progEl.style.boxShadow = '0 0 0 3px #ff5252';
+    btn.style.transform = 'translateX(-6px)';
+    setTimeout(() => { btn.style.transform = 'translateX(6px)'; }, 50);
+    setTimeout(() => { btn.style.transform = ''; }, 100);
+    setTimeout(() => { progEl.style.boxShadow = '0 0 0 2px rgba(255,255,255,.35)'; }, 350);
   }
 
   function hide() {
@@ -103,5 +97,5 @@ export function createFishFightUI() {
     visible = false;
   }
 
-  return { fight, update, hide };
+  return { fight, update, jerk, hide };
 }

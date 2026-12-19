@@ -545,9 +545,8 @@ export class Game {
       },
       onLockInput: (on) => { this._fishLock = on; },   // 钓鱼中锁移动：Input gate 读这个
       onProgress: (r) => this._setFishBar(r),
-      ui: this._fishUI = createFishFightUI(),
+      ui: this._fishUI = createFishFightUI({ onTap: () => { if (this.familyFun) this.familyFun.tap(); } }),
       fish: Fishing,
-      isDown: (code) => (code === 'KeyF' ? !!this._fishHold : code === 'Mouse0' ? !!this._fishMouseHold : false),
     });
     // 钓鱼 HUD：等级 / 经验条 / 渔具店按钮（常驻右上，靠近池边显示）
     this._fishHud = this._buildFishHud();
@@ -866,8 +865,8 @@ export class Game {
       if (this._danceStage && this._danceStage.isPlaying()) { this._danceStage.onKey(e); return; }
       if (e.code !== Config.INTERACT_KEY) return;
       if (isEditableTarget(document.activeElement)) return;
-      this._fishHold = true;
       if (e.repeat) return;
+      if (this.familyFun && this.familyFun.tap()) return;   // 搏鱼连点
       // 靠近舞台时 F = 开始跳舞（与「跳舞 (F)」按钮同义，不占场景互动）
       if (this._danceStage && this._danceStage.isNear(this.localState.x, this.localState.z)
         && !this._soul && !this._dead && !this._combat) {
@@ -879,12 +878,10 @@ export class Game {
       this._interactKey(); // 候选还没准备好时退回旧分派（首帧兜底）
     });
     // 鼠标左键按住状态：钓鱼搏鱼也接受鼠标左键（Input gate 期间 _keys 被清空，这里独立记）
-    window.addEventListener('mousedown', (e) => { if (e.button === 0) this._fishMouseHold = true; });
-    window.addEventListener('mouseup', (e) => { if (e.button === 0) this._fishMouseHold = false; });
+    window.addEventListener('mousedown', (e) => { if (e.button === 0 && this.familyFun) this.familyFun.tap(); });
     // F 松开：蓄力未满就取消（满了在 update 里已自动扣分并清零）
     window.addEventListener('keyup', (e) => {
       if (e.code !== Config.INTERACT_KEY) return;
-      this._fishHold = false;
       if (this._fineCharging) this._cancelFineCharge();
     });
     // ---- 玩家聊天：PC 按 T 开输入框，手机点左下角的「聊」按钮 ----

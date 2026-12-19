@@ -20,10 +20,14 @@ const BITE_MAX = 4000;      // 咬钩最长等待
 const BITE_WINDOW = 1300;   // 咬钩后可拉竿的窗口
 const WATER_Y = 0.42;       // 水面局部高度（与 Blender 模型一致）
 const WATER_R = 1.55;       // 水面半径
-const PULL_UP = 1.25;       // 按住时张力上升速度（条/s）
-const PULL_DOWN = 0.85;     // 松开时张力下降速度
-const PROG_WIN = 0.55;      // 在有效区时进度涨速（条/s）
-const PROG_LOSE = 0.38;     // 不在有效区时进度掉速
+// 连点模式：每点一下张力 +TAP_GAIN，自然衰减 TAP_DECAY/s；张力 ≥ TAP_KEEP 视为「收线中」进度涨，否则掉。
+// 鱼按难度周期性挣扎：挣扎瞬间张力 -JERK_CUT 并抖动画面提示。手机端点大按钮 = 同一次点击。
+const TAP_GAIN = 0.22;      // 每点一下张力涨多少
+const TAP_DECAY = 0.42;     // 张力自然衰减（条/s）
+const TAP_KEEP = 0.45;      // 张力高于此值进度才涨
+const TAP_WIN = 0.42;       // 收线中进度涨速（条/s，×线轮）
+const TAP_LOSE = 0.30;      // 未收线进度掉速（条/s，×鱼难度）
+const JERK_CUT = 0.30;      // 鱼挣扎一次砍掉的张力
 
 const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
@@ -37,7 +41,6 @@ export function createFamilyFun(opts = {}) {
     getFishPonds = () => [],   // 返回钓鱼池 holder 数组
     ui = null,                 // { fight(opts), update(f), hide() } 搏鱼 UI
     fish = null,               // Fishing 模块注入：{ loadState, saveState, addXp, dexAdd }
-    isDown = () => false,      // (code) => bool 读按键（绕过 Input gate）
   } = opts;
 
   const state = new Map();   // toyId -> { owner, ... }
@@ -45,10 +48,9 @@ export function createFamilyFun(opts = {}) {
   let hint = '';
   let locked = false;
   let phase = 'idle';        // idle | wait | bite | fight
-  let tension = 0;           // 0~1 张力
-  let fishPos = 0.5;         // 0~1 鱼图标位置
-  let fishDir = 1;
-  let fishTimer = 0;
+  let tension = 0;           // 0~1 张力（连点涨、自然衰减）
+  let jerkAt = 0;            // 下次挣扎时间（performance.now）
+  let jerkFlash = 0;         // 挣扎闪烁计时（秒）
   let prog = 0.5;            // 0~1 进度（0 跑鱼，1 钓到）
   let curFish = null;        // 当前搏的鱼
   let fp = null;             // fightParams 缓存
@@ -140,7 +142,8 @@ export function createFamilyFun(opts = {}) {
     if (!_stCache) _stCache = fish ? fish.loadState(account()) : null;
     return _stCache || { level: 1, xp: 0, rod: 0, reel: 0, baitLeft: 0, baitMul: 1, total: 0, dex: {} };
   }
-  function holding() { return isDown('KeyF') || isDown('Mouse0'); }
+  // 连点：每次「按下」调一次（Game 的 keydown / mousedown 转发）。返回是否处于搏鱼中。
+  function tap() { if (phase === 'fight') { tension = Math.min(1, tension + TAP_GAIN); return true; } return false; }
   function waitMs() {
     const f = fightParams(fishState(), null);
     return (BITE_MIN + Math.random() * (BITE_MAX - BITE_MIN)) * f.biteMul;
@@ -157,7 +160,7 @@ export function createFamilyFun(opts = {}) {
     if (active) {
       if (phase === 'bite') startFight();
       else if (phase === 'wait') stopFishing('收竿');
-      return true;
+      return true;   // fight 阶段的点击走 tap()
     }
     const h = nearestPond();
     if (!h) return false;
@@ -205,12 +208,12 @@ export function createFamilyFun(opts = {}) {
     const s = stOf(active.holder, {});
     s.biting = false;
     phase = 'fight';
-    tension = 0.5; fishPos = 0.5; fishDir = 1; fishTimer = 0; prog = 0.5;
+    tension = 0; jerkAt = performance.now() + 900 + Math.random() * 700; jerkFlash = 0; prog = 0.35;
     onProgress(null);
     spawnSplash(active.holder, s.lx, s.lz);
     spawnRipple(active.holder, s.lx, s.lz, true);
     if (ui) ui.fight({ fish: curFish, zoneW: fp.zoneW });
-    onToast('按住 F 或鼠标左键，让张力追上鱼');
+    onToast('连点 F / 鼠标左键收线，鱼挣扎时张力会掉');
   }
 
   function endFight(win) {
@@ -348,29 +351,28 @@ export function createFamilyFun(opts = {}) {
     }
   }
 
-  // 搏鱼：张力追鱼
+  // 搏鱼：连点收线
   function stepFight(dt) {
     const d = Math.min(dt, 0.05);
-    // 鱼游动：匀速 + 随机换向/冲刺
-    fishTimer -= d;
-    if (fishTimer <= 0) {
-      fishTimer = 0.4 + Math.random() / fp.jerk;
-      if (Math.random() < 0.6) fishDir = -fishDir;
+    const now = performance.now();
+    // 张力自然衰减
+    tension = Math.max(0, tension - TAP_DECAY * d);
+    // 鱼挣扎：按难度周期性砍张力
+    if (now >= jerkAt) {
+      jerkAt = now + 1100 - fp.jerk * 450 + Math.random() * 500;
+      tension = Math.max(0, tension - JERK_CUT);
+      jerkFlash = 0.35;
+      if (ui && ui.jerk) ui.jerk();
     }
-    fishPos += fishDir * fp.fishSpeed * d;
-    if (fishPos < 0.05) { fishPos = 0.05; fishDir = 1; }
-    if (fishPos > 0.95) { fishPos = 0.95; fishDir = -1; }
-    // 张力：按住升、松开降
-    tension += (holding() ? PULL_UP : -PULL_DOWN) * d;
-    tension = Math.max(0, Math.min(1, tension));
-    // 判定
-    const half = fp.zoneW / 2;
-    const inZone = Math.abs(tension - fishPos) <= half;
-    prog += (inZone ? PROG_WIN : -PROG_LOSE * fp.decayMul) * d * (inZone ? fp.reelMul : 1);
-    if (prog <= 0) { prog = 0; if (ui) ui.update({ tension, fishPos, prog, inZone, zoneW: fp.zoneW }); endFight(false); return; }
-    if (prog >= 1) { prog = 1; if (ui) ui.update({ tension, fishPos, prog, inZone, zoneW: fp.zoneW }); endFight(true); return; }
-    if (ui) ui.update({ tension, fishPos, prog, inZone, zoneW: fp.zoneW });
-    hint = '按住 F / 鼠标左键';
+    if (jerkFlash > 0) jerkFlash -= d;
+    // 判定：张力够高 = 收线中
+    const reeling = tension >= TAP_KEEP;
+    prog += (reeling ? TAP_WIN * fp.reelMul : -TAP_LOSE * fp.decayMul) * d;
+    const st = { tension, prog, reeling, jerk: jerkFlash > 0 };
+    if (prog <= 0) { prog = 0; if (ui) ui.update(st); endFight(false); return; }
+    if (prog >= 1) { prog = 1; if (ui) ui.update(st); endFight(true); return; }
+    if (ui) ui.update(st);
+    hint = '连点收线';
   }
 
   function getHint() { return hint ? 'F ' + hint : ''; }
@@ -379,5 +381,5 @@ export function createFamilyFun(opts = {}) {
   function activeKind() { return active ? 'fish' : ''; }
   function clear() { state.clear(); if (active) stopFishing(''); }
 
-  return { update, interact, applyRemote, getHint, isActive, isLocked, activeKind, clear };
+  return { update, interact, applyRemote, getHint, isActive, isLocked, activeKind, clear, tap };
 }
