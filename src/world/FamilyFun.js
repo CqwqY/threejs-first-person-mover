@@ -1,645 +1,302 @@
-// 合家欢交互物运行时：交互判定、状态机、多人同步、动效积分。
+// 钓鱼玩法运行时（春节版本）。只做钓鱼一个玩法，做透。
 //
-// 设计原则（每个玩法都要有）：技巧曲线 + 随机性 + 社交性。单纯「按一下开关」的东西不做。
+// 一局流程：走到池边 → F 抛竿（玩家锁定在池边，Input gate）→ 浮标落水涟漪 →
+//   1.5~4s 随机咬钩 → 浮标下沉 + 水花 + 进度条收缩（0.85s，稀有鱼更短）→ F 拉竿 →
+//   鱼弧线飞出 + 学币入账 → 继续 / F 收竿。
 //
-// 同步策略（按类型分三档，避免高频包）：
-//   · 占用类（秋千/跷跷板/木马/吊床/钓鱼/雪橇/跳舞机）：服务端仲裁「谁在用」，只同步占用者 id。
-//     动效角度各端由同一状态机按 dt 积分，不传角度（0 额外包）。
-//   · 开关类（喷泉/烟花/升降平台）：服务端存 on/off，广播一次，各端按时间戳算剩余。
-//   · 计分类（投篮机/棋盘）：服务端记分，广播分数变化；表现本地。
-// 全部走现有 t:'toy' 协议（服务端扩展 ev 白名单），不新增消息类型。
+// 同步：占用由服务端仲裁（t:'toy' ev:'fish'），先到先得；咬钩/鱼种各端本地随机，不传。
+// 视觉：鱼线（Line）、浮标（红白球）、涟漪（Ring）、水花（Points）、鱼飞出（椭球+尾）。
 import * as THREE from 'three';
-import { FAMILY_FUN_DEFS, getSwings, getSeesaws, getMerrys, getHammocks,
-  getFountains, getFireworks, getPortals, getFishPonds, getArcades, getChess, getSleds,
-  getDances, getLifts } from './familyFunModels.js';
 import { Config } from '../config.js';
 
-const REACH_PAD = 0.4;  // 交互距离额外余量（米）
-const _wp = new THREE.Vector3();
+const REACH = 2.6;          // 抛竿距离（米，池边到玩家）
+const BITE_MIN = 1500;      // 咬钩最短等待
+const BITE_MAX = 4000;      // 咬钩最长等待
+const WATER_Y = 0.42;       // 水面局部高度（与 Blender 模型一致）
+const WATER_R = 1.55;       // 水面半径
+
+// 鱼种表：until = 累计概率上界、学币、拉竿窗口（ms）。越贵越难拉。
+const FISH = [
+  { until: 0.60, name: '小鱼', coins: 10, win: 850 },
+  { until: 0.90, name: '鲤鱼', coins: 30, win: 750 },
+  { until: 0.98, name: '金鱼', coins: 80, win: 600 },
+  { until: 1.00, name: '锦鲤', coins: 300, win: 450 },
+];
+
+function pickFish() {
+  const r = Math.random();
+  for (const f of FISH) if (r < f.until) return f;
+  return FISH[0];
+}
+
 const _v = new THREE.Vector3();
-
-function listByKind(kind) {
-  switch (kind) {
-    case 'swing': return getSwings();
-    case 'seesaw': return getSeesaws();
-    case 'merry': return getMerrys();
-    case 'hammock': return getHammocks();
-    case 'fountain': return getFountains();
-    case 'firework': return getFireworks();
-    case 'portal': return getPortals();
-    case 'fishpond': return getFishPonds();
-    case 'arcade': return getArcades();
-    case 'chess': return getChess();
-    case 'sled': return getSleds();
-    case 'dance': return getDances();
-    case 'lift': return getLifts();
-    default: return [];
-  }
-}
-
-// 物件稳定 id：与 EditorBuildings 的 __toyId 规则一致（前缀 + 世界坐标取整）
-function toyId(g) {
-  if (g.userData.__toyId) return g.userData.__toyId;
-  g.getWorldPosition(_wp);
-  const s = 'f' + Math.round(_wp.x * 10) + '_' + Math.round(_wp.z * 10);
-  g.userData.__toyId = s;
-  return s;
-}
-
-const OCCUPY_KINDS = ['swing', 'seesaw', 'merry', 'hammock', 'fishpond', 'sled', 'dance', 'arcade', 'chess'];
-const TOGGLE_KINDS = ['fountain', 'lift'];
+const _v2 = new THREE.Vector3();
 
 export function createFamilyFun(opts = {}) {
-  const { scene, getPlayer = () => null, getPhysics = () => null, getCamera = () => null,
-    onToast = () => {}, isEnabled = () => true, sendToy = () => {}, getPlayerById = () => null,
-    heal = () => {}, selfId = () => '', addCoins = () => 0, getProfile = () => null,
-    onLockControl = () => {} } = opts;
+  const { scene, getPlayer = () => null, getCamera = () => null,
+    onToast = () => {}, isEnabled = () => true, sendToy = () => {},
+    selfId = () => '', addCoins = () => 0, getProfile = () => null,
+    onProgress = () => {},     // (ratio 0~1 | null) 拉竿进度条
+    onLockInput = () => {},    // (locked:bool) 锁玩家移动
+    getFishPonds = () => [],   // 返回钓鱼池 holder 数组（userData.__fishpond）
+    dex = null,                // { add(name) } 图鉴
+  } = opts;
 
-  const state = new Map();       // 'kind:id' -> 状态对象
-  let active = null;             // 本机正在占用的 { kind, id, group, key }
-  let hintText = '';
-  let portalCd = 0;              // 传送门冷却戳（防来回跳）
+  const state = new Map();   // toyId -> { owner, ... }
+  let active = null;         // { holder }
+  let hint = '';
+  let locked = false;
 
-  function keyOf(kind, g) { return kind + ':' + toyId(g); }
-  function st(kind, g, init) {
-    const k = keyOf(kind, g);
-    let s = state.get(k);
-    if (!s) { s = init ? init() : {}; state.set(k, s); }
-    return s;
+  // ---- 可视化节点（全局复用一套）----
+  const lineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+  const line = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: 0xf0f0e0, transparent: true, opacity: 0.8 }));
+  line.visible = false; line.frustumCulled = false; scene.add(line);
+  const bob = new THREE.Group();
+  const bobTop = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), new THREE.MeshStandardMaterial({ color: 0xe03a2a, roughness: 0.5 }));
+  bobTop.position.y = 0.03;
+  const bobBot = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), new THREE.MeshStandardMaterial({ color: 0xf4f4f0, roughness: 0.5 }));
+  bobBot.position.y = -0.03;
+  bob.add(bobTop, bobBot); bob.visible = false; scene.add(bob);
+  // 涟漪：最多 6 个环复用
+  const ripples = [];
+  for (let i = 0; i < 6; i++) {
+    const r = new THREE.Mesh(new THREE.RingGeometry(0.9, 1, 32),
+      new THREE.MeshBasicMaterial({ color: 0xcfe9f3, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false }));
+    r.rotation.x = -Math.PI / 2; r.visible = false; r.userData.t = 0; r.userData.big = false; scene.add(r); ripples.push(r);
   }
+  let rippleIdx = 0;
+  // 水花：Points 一次 40 粒
+  const splashN = 40;
+  const splashPos = new Float32Array(splashN * 3);
+  const splashVel = new Float32Array(splashN * 3);
+  const splashGeo = new THREE.BufferGeometry();
+  splashGeo.setAttribute('position', new THREE.BufferAttribute(splashPos, 3));
+  const splash = new THREE.Points(splashGeo, new THREE.PointsMaterial({ color: 0xdff1fa, size: 0.06, transparent: true, opacity: 0, depthWrite: false }));
+  splash.visible = false; splash.frustumCulled = false; scene.add(splash);
+  let splashT = 0;
+  // 飞出的鱼
+  const fish = new THREE.Group();
+  const fishBody = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 8), new THREE.MeshStandardMaterial({ color: 0xe86a2a, roughness: 0.4 }));
+  fishBody.scale.set(1, 1.8, 0.6);
+  const fishTail = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.16, 8), fishBody.material);
+  fishTail.position.y = -0.28; fishTail.rotation.x = Math.PI;
+  fish.add(fishBody, fishTail); fish.visible = false; scene.add(fish);
+  let fishT = 0; const fishFrom = new THREE.Vector3(), fishTo = new THREE.Vector3();
 
-  // ---- 最近物件查找 ----
-  function nearest(kind) {
+  function ponds() { return getFishPonds(); }
+  function toyId(h) { return h.userData.__toyId; }
+
+  function nearestPond() {
     const p = getPlayer();
-    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.z)) return null;
-    const def = FAMILY_FUN_DEFS[kind];
-    if (!def || !def.reach) return null;
-    let best = null, bd = def.reach + REACH_PAD;
-    for (const g of listByKind(kind)) {
-      g.getWorldPosition(_wp);
-      const d = Math.hypot(p.x - _wp.x, p.z - _wp.z);
-      if (d < bd) { bd = d; best = g; }
+    if (!p || !Number.isFinite(p.x)) return null;
+    let best = null, bd = REACH;
+    for (const h of ponds()) {
+      h.getWorldPosition(_v);
+      const d = Math.hypot(p.x - _v.x, p.z - _v.z) - WATER_R;
+      if (d < bd) { bd = d; best = h; }
     }
     return best;
   }
 
-  // ---- 占用请求：本地先预占（隐藏延迟），服务端仲裁冲突时回滚 ----
-  function requestOccupy(kind, g) {
-    if (active) return false;
-    const k = keyOf(kind, g);
-    const s = st(kind, g, () => ({}));
-    if (s.owner && s.owner !== selfId()) { onToast('有人在用，等一下'); return false; }
-    s.owner = selfId();
-    active = { kind, id: toyId(g), group: g, key: k };
-    sendToy(FAMILY_FUN_DEFS[kind].ev, { id: toyId(g), on: 1, owner: selfId() });
-    return true;
+  function stOf(h, init) {
+    const k = toyId(h);
+    let s = state.get(k);
+    if (!s) { s = init; state.set(k, s); }
+    return s;
   }
-  function releaseActive() {
-    if (!active) return false;
-    const s = state.get(active.key);
-    if (s) { s.owner = ''; }
-    sendToy(FAMILY_FUN_DEFS[active.kind].ev, { id: active.id, on: 0, owner: selfId() });
-    onExit(active.kind);
-    active = null;
-    return true;
+
+  function waterWorld(h, lx, lz, out) {
+    out.set(lx, WATER_Y, lz);
+    return h.localToWorld(out);
   }
-  // 离开各类玩法时的收尾（秋千飞出、雪橇放下等）
-  function onExit(kind) {
-    if (kind === 'swing') {
-      const s = activeSwingState();
-      if (s && Math.abs(s.angle) > 0.45) {
-        // 摆到高处跳出 → 沿摆动方向飞出（技巧：时机决定飞多远）
-        const phys = getPhysics();
-        if (phys) {
-          const dir = Math.sign(s.angle) || 1;
-          phys.velocityHold = { x: null, y: 6.5, z: dir * 5.5, t: 0.25 };
-          onToast('漂亮的一跳！');
-        }
-      }
+
+  function spawnRipple(h, lx, lz, big) {
+    const r = ripples[rippleIdx++ % ripples.length];
+    waterWorld(h, lx, lz, r.position);
+    r.position.y += 0.005;
+    r.scale.setScalar(big ? 0.3 : 0.15);
+    r.material.opacity = 0.7;
+    r.userData.t = 0; r.userData.big = big;
+    r.visible = true;
+  }
+
+  function spawnSplash(h, lx, lz) {
+    for (let i = 0; i < splashN; i++) {
+      const a = Math.random() * Math.PI * 2, sp = 0.6 + Math.random() * 1.2;
+      waterWorld(h, lx, lz, _v2);
+      splashPos[i * 3] = _v2.x; splashPos[i * 3 + 1] = _v2.y; splashPos[i * 3 + 2] = _v2.z;
+      splashVel[i * 3] = Math.cos(a) * sp * 0.4; splashVel[i * 3 + 1] = 1.2 + Math.random() * 1.4; splashVel[i * 3 + 2] = Math.sin(a) * sp * 0.4;
     }
-  }
-  function activeSwingState() {
-    if (!active || active.kind !== 'swing') return null;
-    return state.get(active.key);
+    splashGeo.attributes.position.needsUpdate = true;
+    splash.material.opacity = 1; splash.visible = true; splashT = 0;
   }
 
-  // ---- 开关类：本地切 + 发一次 ----
-  function toggle(kind, g) {
-    const s = st(kind, g, () => ({ on: false }));
-    s.on = !s.on;
-    s.since = performance.now();
-    sendToy(FAMILY_FUN_DEFS[kind].ev, { id: toyId(g), on: s.on ? 1 : 0, owner: selfId() });
-    return s.on;
-  }
-
-  // ---- 交互入口（F 键）----
+  // ---- 入口 ----
   function interact() {
     if (!isEnabled()) return false;
-    // 钓鱼/投篮进行中：F 是「拉竿/确认」，不是退出（退出用长按或离开范围）
-    if (active && active.kind === 'fishpond') { fishPull(); return true; }
-    if (active && active.kind === 'arcade') return true;
-    if (active && active.kind === 'chess') {
-      // 已入座：F = 落子。棋局结束后锁定，走远离座即作废，重新坐下开新局
-      openChess(active.group);
+    if (active) {
+      const s = stOf(active.holder, {});
+      if (s.biting) pullRod();
+      else stopFishing('收竿');
       return true;
     }
-    if (active) { releaseActive(); return true; }
-    // 开关类
-    for (const kind of TOGGLE_KINDS) {
-      const g = nearest(kind);
-      if (g) {
-        if (kind === 'lift') { rideLift(g); return true; }
-        const on = toggle(kind, g);
-        onToast(FAMILY_FUN_DEFS[kind].label + (on ? ' · 开' : ' · 关'));
-        return true;
-      }
-    }
-    // 烟花：点燃（带节奏小游戏）
-    const fw = nearest('firework');
-    if (fw) { igniteFirework(fw); return true; }
-    // 占用类
-    for (const kind of OCCUPY_KINDS) {
-      const g = nearest(kind);
-      if (g) {
-        if (kind === 'arcade') { startArcade(g); return true; }
-        if (kind === 'chess') { openChess(g); return true; }
-        const ok = requestOccupy(kind, g);
-        if (ok) onToast(FAMILY_FUN_DEFS[kind].label + ' · 再按 F 退出');
-        return true;
-      }
-    }
-    return false;
-  }
-
-  function rideLift(g) {
-    const s = st('lift', g, () => ({ moving: 0 }));
-    if (s.moving) return;
-    s.moving = performance.now();
-    sendToy('lift', { id: toyId(g), on: 1, owner: selfId() });
-    onToast('升降平台启动');
-  }
-
-  // 烟花节奏小游戏：点燃后 2 秒发射，空中爆 3 次；每次爆炸前 0.6 秒屏幕提示，
-  // 在提示窗口内按 F 算「击中」→ 下一朵更大。错过则保持原样。最多 3 连击。
-  function igniteFirework(g) {
-    const s = st('firework', g, () => ({ until: 0 }));
-    const now = performance.now();
-    if (now < s.until) { onToast('烟花还在燃放'); return; }
-    s.until = now + 6000;
-    s.litAt = now;
-    s.combo = 0;
-    s.hits = 0;
-    sendToy('firework', { id: toyId(g), on: 1, owner: selfId() });
-    onToast('烟花点燃！看到「按 F」时按下可以让它更华丽');
-  }
-
-  // 投篮机：30 秒限时，篮筐左右移动，连击加倍
-  function startArcade(g) {
-    const s = st('arcade', g, () => ({ score: 0, until: 0, combo: 0 }));
-    const now = performance.now();
-    if (now < s.until) { onToast('本轮还有 ' + Math.ceil((s.until - now) / 1000) + ' 秒'); return; }
-    if (!requestOccupy('arcade', g)) return;
-    s.until = now + 30000;
-    s.score = 0; s.combo = 0;
-    onToast('投篮开始！30 秒 · 篮筐会移动 · 连击翻倍');
-  }
-
-  // 五子棋：第一个坐下的执黑(1)，第二个执白(2)；对准棋盘格按 F 落子，服务端转发 mv
-  function openChess(g) {
-    const s = st('chess', g, () => ({ board: null, turn: 0, players: [] }));
-    if (!s.board) { s.board = new Array(81).fill(0); s.turn = 0; s.players = []; s.ver = 0; s.win = 0; }
-    if (s.win) { onToast('棋局已结束，等下一局'); return; }
-    const me = selfId();
-    const idx = s.players.indexOf(me);
-    if (idx < 0) {
-      if (s.players.length >= 2) { onToast('棋桌满员，观战中'); return; }
-      if (active) releaseActive();
-      // 坐下：座位包不参与服务端占用仲裁（两人都要能坐），各端按广播顺序定执色
-      s.players.push(me);
-      active = { kind: 'chess', id: toyId(g), group: g, key: keyOf('chess', g) };
-      sendToy('chess', { id: toyId(g), on: 1, owner: me });
-      onToast(s.players.length === 1 ? '已坐下，你执黑 · 等对手…' : '对手坐下！你执白');
-      return;
-    }
-    if (s.players.length < 2) { onToast('等对手坐下…'); return; }
-    if (s.turn !== idx) { onToast('还没轮到你'); return; }
-    const cell = pickChessCell(g);
-    if (cell < 0) { onToast('对准棋盘交叉点再按 F'); return; }
-    if (s.board[cell]) { onToast('这里已经有子了'); return; }
-    sendToy('chess', { id: toyId(g), on: 1, owner: me, mv: cell });
-    return;
-  }
-  // 准星射线打在棋盘平面 → 换算成 9x9 格号（打不中返回 -1）
-  function pickChessCell(g) {
-    const cam = getCamera && getCamera();
-    if (!cam) return -1;
-    const ray = new THREE.Raycaster();
-    ray.setFromCamera(new THREE.Vector2(0, 0), cam);
-    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-    const hit = new THREE.Vector3();
-    // 棋盘面在世界坐标 y = g.y + 0.83 附近；平面方程 y = h → n·p + c = 0
-    g.getWorldPosition(_wp);
-    plane.constant = -(_wp.y + 0.83);
-    if (!ray.ray.intersectPlane(plane, hit)) return -1;
-    g.worldToLocal(hit);
-    const col = Math.round((hit.x + 0.4) / 0.1);
-    const row = Math.round((hit.z + 0.4) / 0.1);
-    if (row < 0 || row > 8 || col < 0 || col > 8) return -1;
-    // 必须靠近交叉点（3cm 内），否则视为没对准
-    if (Math.abs(hit.x - (-0.4 + col * 0.1)) > 0.03 || Math.abs(hit.z - (-0.4 + row * 0.1)) > 0.03) return -1;
-    return row * 9 + col;
-  }
-  // 落子（本地 + 远端回包共用）：判胜负、换手
-  function chessMove(g, s, cell, who) {
-    if (!s.board || cell < 0 || cell > 80 || s.board[cell]) return;
-    s.board[cell] = who;
-    s.ver++;
-    if (checkFive(s.board, cell)) {
-      s.win = who;
-      onToast((who === 1 ? '黑' : '白') + '棋五连胜！再按 F 开新局');
-    } else {
-      s.turn = 1 - s.turn;
-    }
-  }
-  function checkFive(b, cell) {
-    const v = b[cell], r = Math.floor(cell / 9), c = cell % 9;
-    for (const [dr, dc] of [[0, 1], [1, 0], [1, 1], [1, -1]]) {
-      let n = 1;
-      for (const sg of [1, -1]) {
-        let rr = r + dr * sg, cc = c + dc * sg;
-        while (rr >= 0 && rr < 9 && cc >= 0 && cc < 9 && b[rr * 9 + cc] === v) { n++; rr += dr * sg; cc += dc * sg; }
-      }
-      if (n >= 5) return true;
-    }
-    return false;
-  }
-
-  // 棋类远端回包：服务端按收到顺序广播，各端按 owner 首次出现顺序定执色 → 两端一致
-  function applyChessRemote(g, s, info) {
-    if (!s.board) { s.board = new Array(81).fill(0); s.turn = 0; s.players = []; s.ver = 0; s.win = 0; }
-    const who = info.owner;
-    if (!who) return true;
-    if (info.on && !s.players.includes(who)) {
-      if (s.players.length >= 2) return true;   // 第三个以后的人：观战，不入座
-      s.players.push(who);
-      s.owner = s.players[0];
-      if (s.players.length === 2 && who === selfId()) onToast('对手坐下！你执白');
-    }
-    if (!info.on) {
-      // 有人离座 → 棋局作废
-      s.board = new Array(81).fill(0); s.ver++; s.turn = 0; s.players = []; s.win = 0; s.owner = '';
-      if (active && active.key === keyOf('chess', g)) active = null;
-      return true;
-    }
-    if (info.denied) {
-      if (active && active.key === keyOf('chess', g)) active = null;
-      return true;
-    }
-    if (info.mv >= 0) {
-      const idx = s.players.indexOf(who);
-      if (idx >= 0 && !s.win) chessMove(g, s, info.mv, idx + 1);
-    }
+    const h = nearestPond();
+    if (!h) return false;
+    const s = stOf(h, { owner: '' });
+    if (s.owner && s.owner !== selfId()) { onToast('有人在钓，等一下'); return true; }
+    startFishing(h);
     return true;
   }
 
-  // ---- 远端同步入口（服务端回包）----
+  function startFishing(h) {
+    const s = stOf(h, { owner: '' });
+    s.owner = selfId();
+    s.biteAt = 0; s.biting = false; s.biteWin = 0; s.fish = null;
+    // 浮标落点：池心稍偏（避开荷叶）
+    s.lx = (Math.random() - 0.5) * 0.8; s.lz = (Math.random() - 0.5) * 0.8;
+    active = { holder: h };
+    sendToy('fish', { id: toyId(h), on: 1, owner: selfId() });
+    locked = true; onLockInput(true);
+    line.visible = true; bob.visible = true;
+    spawnRipple(h, s.lx, s.lz, false);
+    onToast('抛竿！浮标下沉时按 F 拉竿');
+  }
+
+  function stopFishing(msg) {
+    if (!active) return;
+    const h = active.holder;
+    const s = stOf(h, {});
+    s.owner = ''; s.biting = false; s.biteAt = 0;
+    sendToy('fish', { id: toyId(h), on: 0, owner: selfId() });
+    active = null;
+    locked = false; onLockInput(false); onProgress(null);
+    line.visible = false; bob.visible = false;
+    if (msg) onToast(msg);
+  }
+
+  function pullRod() {
+    if (!active) return;
+    const h = active.holder;
+    const s = stOf(h, {});
+    const now = performance.now();
+    if (!s.biting || now > s.biteWin) { onToast('太晚了，鱼跑了'); s.biting = false; s.biteAt = now + BITE_MIN; return; }
+    const f = s.fish;
+    addCoins(getProfile(), f.coins);
+    if (dex) dex.add(f.name);
+    onToast('钓到 ' + f.name + ' · 学币 +' + f.coins);
+    s.biting = false; s.biteAt = now + BITE_MIN + Math.random() * (BITE_MAX - BITE_MIN);
+    spawnSplash(h, s.lx, s.lz);
+    spawnRipple(h, s.lx, s.lz, true);
+    waterWorld(h, s.lx, s.lz, fishFrom);
+    const cam = getCamera();
+    if (cam) { cam.getWorldDirection(_v2); fishTo.copy(cam.position).addScaledVector(_v2, 1.2); fishTo.y -= 0.2; }
+    else fishTo.copy(fishFrom).add(_v.set(0, 1, 0));
+    fish.position.copy(fishFrom); fish.visible = true; fishT = 0;
+    onProgress(null);
+  }
+
+  // ---- 远端回包 ----
   function applyRemote(ev, info) {
-    const kind = Object.keys(FAMILY_FUN_DEFS).find((k) => FAMILY_FUN_DEFS[k].ev === ev);
-    if (!kind) return false;
-    const g = listByKind(kind).find((o) => toyId(o) === info.id);
-    if (!g) return false;
-    const s = st(kind, g, () => ({}));
-    if (OCCUPY_KINDS.includes(kind)) {
-      if (kind === 'chess') return applyChessRemote(g, s, info);
-      if (info.on) {
-        if (s.owner && s.owner !== info.owner && active && active.key === keyOf(kind, g)) {
-          active = null;
-          onToast('手慢了，被别人占了');
-        }
-        s.owner = info.owner;
-      } else {
-        s.owner = '';
-        if (active && active.key === keyOf(kind, g)) active = null;
-      }
+    if (ev !== 'fish') return false;
+    const h = ponds().find((o) => toyId(o) === info.id);
+    if (!h) return false;
+    const s = stOf(h, { owner: '' });
+    if (info.denied) {
+      if (active && active.holder === h) stopFishing('手慢了，被别人占了');
       return true;
     }
-    if (ev === 'firework') { s.until = performance.now() + 6000; s.litAt = performance.now(); return true; }
-    if (ev === 'lift') { s.moving = info.on ? performance.now() : 0; return true; }
-    s.on = !!info.on; s.since = performance.now();
+    s.owner = info.on ? info.owner : '';
+    if (!info.on && active && active.holder === h) stopFishing('');
     return true;
   }
 
-  // ---- 烟花爆炸粒子 ----
-  function burst(origin, scale) {
-    const colors = [0xff5555, 0xffd24d, 0x35ff7a, 0x8a5cf6, 0x35c8ff];
-    const group = new THREE.Group();
-    const parts = [];
-    const n = 30 + Math.round(scale * 20);
-    for (let i = 0; i < n; i++) {
-      const m = new THREE.Mesh(new THREE.SphereGeometry(0.12, 6, 5),
-        new THREE.MeshBasicMaterial({ color: colors[i % colors.length] }));
-      const th = Math.random() * Math.PI * 2, ph = Math.acos(2 * Math.random() - 1);
-      m.userData.v = new THREE.Vector3(Math.sin(ph) * Math.cos(th), Math.cos(ph), Math.sin(ph) * Math.sin(th))
-        .multiplyScalar(5 + scale * 2.5);
-      group.add(m); parts.push(m);
-    }
-    group.position.copy(origin);
-    scene.add(group);
-    const t0 = performance.now();
-    const tick = () => {
-      const e = (performance.now() - t0) / 1000;
-      for (const m of parts) { m.position.addScaledVector(m.userData.v, 0.016); m.userData.v.y -= 9.8 * 0.016; }
-      if (e < 2.2) requestAnimationFrame(tick);
-      else { scene.remove(group); parts.forEach((m) => { m.geometry.dispose(); m.material.dispose(); }); }
-    };
-    requestAnimationFrame(tick);
-  }
-
-  // ---- 每帧：动效积分 + 小游戏判定 ----
+  // ---- 每帧 ----
   function update(dt, now) {
-    hintText = '';
-    if (!isEnabled()) { if (active) releaseActive(); return; }
-    const p = getPlayer();
-    const phys = getPhysics();
+    hint = '';
+    if (!isEnabled()) { if (active) stopFishing(''); return; }
 
-    // 秋千：占用者自动摆动；F 退出时若在高位 → 飞出
-    for (const g of getSwings()) {
-      const s = st('swing', g, () => ({ angle: 0, amp: 0, phase: 0 }));
-      const sw = g.userData.__swing;
-      if (!sw) continue;
-      if (s.owner) {
-        s.amp = Math.min(1.0, s.amp + dt * 0.35);
-        s.phase += dt * (1.8 + s.amp * 0.8);
-        s.angle = Math.sin(s.phase) * 0.78 * s.amp;
+    for (const r of ripples) {
+      if (!r.visible) continue;
+      r.userData.t += dt;
+      const k = r.userData.t / (r.userData.big ? 1.4 : 0.9);
+      if (k >= 1) { r.visible = false; continue; }
+      r.scale.setScalar((r.userData.big ? 0.3 : 0.15) + k * (r.userData.big ? 0.8 : 0.4));
+      r.material.opacity = 0.7 * (1 - k);
+    }
+    if (splash.visible) {
+      splashT += dt;
+      if (splashT > 1.0) { splash.visible = false; }
+      else {
+        for (let i = 0; i < splashN; i++) {
+          splashVel[i * 3 + 1] -= 6 * dt;
+          splashPos[i * 3] += splashVel[i * 3] * dt;
+          splashPos[i * 3 + 1] += splashVel[i * 3 + 1] * dt;
+          splashPos[i * 3 + 2] += splashVel[i * 3 + 2] * dt;
+        }
+        splashGeo.attributes.position.needsUpdate = true;
+        splash.material.opacity = 1 - splashT;
+      }
+    }
+    if (fish.visible) {
+      fishT += dt;
+      const k = Math.min(1, fishT / 0.7);
+      fish.position.lerpVectors(fishFrom, fishTo, k);
+      fish.position.y += Math.sin(k * Math.PI) * 0.8;
+      fish.rotation.z += dt * 8; fish.rotation.x += dt * 5;
+      if (k >= 1) fish.visible = false;
+    }
+
+    if (active) {
+      const h = active.holder;
+      const s = stOf(h, {});
+      const p = getPlayer();
+      const cam = getCamera();
+      waterWorld(h, s.lx, s.lz, _v);
+      bob.position.copy(_v);
+      bob.position.y += s.biting ? -0.15 : Math.sin(now * 0.003) * 0.02;
+      if (cam) {
+        const pts = lineGeo.attributes.position.array;
+        cam.getWorldDirection(_v2);
+        _v2.multiplyScalar(0.6).add(cam.position); _v2.y -= 0.35;
+        pts[0] = _v2.x; pts[1] = _v2.y; pts[2] = _v2.z;
+        pts[3] = bob.position.x; pts[4] = bob.position.y; pts[5] = bob.position.z;
+        lineGeo.attributes.position.needsUpdate = true;
+      }
+      if (!s.biteAt) s.biteAt = now + BITE_MIN + Math.random() * (BITE_MAX - BITE_MIN);
+      if (!s.biting && now >= s.biteAt) {
+        s.biting = true;
+        s.fish = pickFish();
+        s.biteWin = now + s.fish.win;
+        spawnRipple(h, s.lx, s.lz, true);
+        spawnSplash(h, s.lx, s.lz);
+      }
+      if (s.biting) {
+        const left = s.biteWin - now;
+        onProgress(Math.max(0, left / s.fish.win));
+        hint = '拉竿！按 F';
+        if (now > s.biteWin) { s.biting = false; s.biteAt = now + BITE_MIN; onProgress(null); onToast('鱼跑了…'); }
       } else {
-        s.amp = 0;
-        s.angle *= Math.max(0, 1 - dt * 1.2);
+        onProgress(null);
+        hint = '等鱼上钩… · F 收竿';
       }
-      sw.pivot.rotation.x = s.angle;
-    }
-    // 跷跷板：占用者相对物件的局部 x 决定压哪端
-    for (const g of getSeesaws()) {
-      const s = st('seesaw', g, () => ({ angle: 0 }));
-      const ss = g.userData.__seesaw;
-      if (!ss) continue;
-      if (s.owner) {
-        const rp = s.owner === selfId() ? p : getPlayerById(s.owner);
-        if (rp && Number.isFinite(rp.x)) {
-          const local = g.worldToLocal(new THREE.Vector3(rp.x, rp.y || 0, rp.z));
-          const side = local.x >= 0 ? 1 : -1;
-          s.angle += (side * 0.34 - s.angle) * Math.min(1, dt * 5);
-        }
-      } else s.angle *= Math.max(0, 1 - dt * 2.5);
-      ss.board.rotation.z = s.angle;
-    }
-    // 旋转木马
-    for (const g of getMerrys()) {
-      const s = st('merry', g, () => ({ angle: 0, rate: 0 }));
-      const mm = g.userData.__merry;
-      if (!mm) continue;
-      if (s.owner) s.rate = Math.min(1.6, s.rate + dt * 0.35);
-      else s.rate = Math.max(0, s.rate - dt * 0.8);
-      s.angle += s.rate * dt;
-      mm.disk.rotation.y = s.angle;
-      if (s.owner === selfId() && p && s.rate > 0.05) {
-        g.getWorldPosition(_wp);
-        const a = s.angle + Math.PI / 2;
-        p.x = _wp.x + Math.cos(a) * 1.25;
-        p.z = _wp.z + Math.sin(a) * 1.25;
-        p.y = _wp.y + Config.PLAYER_HEIGHT;
+      if (p && Number.isFinite(p.x)) {
+        h.getWorldPosition(_v2);
+        if (Math.hypot(p.x - _v2.x, p.z - _v2.z) > REACH + WATER_R + 1.5) stopFishing('');
       }
-    }
-    // 吊床：占用时回血 2/秒
-    for (const g of getHammocks()) {
-      const s = st('hammock', g, () => ({}));
-      const hm = g.userData.__hammock;
-      if (hm) hm.cloth.position.y += ((s.owner ? 0.82 : 1.0) - hm.cloth.position.y) * Math.min(1, dt * 4);
-      if (s.owner === selfId()) {
-        s.healT = (s.healT || 0) + dt;
-        if (s.healT >= 1) { s.healT -= 1; heal(2); }
-      }
-    }
-    // 喷泉
-    for (const g of getFountains()) {
-      const s = st('fountain', g);
-      const f = g.userData.__fountain;
-      if (!f) continue;
-      const on = !!s.on;
-      if (f.jet.visible !== on) f.jet.visible = on;
-      if (on) f.jet.scale.y = 1 + Math.sin(now * 0.006) * 0.12;
-    }
-    // 升降平台：升 3s → 停 3s → 降 3s
-    for (const g of getLifts()) {
-      const s = st('lift', g, () => ({ moving: 0 }));
-      const L = g.userData.__lift;
-      if (!L || !s.moving) continue;
-      const e = (now - s.moving) / 1000;
-      let h;
-      if (e < 3) h = e / 3;
-      else if (e < 6) h = 1;
-      else if (e < 9) h = 1 - (e - 6) / 3;
-      else { h = 0; s.moving = 0; }
-      L.plat.position.y = 0.1 + h * 2.6;
-    }
-    // 烟花：点燃后每 1.2s 一朵共 3 朵；每朵前 0.6s 提示按 F（节奏点）
-    for (const g of getFireworks()) {
-      const s = st('firework', g, () => ({ until: 0 }));
-      if (!s.litAt) continue;
-      const e = (now - s.litAt) / 1000;
-      if (e > 6) { s.litAt = 0; s.nextBurst = 0; continue; }
-      if (!s.nextBurst) s.nextBurst = 2.0;
-      if (e >= s.nextBurst && s.nextBurst < 5.5) {
-        g.getWorldPosition(_wp);
-        _wp.y += 11 + Math.random() * 3;
-        _wp.x += (Math.random() - 0.5) * 4;
-        _wp.z += (Math.random() - 0.5) * 4;
-        burst(_wp, s.combo);
-        s.combo = Math.max(0, s.combo - 1);
-        s.nextBurst += 1.2;
-      }
-      if (s.owner === selfId()) {
-        const win = s.nextBurst - e;
-        if (win > 0 && win < 0.6) hintText = '按 F！';
-      }
-    }
-    // 投篮机：30s 限时，篮筐左右移动；扣篮判定 = 起跳后手够到篮筐高度且水平贴近（时机技巧）
-    for (const g of getArcades()) {
-      const s = st('arcade', g, () => ({ score: 0, until: 0, combo: 0 }));
-      const a = g.userData.__arcade;
-      if (!a) continue;
-      const playing = now < s.until;
-      a.hoop.position.x = playing ? Math.sin(now * 0.0025) * 0.38 : 0;
-      if (s.owner === selfId() && playing) {
-        hintText = '投篮中 · ' + Math.ceil((s.until - now) / 1000) + ' 秒 · 得分 ' + s.score;
-        if (p && Number.isFinite(p.x)) {
-          // 扣篮：必须离地（onGround=false）且眼高够到篮筐高度、水平贴近；冷却 0.6s 防一跳连算
-          a.hoop.getWorldPosition(_v);
-          const dx = p.x - _v.x, dz = p.z - _v.z;
-          if (!p.onGround && p.y >= _v.y - 0.1 && Math.hypot(dx, dz) < 0.8 && now >= (s.cd || 0)) {
-            s.cd = now + 600;
-            s.combo++;
-            s.score += s.combo;
-            s.comboEnd = now + 4000;   // 4s 内没再命中 → 连击清零
-            onToast('命中！+' + s.combo + ' · 连击 x' + s.combo);
-          }
-          if (s.combo > 0 && now >= (s.comboEnd || 0)) s.combo = 0;
-        }
-      } else if (s.owner === selfId() && s.until && now >= s.until) {
-        releaseActive();
-        const c = 30 + s.score * 3;
-        addCoins(getProfile(), c);
-        onToast('投篮结束 · 得分 ' + s.score + ' · 学币 +' + c);
-        s.until = 0;
-      }
-    }
-    // 钓鱼：浮标下沉后 0.8s 内按 F 钓到；鱼按稀有度随机
-    for (const g of getFishPonds()) {
-      const s = st('fishpond', g, () => ({ biteAt: 0 }));
-      const f = g.userData.__fishpond;
-      if (!f) continue;
-      f.bob.visible = !!s.owner;
-      if (s.owner === selfId()) {
-        if (!s.biteAt) s.biteAt = now + 1600 + Math.random() * 2400;
-        if (!s.biting && now >= s.biteAt) {
-          s.biting = true;
-          s.biteWin = now + 800;
-          f.bob.position.y = 0.42;
-        }
-        if (s.biting && now > s.biteWin) {
-          s.biting = false;
-          s.biteAt = now + 1600 + Math.random() * 2400;
-          f.bob.position.y = 0.5;
-          hintText = '鱼跑了…';
-        } else if (s.biting) hintText = '拉竿！按 F';
-        else hintText = '等鱼上钩…';
-      }
-    }
-    // 跳舞机：出方向键 0.6s 内按对 → 连击 +1；超时清零
-    for (const g of getDances()) {
-      const s = st('dance', g, () => ({ combo: 0, next: 0 }));
-      if (s.owner === selfId()) {
-        if (!s.next) s.next = now + 1000;
-        if (now >= s.next) {
-          s.next = now + 700;
-          s.arrow = Math.floor(Math.random() * 4);
-          s.win = now + 600;
-        }
-        if (s.win && now > s.win) { s.combo = 0; s.win = 0; }
-        if (s.win) hintText = '按 ' + ['W', 'S', 'A', 'D'][s.arrow] + '！连击 ' + s.combo;
-      } else s.combo = 0;
-    }
-    // 雪橇：跟随占用者（视觉）
-    for (const g of getSleds()) {
-      const s = st('sled', g, () => ({}));
-      const owner = s.owner === selfId() ? p : getPlayerById(s.owner);
-      if (owner && Number.isFinite(owner.x)) {
-        _v.set(owner.x, (owner.y || 0) - Config.PLAYER_HEIGHT, owner.z);
-        if (g.parent) { g.parent.worldToLocal(_v); g.position.copy(_v); }
-      }
-    }
-    // 棋盘：局面版本变化时重画棋子
-    for (const g of getChess()) {
-      const s = st('chess', g, () => ({ board: null, turn: 0, players: [], ver: 0, win: 0 }));
-      const c = g.userData.__chess;
-      if (!c || !s.board) continue;
-      if (c._ver !== s.ver) { c._ver = s.ver; rebuildStones(g, s); }
-      // 入座后走远（>2.5m）→ 自动离座，服务端作废棋局
-      if (active && active.kind === 'chess' && active.group === g && p && Number.isFinite(p.x)) {
-        g.getWorldPosition(_wp);
-        if (Math.hypot(p.x - _wp.x, p.z - _wp.z) > 2.5) releaseActive();
-      }
-    }
-    // 传送门：走进即传送到配对门，3s 冷却
-    for (const g of getPortals()) {
-      const pt = g.userData.__portal;
-      if (!pt) continue;
-      pt.core.material.opacity = 0.4 + Math.sin(now * 0.004) * 0.12;
-      if (p && Number.isFinite(p.x) && now > portalCd) {
-        g.getWorldPosition(_wp);
-        if (Math.hypot(p.x - _wp.x, p.z - _wp.z) < 0.9) {
-          const target = findPortalPair(g);
-          if (target) {
-            const tp = new THREE.Vector3();
-            target.getWorldPosition(tp);
-            portalCd = now + 3000;
-            p.x = tp.x;
-            p.z = tp.z;
-            p.y = tp.y + Config.PLAYER_HEIGHT;
-            onToast('传送！');
-          }
-        }
-      }
-    }
-    // 通用提示：靠近可交互物显示 F 文案
-    if (!active && !hintText) {
-      for (const kind of [...OCCUPY_KINDS, 'firework', ...TOGGLE_KINDS]) {
-        const g = nearest(kind);
-        if (g) { hintText = FAMILY_FUN_DEFS[kind].label; break; }
+    } else {
+      const h = nearestPond();
+      if (h) {
+        const s = stOf(h, { owner: '' });
+        hint = (s.owner && s.owner !== selfId()) ? '有人在钓' : '抛竿';
       }
     }
   }
 
-  function rebuildStones(g, s) {
-    const c = g.userData.__chess;
-    for (const m of c.stones.values()) { g.remove(m); m.geometry.dispose(); m.material.dispose(); }
-    c.stones.clear();
-    const black = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.4 });
-    const white = new THREE.MeshStandardMaterial({ color: 0xf5f5f5, roughness: 0.4 });
-    for (let i = 0; i < 81; i++) {
-      const v = s.board[i];
-      if (!v) continue;
-      const r = Math.floor(i / 9);
-      const col = i % 9;
-      const m = new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 6), v === 1 ? black : white);
-      m.position.set(-0.4 + col * 0.1, 0.86, -0.4 + r * 0.1);
-      g.add(m);
-      c.stones.set(i, m);
-    }
-  }
-
-  function findPortalPair(g) {
-    const pid = g.userData.__portalPair;
-    if (!pid) return null;
-    return getPortals().find((o) => o !== g && toyId(o) === pid);
-  }
-
-  // 跳舞机按键：由 Game 在方向键按下时调用（0=W 1=S 2=A 3=D）
-  function danceInput(dir) {
-    if (!active || active.kind !== 'dance') return false;
-    const s = state.get(active.key);
-    if (!s || !s.win) return false;
-    if (performance.now() <= s.win && dir === s.arrow) {
-      s.combo++;
-      s.win = 0;
-      onToast('连击 ' + s.combo);
-      return true;
-    }
-    return false;
-  }
-
-  // 钓鱼拉竿：F 键在钓鱼时调用
-  function fishPull() {
-    if (!active || active.kind !== 'fishpond') return false;
-    const s = state.get(active.key);
-    if (!s) return false;
-    if (s.biting && performance.now() <= s.biteWin) {
-      const r = Math.random();
-      const fish = r < 0.6 ? '小鱼' : r < 0.9 ? '鲤鱼' : r < 0.98 ? '金鱼' : '传说中的锦鲤';
-      const coins = r < 0.6 ? 10 : r < 0.9 ? 30 : r < 0.98 ? 80 : 300;
-      addCoins(getProfile(), coins);
-      onToast('钓到 ' + fish + ' · 学币 +' + coins);
-      s.biting = false;
-      s.biteAt = performance.now() + 1500 + Math.random() * 2500;
-      return true;
-    }
-    return false;
-  }
-
+  function getHint() { return hint ? 'F ' + hint : ''; }
   function isActive() { return !!active; }
-  function getHint() { return hintText ? 'F ' + hintText : ''; }
-  function clear() { state.clear(); active = null; }
-  function activeKind() { return active ? active.kind : ''; }
+  function isLocked() { return locked; }
+  function activeKind() { return active ? 'fish' : ''; }
+  function clear() { state.clear(); if (active) stopFishing(''); }
 
-  return { update, interact, applyRemote, isActive, getHint, clear, activeKind,
-    danceInput, fishPull };
+  return { update, interact, applyRemote, getHint, isActive, isLocked, activeKind, clear };
 }

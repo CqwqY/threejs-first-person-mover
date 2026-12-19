@@ -405,6 +405,7 @@ export class Game {
         return optimizeEditorScene(this.scene);
       })
       .then(() => this._precompileShaders())   // 预编译材质变体，灭掉首帧重编译冻结（在加载屏期间执行）
+      .then(() => { this._collectFishPonds(); })   // GLB 加载完 → 登记钓鱼池
       .then(() => { if (this.mapIndex && this.mapIndex.invalidateBake) this.mapIndex.invalidateBake(); }) // GLB 异步加载完 → 重烘焙俯瞰图（只一次）
       .catch((e) => { console.warn('[Game] 场景优化失败（保持原样）:', e); });
 
@@ -515,25 +516,25 @@ export class Game {
       sendHurtNpc: (npc, damage) => { if (this.network) this.network.sendHurtNpc(npc, damage); },
     });
 
-    // ---- 合家欢交互物（秋千/跷跷板/旋转木马/钓鱼/投篮机/烟花/跳舞机/传送门…）----
-    // 与 toys 并列：占用由服务端仲裁（走 t:'toy' 协议），动效各端本地积分，不传角度。
+    // ---- 钓鱼玩法（春节版本）：Blender 模型 GLB，运行时按 URL 识别 ----
+    // 占用由服务端仲裁（t:'toy' ev:'fish'），先到先得；咬钩/鱼种各端本地随机，不传。
+    this._fishDex = this._loadFishDex();
     this.familyFun = createFamilyFun({
       scene: this.scene,
       getPlayer: () => this.localState,
-      getPhysics: () => this.localPlayer && this.localPlayer.physics,
       getCamera: () => this.camera,
       isEnabled: () => !this._soul && !this._dead && !this._combat && !this._isBuildActive(),
       onToast: (m) => this._toast(m),
       sendToy: (ev, info) => { if (this.network) this.network.sendToy(ev, info); },
-      getPlayerById: (id) => {
-        if (!this.playerManager || !this.playerManager.players) return null;
-        const rp = this.playerManager.players.get(id);
-        return rp ? rp.state : null;
-      },
-      heal: (n) => this._changeHealth(n),
       selfId: () => (this.localState ? this.localState.id : ''),
       addCoins: (profile, n) => addCoins(profile, n),
       getProfile: () => this._profile,
+      getFishPonds: () => this._fishPonds || (this._fishPonds = []),
+      onLockInput: (on) => { this._fishLock = on; },   // 钓鱼中锁移动：Input gate 读这个
+      onProgress: (r) => this._setFishBar(r),
+      dex: {
+        add: (name) => { this._fishDex[name] = (this._fishDex[name] || 0) + 1; this._saveFishDex(); },
+      },
     });
 
     // ---- 地图索引追踪（I 键）：索引非平地楼房 + 俯视平面地图，为 NPC 寻路留数据 ----
@@ -840,22 +841,14 @@ export class Game {
     this._danceStage = createDanceStage(this);
     // 音游中屏蔽输入层（document.keydown 先于 Game 的 window 监听，不拦这里人物会跟着左右键走）
     if (this.input && this.input.setGate) {
-      // 音游 + 跳舞机占用中：方向键归小游戏判定，不进 _keys（否则人物会跟着走）
-      this.input.setGate(() => !!(this._danceStage && this._danceStage.isPlaying())
-        || !!(this.familyFun && this.familyFun.activeKind() === 'dance'));
+      // 音游中 / 钓鱼中：移动键不进 _keys（否则人物会跟着走）
+      this.input.setGate(() => !!(this._danceStage && this._danceStage.isPlaying()) || !!this._fishLock);
     }
     this._danceHint = this._createDanceHint();
     // F 是统一互动键：准星/近处有学生时 → 长按蓄力扣分；否则走场景互动（上下车/索/球）。
     window.addEventListener('keydown', (e) => {
       // 跳舞音游中：左右键判定、Esc 退出，其余键吞掉（防止走动/互动）
       if (this._danceStage && this._danceStage.isPlaying()) { this._danceStage.onKey(e); return; }
-      // 跳舞机占用中：方向键 → 节奏判定（0=W 1=S 2=A 3=D），其余键吞掉
-      if (this.familyFun && this.familyFun.activeKind() === 'dance') {
-        const d = { KeyW: 0, KeyS: 1, KeyA: 2, KeyD: 3 }[e.code];
-        if (d !== undefined) { e.preventDefault(); this.familyFun.danceInput(d); }
-        else if (e.code === Config.INTERACT_KEY && !e.repeat) this.familyFun.interact();
-        return;
-      }
       if (e.code !== Config.INTERACT_KEY) return;
       if (e.repeat) return;
       if (isEditableTarget(document.activeElement)) return;
@@ -2491,7 +2484,7 @@ export class Game {
         // 合家欢交互物：welcome 补建（后进房的人能看到别人正在荡的秋千/开着的喷泉）
         if (this.familyFun && Array.isArray(msg.toys)) {
           for (const t of msg.toys) {
-            if (t && t.ev && t.ev !== 'hydrant' && t.ev !== 'bin' && t.ev !== 'desk') this.familyFun.applyRemote(t.ev, t);
+            if (t && t.ev === 'fish') this.familyFun.applyRemote('fish', t);
           }
         }
         // ⚠ 不读 welcome 的 want：违纪等级条本地攒、退出清零（用户定）
@@ -2681,11 +2674,10 @@ export class Game {
       }
       case 'toy': {
         // 场景玩具状态（消火栓喷水 / 垃圾桶藏身）：服务端已钳字段并房间广播（含自己）
-        if (this.toys && (msg.ev === 'hydrant' || msg.ev === 'bin' || msg.ev === 'desk')) {
-          this.toys.applyRemote(msg);
-        } else if (this.familyFun) {
-          // 合家欢交互物（秋千/钓鱼/烟花…）：与玩具共用 t:'toy' 协议，ev 不同
-          this.familyFun.applyRemote(msg.ev, msg);
+        if (msg.ev === 'fish') {
+          if (this.familyFun) this.familyFun.applyRemote('fish', msg);   // 钓鱼池占用
+        } else if (this.toys) {
+          this.toys.applyRemote(msg);   // 消火栓 / 垃圾桶 / 课桌
         }
         break;
       }
@@ -6001,6 +5993,50 @@ export class Game {
   }
 
   // 把一个效果对象（{k,v,s}）作用到本地玩家身上：范围内增益、技能槽触发都走这里，保证口径一致
+  // ---- 钓鱼：图鉴 / 进度条 / 钓鱼池登记 ----
+  _fishDexKey() {
+    const id = this._profile ? (this._profile.username || this._profile.nickname || '') : '';
+    return 'fp_fish_dex__' + (id || 'guest');
+  }
+  _loadFishDex() {
+    try { return JSON.parse(localStorage.getItem(this._fishDexKey()) || '{}') || {}; } catch (e) { return {}; }
+  }
+  _saveFishDex() {
+    try { localStorage.setItem(this._fishDexKey(), JSON.stringify(this._fishDex)); } catch (e) { /* 存储不可用：本次会话内仍计数 */ }
+  }
+  // 场景里所有钓鱼池 holder（userData.__fishpond 由 EditorBuildings.setupModel 打上）
+  _collectFishPonds() {
+    const out = [];
+    this.scene.traverse((o) => { if (o.userData && o.userData.__fishpond) out.push(o); });
+    this._fishPonds = out;
+    if (out.length) console.log('[钓鱼] 登记钓鱼池 ' + out.length + ' 个');
+  }
+  // 拉竿进度条：ratio 0~1（null = 隐藏）。屏幕上方一条红条，越短越急。
+  _setFishBar(r) {
+    if (!this._fishBarEl) {
+      const el = document.createElement('div');
+      el.id = 'fish-bar';
+      el.style.cssText = 'position:fixed;left:50%;top:18%;transform:translateX(-50%);width:220px;height:10px;'
+        + 'background:rgba(0,0,0,.45);border-radius:5px;display:none;z-index:9600;overflow:hidden;'
+        + 'box-shadow:0 0 0 2px rgba(255,255,255,.25);';
+      const inner = document.createElement('div');
+      inner.style.cssText = 'height:100%;width:100%;background:linear-gradient(90deg,#ff4d4d,#ffb84d);border-radius:5px;transform-origin:left;';
+      el.appendChild(inner);
+      document.body.appendChild(el);
+      this._fishBarEl = el; this._fishBarInner = inner;
+      const label = document.createElement('div');
+      label.style.cssText = 'position:fixed;left:50%;top:calc(18% + 14px);transform:translateX(-50%);color:#fff;font-weight:700;'
+        + 'font:700 15px system-ui,"Microsoft YaHei",sans-serif;text-shadow:0 1px 3px #000;display:none;z-index:9600;';
+      document.body.appendChild(label);
+      this._fishBarLabel = label;
+    }
+    if (r == null) { this._fishBarEl.style.display = 'none'; this._fishBarLabel.style.display = 'none'; return; }
+    this._fishBarEl.style.display = 'block';
+    this._fishBarLabel.style.display = 'block';
+    this._fishBarLabel.textContent = '拉竿！按 F';
+    this._fishBarInner.style.transform = 'scaleX(' + Math.max(0, Math.min(1, r)) + ')';
+  }
+
   _applyEffect(e) {
     if (!e || typeof e !== 'object') return;
     const phys = this.localPlayer.physics;
