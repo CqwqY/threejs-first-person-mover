@@ -2467,6 +2467,11 @@ export class Game {
           this.localState.x = msg.spawn.x;
           this.localState.z = msg.spawn.z;
           this.localState.yaw = msg.spawn.yaw;
+          // 调试直达：?tp=x,z 进场后瞬移到指定坐标（仅本机验证用，正常玩家不带此参数）
+          {
+            const m = /[?&]tp=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/.exec(String(location.search || ''));
+            if (m) { this.localState.x = +m[1]; this.localState.z = +m[2]; }
+          }
           this._placed = true;
           this._markTeleport();
         }
