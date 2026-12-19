@@ -69,7 +69,7 @@ import { applyMipBiasToScene, mipBiasFor, setMipBias, getMipBias } from '../worl
 // 异步烘焙出的 trimesh 都 push 进这个引用，否则异步结果会落进一个没人读的临时数组。
 // game 用于把场景里保存的 boundary（编辑器「边界」模式调出来的空气墙）应用到物理与场景上。
 async function _fetchRemoteScene(game, scene, roots, target) {
-  const data = await fetchRemoteScene();
+  const data = await fetchRemoteScene(game._mapId || '');
   if (!data) {
     // ⚠ 拉取失败会静默回退到打包的 editorMapData（那是一份空场景），表现为"楼突然没了"。
     // 必须出声，否则用户以为服务端数据丢了。
@@ -77,7 +77,7 @@ async function _fetchRemoteScene(game, scene, roots, target) {
     if (game._toast) game._toast('场景同步失败：显示的是本地兜底地图，部分建筑可能缺失');
     return;
   }
-  console.info('[场景同步] 远端场景已加载，建筑 ' + ((data.placed || data.items || []).length) + ' 项');
+  console.info('[场景同步] 远端场景已加载' + (game._mapId ? '（地图 ' + game._mapId + '）' : '') + '，建筑 ' + ((data.placed || data.items || []).length) + ' 项');
   try {
     target.length = 0;
     buildEditorBuildings(scene, roots, data, target);
@@ -239,10 +239,14 @@ export class Game {
     this._tsrOn = !!Config.TSR_ENABLED && loadSettings('scene-settings-game-v1').tsr !== false;
     // 遥测分组标签 ?tag=xxx：现场对照实验时给每局打标记，服务端数据按它分组对比
     this._telTag = '';
+    // 当前地图 id（多地图）：'' = 主地图；?map=classroom 直达「教室」。规则同服务端 sceneIdParam。
+    this._mapId = '';
     try {
       const q = new URLSearchParams(location.search);
       const tg = q.get('tag');
       if (tg) this._telTag = String(tg).slice(0, 24).replace(/[^\w-]/g, '');
+      const mp = String(q.get('map') || '').trim().toLowerCase();
+      if (/^[a-z0-9_-]{1,32}$/.test(mp)) this._mapId = mp;
       const tsrQ = q.get('tsr');
       if (tsrQ === '0') this._tsrOn = false;
       else if (tsrQ === '1') this._tsrOn = true;
@@ -334,6 +338,7 @@ export class Game {
 
     // ---- 静态世界（地面/道路/墙体 + 道具），返回统一的可编辑根列表 ----
     const roots = buildScenery(this.scene);
+    this._sceneryRoots = roots; // 多地图切换时重建建筑层要用同一份根（下标即 scenery.key）
     // 太阳只照第 1 层：让整个静态世界默认开第 1 层（受太阳实时照）；
     // 烘焙过的静态体在 buildEditorBuildings 里会被 markBakedLayers 关掉第 1 层改走 lightMap。
     enableDynamicLighting(this.scene);
@@ -390,8 +395,7 @@ export class Game {
     // 拉取失败会静默回退打包数据，所以这里不能 reject，否则加载屏会卡住。
     // 之后再跑一次「场景优化」：跨物件同材质合并 + 登记距离分级（Lod.js）。
     // 放在加载屏期间做，玩家看不到合并那一下的开销；失败也不影响玩法。
-    this._sceneReady = _fetchRemoteScene(this, this.scene, roots, this.colliders)
-      .then(() => {
+    this._sceneReady = _fetchRemoteScene(this, this.scene, roots, this.colliders)      .then(() => {
         // 远端场景是**原地改写** this.colliders 的 → 碰撞体宽相位网格必须重建
         if (this.localPlayer) this.localPlayer.markCollidersDirty();
         return optimizeEditorScene(this.scene);
@@ -2081,6 +2085,66 @@ export class Game {
     }
     this._markTeleport();
     this._toast('已复位到出生点');
+  }
+
+  // ---------- 多地图：切换地图（顶栏「教室」入口）----------
+  // 「切换」= 用目标地图的 scene 数据重建编辑器建筑层（buildEditorBuildings 内部会先清掉上一批 holder），
+  // 再把玩家传送到该地图的边界中心。地面/天空/光照框架不动，只换建筑与碰撞体。
+  // 入口映射：顶栏按钮文案 → 服务端 scenes/<id>.json 的 id。主地图 id 为空串。
+  _MAP_ENTRIES() {
+    return { '教室': 'classroom', '操场': 'playground' };
+  }
+  // mapId：'' = 主地图；其它 = 命名地图（规则同服务端：小写字母数字/下划线/连字符，≤32）
+  async _switchMap(mapId) {
+    const id = String(mapId == null ? '' : mapId).trim().toLowerCase();
+    if (id && !/^[a-z0-9_-]{1,32}$/.test(id)) { this._toast('地图 id 不合法'); return false; }
+    if (this._mapSwitching) { this._toast('正在切换地图…'); return false; }
+    if (id === this._mapId) { this._toast('已经在这张地图里了'); return true; }
+    if (this._combat) { this._toast('对战中不能切换地图'); return false; }
+    this._mapSwitching = true;
+    this._toast(id ? ('正在进入「' + id + '」…') : '正在返回主地图…');
+    try {
+      const data = await fetchRemoteScene(id);
+      if (!data) { this._toast('切换失败：地图加载不到'); return false; }
+      // 主地图的 roots（buildScenery 返回的可编辑根）在构造期就定了，切换只重建建筑层
+      const roots = this._sceneryRoots;
+      if (!roots) { this._toast('切换失败：场景根未就绪'); return false; }
+      // 下车 / 退出纸飞机 / 滑索 / 灵魂出窍 等「脱离常规物理」的状态先清掉，否则传送后下一帧又被拽走
+      if (this.localState.ride) this._dismountVehicle();
+      if (this.glider) this.glider.clear();
+      if (this.props && this.props.ridingBall) this.props.exitBall();
+      this._zip = null;
+      this._soul = null; // 灵魂出窍时相机脱离身体，不清掉传送后镜头留在旧地图
+      this.localState.veh = '';
+      this.localState.ride = 0;
+      this.colliders.length = 0;
+      buildEditorBuildings(this.scene, roots, data, this.colliders);
+      buildEditorLights(this.scene, data);
+      // ⚠ 边界必须显式落：没有 boundary 字段时不能「保持当前」——否则从教室（小边界）切回
+      //   没存边界的主地图，玩家会被教室的空气墙困住。主地图回落默认地面范围。
+      this._applyBoundary(data.boundary || defaultBoundary());
+      this._applyTrack(data.track || defaultTrack()); // 同理：主地图没存赛道时回落默认演示赛道，别把教室的赛道带过来
+      if (this.localPlayer) this.localPlayer.markCollidersDirty();
+      // 场景重建了：旧的四时段烘焙阴影图过期（新建筑不在图里），标记失效稍后自动重焙
+      this._bakedReady = false;
+      this._bakeWait = 0;
+      this._mapId = id;
+      // 传送到地图边界中心（没有边界就回原点）
+      const b = this.boundary;
+      const cx = b ? (b.minX + b.maxX) / 2 : 0;
+      const cz = b ? (b.minZ + b.maxZ) / 2 : 0;
+      this._teleportLocal(cx, 0, cz);
+      this._toast(id ? ('已进入地图「' + id + '」') : '已返回主地图');
+      // 切换后按钮文案要变（非主地图 → 「返回」），通知顶栏刷新
+      if (this._onMapChanged) this._onMapChanged(id);
+      return true;
+    } catch (e) {
+      console.warn('[Game] 切换地图失败:', e);
+      this._toast('切换失败：' + (e && e.message ? e.message : e));
+      return false;
+    } finally {
+      this._mapSwitching = false;
+    }
   }
 
   // 一天比例（0~1）的最短弧线性插值：处理跨零点（0.95→0.05 应走 +0.1 而非 -0.9）
@@ -5336,6 +5400,26 @@ export class Game {
     };
     this._topRow = row;
     this._btnBag = mk('背包', 'bag', () => this._toggleBag());
+    // 多地图入口：「教室」（非主地图时变成「返回」，点了回主地图）。
+    // 图标 home：Kenney 素材里有，语义上「进房间/回家」都讲得通；不用 map 图标是因它已被左上角小地图占用。
+    const entries = this._MAP_ENTRIES();
+    const firstKey = Object.keys(entries)[0];
+    this._btnMap = mk(firstKey, 'home', () => {
+      const cur = this._mapId;
+      if (cur) { this._switchMap(''); return; }        // 在命名地图里 → 回主地图
+      const target = entries[firstKey] || 'classroom'; // 在主地图 → 进第一张命名地图
+      this._switchMap(target);
+    });
+    // 地图切换完成后刷新按钮文案（构造期先按 ?map= 落一次，编辑器「试玩」直达时文案才对）
+    const refreshMapBtn = () => {
+      if (!this._btnMap) return;
+      const label = this._btnMap._label;
+      const name = this._mapId ? '返回' : firstKey;
+      if (label) label.textContent = name;
+      this._btnMap.title = this._mapId ? '返回主地图' : ('进入' + firstKey);
+    };
+    this._onMapChanged = refreshMapBtn;
+    refreshMapBtn();
     this._btnSettings = mk('设置', 'settings', () => this.settingsPanel.toggle());
     this._btnCombat = mk('对战匹配', 'combat', () => this._toggleCombat());
     this._btnFullscreen = mk('全屏', 'fullscreen', () => this._toggleFullscreen());

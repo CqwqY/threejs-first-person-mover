@@ -70,8 +70,18 @@ function defaultCollider() {
 // 保存/读取场景、素材清单、模型上传都指向同一台后端，编辑器改完线上游戏即可读到。
 // API_BASE 正常是 https://game666.wenyazw.top；万一没配到，就退回同源（见 UPLOAD_URL 兜底）。
 const API_ROOT = String(API_BASE || '').replace(/\/+$/, '');
-const MAP_URL = API_ROOT + '/api/scene';
-const SAVE_URL = API_ROOT + '/api/scene';
+// 多地图：?id=xxx 决定编辑器打开/保存哪张地图（服务端 data/scenes/<id>.json）；
+// 不带 id = 主地图（全局 editor-scene.json）。id 规则与服务端一致：小写字母数字/下划线/连字符，≤32。
+const MAP_ID = (() => {
+  try {
+    const id = String(new URLSearchParams(location.search).get('id') || '').trim().toLowerCase();
+    return /^[a-z0-9_-]{1,32}$/.test(id) ? id : '';
+  } catch (e) { return ''; }
+})();
+const MAP_QUERY = MAP_ID ? '?id=' + encodeURIComponent(MAP_ID) : '';
+const MAP_URL = API_ROOT + '/api/scene' + MAP_QUERY;
+const SAVE_URL = API_ROOT + '/api/scene' + MAP_QUERY;
+const SCENES_URL = API_ROOT + '/api/scenes';
 const UPLOAD_URL = API_ROOT + '/api/upload';
 // 同源兜底：编辑器也可能被本地 server（server/index.js）或 Vite dev 的代理托管，那时 /api/upload 直接可用
 const SAME_ORIGIN_UPLOAD = '/api/upload';
@@ -3176,7 +3186,7 @@ export function createEditor() {
       });
       const res = await r.json().catch(() => null);
       if (r.ok && res && res.ok) {
-        StepUI.status.textContent = '已保存编辑器场景';
+        StepUI.status.textContent = '已保存' + (MAP_ID ? '地图「' + MAP_ID + '」' : '编辑器场景');
         StepUI.status.className = 'save-status saved';
       } else if (r.status === 403) {
         StepUI.status.textContent = '保存失败：管理员密钥不对（先在进门密码框输入正确密码）';
@@ -3191,6 +3201,80 @@ export function createEditor() {
     }
   }
   StepUI.btnSave.onclick = saveToFile;
+
+  // ---------- 地图切换（多地图）----------
+  // 顶栏下拉列出 服务端 /api/scenes 返回的全部地图；切换 = 改 URL 的 ?id= 重新加载页面。
+  // 为什么整页重载而不是原地热切换：编辑器里散落着几十处按「一次性初始化」写的状态
+  // （素材库、选择集、组合草稿、烘焙缓存……），原地换图漏清一处就是脏数据；重载最可靠。
+  // 有未保存改动时先确认（dirty 判定复用状态栏文案）。
+  (function initMapSelector() {
+    const sel = document.getElementById('mapSel');
+    if (!sel) return;
+    const nameOf = (id) => {
+      if (!id) return '主地图';
+      const known = { classroom: '教室', playground: '操场' };
+      return known[id] || id;
+    };
+    function option(id, name) {
+      const o = document.createElement('option');
+      o.value = id;
+      o.textContent = name;
+      return o;
+    }
+    // 当前地图先放一项占位，列表拉到后再替换（拉失败也至少能显示当前在哪张图）
+    sel.appendChild(option(MAP_ID, nameOf(MAP_ID)));
+    sel.value = MAP_ID;
+    fetch(SCENES_URL).then((r) => (r.ok ? r.json() : null)).then((d) => {
+      if (!d || !Array.isArray(d.scenes)) return;
+      sel.textContent = '';
+      const ids = new Set();
+      for (const s of d.scenes) {
+        if (!s || ids.has(String(s.id))) continue;
+        ids.add(String(s.id));
+        sel.appendChild(option(String(s.id), s.name || nameOf(String(s.id))));
+      }
+      // 当前 id 不在列表里（刚新建、还没保存过）→ 补一项，否则下拉会跳回第一项
+      if (!ids.has(MAP_ID)) sel.appendChild(option(MAP_ID, nameOf(MAP_ID) + '（未保存）'));
+      sel.value = MAP_ID;
+    }).catch(() => { /* 列表拉不到：保留占位项，不影响编辑 */ });
+
+    sel.addEventListener('change', async () => {
+      const next = sel.value;
+      if (next === MAP_ID) return;
+      const dirty = StepUI.status && /未保存/.test(StepUI.status.textContent || '');
+      if (dirty && !window.confirm('当前地图有未保存的改动，切换后将丢失。确定切换？')) {
+        sel.value = MAP_ID; // 撤销选择
+        return;
+      }
+      const u = new URL(location.href);
+      if (next) u.searchParams.set('id', next); else u.searchParams.delete('id');
+      location.href = u.toString();
+    });
+    // 页面标题 + 「试玩」链接带上当前地图：试玩直接进这张图（游戏端读 ?map=，任务在 Game.js 实现）
+    if (MAP_ID) document.title = nameOf(MAP_ID) + ' · 城市建筑编辑器';
+    const play = document.getElementById('btnPlay');
+    if (play && MAP_ID) {
+      const pu = new URL(play.getAttribute('href') || '/', location.href);
+      pu.searchParams.set('map', MAP_ID);
+      play.setAttribute('href', pu.toString());
+    }
+    // 「新建地图」：弹框输入 id（规则同服务端），合法就跳过去（空白地图，保存后才出现在列表）
+    const btnNew = document.createElement('button');
+    btnNew.type = 'button';
+    btnNew.className = 'action primary';
+    btnNew.textContent = '新建地图';
+    btnNew.title = '输入地图 id（小写字母/数字/下划线/连字符）后打开一张空白地图';
+    btnNew.onclick = () => {
+      const raw = window.prompt('新地图的 id（小写字母、数字、下划线、连字符，最长 32）：', '');
+      if (raw == null) return;
+      const id = String(raw).trim().toLowerCase();
+      if (!/^[a-z0-9_-]{1,32}$/.test(id)) { window.alert('地图 id 不合法'); return; }
+      const u = new URL(location.href);
+      u.searchParams.set('id', id);
+      location.href = u.toString();
+    };
+    if (sel.parentElement) sel.parentElement.insertBefore(btnNew, sel.nextSibling);
+  })();
 
   // ---------- 光照烘焙：把太阳直射+阴影烤进各网格 lightMap ----------
   // 烘焙后静态建筑不再做实时阴影采样（手机填充率更低），实时太阳只照动态角色。

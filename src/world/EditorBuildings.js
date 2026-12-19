@@ -132,9 +132,12 @@ export function getEditorSceneRoots() {
 }
 
 // 运行时从远程后端拉取最新编辑器场景（在线同步）；失败返回 null 由调用方回退到打包数据
-export async function fetchRemoteScene() {
+// mapId 可选：传命名地图 id 则拉 data/scenes/<id>.json；不传 = 主地图（全局 editor-scene.json）
+export async function fetchRemoteScene(mapId) {
   try {
-    const r = await fetch(API_BASE + '/api/scene');
+    const id = mapId ? String(mapId) : '';
+    const q = id ? '?id=' + encodeURIComponent(id) : '';
+    const r = await fetch(API_BASE + '/api/scene' + q);
     if (!r.ok) return null;
     const d = await r.json();
     return d && typeof d === 'object' ? d : null;
