@@ -84,6 +84,7 @@ async function _fetchRemoteScene(game, scene, roots, target) {
     buildEditorLights(scene, data); // 远端光源覆盖打包数据；函数内部会先清掉上一次的光源，不会重复叠加
     game._applyBoundary(data.boundary); // 边界（空气墙）：没有该字段时保持默认，行为与改动前一致
     game._applyTrack(data.track);       // 赛道（校园狂飙）：没有该字段时保持默认演示赛道
+    game._applyMapGround(!!data.noFloor); // 自带地板的地图（教室）隐藏默认大地面
     // 场景重建了：旧的四时段烘焙阴影图过期（新建筑不在图里），标记失效稍后自动重焙
     game._bakedReady = false;
     game._bakeWait = 0;
@@ -2091,6 +2092,45 @@ export class Game {
   // 「切换」= 用目标地图的 scene 数据重建编辑器建筑层（buildEditorBuildings 内部会先清掉上一批 holder），
   // 再把玩家传送到该地图的边界中心。地面/天空/光照框架不动，只换建筑与碰撞体。
   // 入口映射：顶栏按钮文案 → 服务端 scenes/<id>.json 的 id。主地图 id 为空串。
+  // 地图自带地板时隐藏默认大地面（仅影响渲染；物理地面由 PlayerPhysics 的 groundY 管，与此无关）
+  // 同时切换「精简 UI」：教室这类地图只留退出 + 操作说明，技能栏/背包/对战等都藏掉
+  _applyMapGround(noFloor) {
+    const ground = this._sceneryRoots && this._sceneryRoots[0];
+    if (ground) ground.visible = !noFloor;
+    document.body.classList.toggle('kui-classroom', !!noFloor);
+    this._updateSkillBarVisibility();
+    if (noFloor) this._ensureClassroomBar();
+    else if (this._classroomBar) this._classroomBar.style.display = 'none';
+  }
+  // 教室地图右上角浮层：退出 + 操作说明（切回主地图时整条隐藏）
+  _ensureClassroomBar() {
+    if (!this._classroomBar) {
+      const bar = document.createElement('div');
+      bar.className = 'kui-classroom-bar';
+      const mkBtn = (text, onClick) => {
+        const b = document.createElement('button');
+        b.className = 'kui-cb';
+        b.textContent = text;
+        b.addEventListener('click', onClick);
+        bar.appendChild(b);
+        return b;
+      };
+      mkBtn('退出教室', () => this._switchMap(''));
+      mkBtn('操作', () => {
+        const h = document.querySelector('.kui-classroom-help');
+        if (h) h.remove();
+        else {
+          const help = document.createElement('div');
+          help.className = 'kui-classroom-help';
+          help.textContent = 'WASD 移动 / 空格 跳跃 / 鼠标 转视角 / Esc 释放鼠标';
+          document.body.appendChild(help);
+        }
+      });
+      document.body.appendChild(bar);
+      this._classroomBar = bar;
+    }
+    this._classroomBar.style.display = '';
+  }
   _MAP_ENTRIES() {
     return { '教室': 'classroom', '操场': 'playground' };
   }
@@ -2124,6 +2164,8 @@ export class Game {
       //   没存边界的主地图，玩家会被教室的空气墙困住。主地图回落默认地面范围。
       this._applyBoundary(data.boundary || defaultBoundary());
       this._applyTrack(data.track || defaultTrack()); // 同理：主地图没存赛道时回落默认演示赛道，别把教室的赛道带过来
+      // 教室这类「自带地板」的地图：隐藏默认大地面（roots[0] = 地面），切回主地图时恢复
+      this._applyMapGround(!!data.noFloor);
       if (this.localPlayer) this.localPlayer.markCollidersDirty();
       // 场景重建了：旧的四时段烘焙阴影图过期（新建筑不在图里），标记失效稍后自动重焙
       this._bakedReady = false;
@@ -7133,7 +7175,7 @@ export class Game {
   // —— 这些场景里技能栏无意义或已被别的操控顶替
   _updateSkillBarVisibility() {
     if (!this.skillSlots || typeof this.skillSlots.setVisible !== 'function') return;
-    this.skillSlots.setVisible(!this._combat && !this._soul && !this._isBuildActive() && !this.localState.ride);
+    this.skillSlots.setVisible(!this._combat && !this._soul && !this._isBuildActive() && !this.localState.ride && !this._isClassroomMap());
     // 显隐翻转后位置可能要变（攻击键显示/隐藏会改变技能键的挂靠对象）
     this._relayoutSkillBtn();
   }
@@ -7141,6 +7183,11 @@ export class Game {
   // 是否处于建造模式（锤子触发）
   _isBuildActive() {
     return !!(this._buildTool && typeof this._buildTool.isActive === 'function' && this._buildTool.isActive());
+  }
+
+  // 是否在精简 UI 的地图里（教室等 noFloor 地图）
+  _isClassroomMap() {
+    return document.body.classList.contains('kui-classroom');
   }
 
   _updateCombatHUD(res) {

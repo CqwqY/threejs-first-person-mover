@@ -368,6 +368,32 @@ export function ensureTheme() {
     body.kui-ride .kui-toprow,
     body.kui-ride #idc-layout { display: none !important; }
 
+    /* ---- 教室地图（精简 UI）----
+       body.kui-classroom 由 Game 在切入/切出 noFloor 地图时切换。
+       隐藏顶栏、校卡、技能槽、血条、攻击键、小地图；只留 Game 自建的「退出 + 操作」浮层（.kui-classroom-bar）。 */
+    body.kui-classroom .kui-toprow,
+    body.kui-classroom #idc-layout,
+    body.kui-classroom .sk-box,
+    body.kui-classroom .hp-box,
+    body.kui-classroom .atk-btn,
+    body.kui-classroom .minimap,
+    body.kui-classroom .kui-attack { display: none !important; }
+    .kui-classroom-bar {
+      position: fixed; right: calc(env(safe-area-inset-right, 0px) + 12px); top: calc(env(safe-area-inset-top, 0px) + 12px);
+      z-index: 9600; display: flex; gap: 8px; align-items: center;
+    }
+    .kui-classroom-bar .kui-cb {
+      font: 600 14px/1 var(--kui-font, sans-serif); color: var(--kui-paper, #fff);
+      background: var(--kui-ink, #222); border: 2px solid var(--kui-paper, #fff);
+      border-radius: 8px; padding: 10px 14px; cursor: pointer; letter-spacing: .5px;
+    }
+    .kui-classroom-bar .kui-cb:hover { background: var(--kui-accent, #c9a227); color: var(--kui-ink, #222); }
+    .kui-classroom-help {
+      position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + 16px); transform: translateX(-50%);
+      z-index: 9600; font: 13px/1.6 var(--kui-font, sans-serif); color: var(--kui-paper, #fff);
+      background: rgba(0,0,0,.55); border-radius: 8px; padding: 8px 14px; pointer-events: none;
+    }
+
     /* ---- 建造模式工具条 / 悬浮键（锤子触发）----
        里面的按钮一律用 .kui-btn 系（Kenney 按钮素材），这里只负责容器排布。
        容器 pointer-events:none，空隙仍可转视角；子元素各自 auto 才能点。 */
