@@ -318,6 +318,11 @@ export function buildEditorBuildings(scene, roots, dataOverride, outColliders) {
           const prefix = it.url === 'builtin:hydrant' ? 'h' : it.url === 'builtin:trashbin' ? 'b' : 'd';
           m.userData.__toyId = prefix + '_' + Math.round((it.x || 0) * 10) + '_' + Math.round((it.z || 0) * 10);
         }
+        // 合家欢交互物：同规则打稳定 id（前缀 f_），运行时 FamilyFun 按它匹配服务端回包
+        if (/^builtin:(swing|seesaw|merry|hammock|fountain|firework|portal|fishpond|arcade|chess|sled|dance|lift)$/.test(it.url || '')) {
+          m.userData.__toyId = 'f' + Math.round((it.x || 0) * 10) + '_' + Math.round((it.z || 0) * 10);
+          if (it.pair) m.userData.__portalPair = 'f' + Math.round((it.pair.x || 0) * 10) + '_' + Math.round((it.pair.z || 0) * 10);
+        }
       // 篮球架：把编辑器两点选出的世界矩形写进 userData（判定与可视化由 Basketball.js 读）
       if (it.url === 'builtin:hoop' && it.court) {
         const c = it.court;
@@ -349,7 +354,7 @@ export function buildEditorBuildings(scene, roots, dataOverride, outColliders) {
       // ⚠ builtin 交互摆件必须跳过合并：mergeStaticMeshes 会把被合并的 mesh removeFromParent，
       //   userData 里持有的 screen/lid/lens 引用会变成游离节点（不渲染、matrixWorld 停在旧值），
       //   导致售货机屏幕不亮、桶盖不透明、摄像头视角偏到原点。这些模型本来就十几个网格，合并收益为零。
-      const isInteractiveBuiltin = /^builtin:(hydrant|trashbin|trampoline|desk|vending|securitycam|monitor)$/.test(it.url || '');
+      const isInteractiveBuiltin = /^builtin:(hydrant|trashbin|trampoline|desk|vending|securitycam|monitor|swing|seesaw|merry|hammock|fountain|firework|portal|fishpond|arcade|chess|sled|dance|lift)$/.test(it.url || '');
       const doMerge = !lightmaps && !isInteractiveBuiltin;
       if (doMerge) {
         const st = mergeStaticMeshes(m);

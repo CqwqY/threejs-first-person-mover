@@ -11,6 +11,7 @@
 // 篮筐在 (0,3.05,-0.9)；篮球初始点在 structure 局部 (0,0.13,-2.2)。
 // 球场范围是世界矩形 {minX,maxX,minZ,maxZ}，存 placed 记录 court 字段 + userData.__hoop.court。
 import * as THREE from 'three';
+import { FAMILY_FUN_KINDS, clearFamilyFunInstances } from './familyFunModels.js';
 
 export const ZIPLINE_URL = 'builtin:zipline';
 export const HOOP_URL = 'builtin:hoop';
@@ -39,6 +40,7 @@ const _tramps = [], _desks = [], _vendings = [], _cameras = [], _monitors = [];
 export function clearBuiltinInstances() {
   _zips.length = 0; _zones.length = 0; _hoops.length = 0; _hydrants.length = 0; _bins.length = 0;
   _tramps.length = 0; _desks.length = 0; _vendings.length = 0; _cameras.length = 0; _monitors.length = 0;
+  clearFamilyFunInstances();
 }
 export function getTrampolines() { return _tramps; }
 export function getDesks() { return _desks; }
@@ -129,6 +131,8 @@ export function createBuiltin(kind) {
   if (kind === 'vending') return buildVending();
   if (kind === 'securitycam') return buildSecurityCam();
   if (kind === 'monitor') return buildMonitor();
+  const ff = FAMILY_FUN_KINDS[kind];
+  if (ff) return ff();
   return new THREE.Group();
 }
 

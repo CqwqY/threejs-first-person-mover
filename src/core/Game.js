@@ -11,6 +11,7 @@ import { ADAPT, adaptScaleDecision, tsrScaleCap } from './AdaptiveScale.js';
 import { vehicleSeatPose } from '../world/Attachment.js';
 import { getZiplines, getZones, pointInZoneLocal, projectOnSegment } from '../world/builtins.js';
 import { createSceneToys } from '../world/Toys.js';
+import { createFamilyFun } from '../world/FamilyFun.js';
 import { sceneFire, setSceneEventSyncHook } from '../world/sceneEvents.js';
 import { updateSceneMovers, sceneMoverCount, getSceneMoverSnapshot, applySceneMoverSnapshot } from '../world/sceneMovers.js';
 import { createSettingsPanel, loadSettings, computeSunOffset, DEFAULT_SETTINGS } from '../ui/SettingsPanel.js';
@@ -514,6 +515,27 @@ export class Game {
       sendHurtNpc: (npc, damage) => { if (this.network) this.network.sendHurtNpc(npc, damage); },
     });
 
+    // ---- 合家欢交互物（秋千/跷跷板/旋转木马/钓鱼/投篮机/烟花/跳舞机/传送门…）----
+    // 与 toys 并列：占用由服务端仲裁（走 t:'toy' 协议），动效各端本地积分，不传角度。
+    this.familyFun = createFamilyFun({
+      scene: this.scene,
+      getPlayer: () => this.localState,
+      getPhysics: () => this.localPlayer && this.localPlayer.physics,
+      getCamera: () => this.camera,
+      isEnabled: () => !this._soul && !this._dead && !this._combat && !this._isBuildActive(),
+      onToast: (m) => this._toast(m),
+      sendToy: (ev, info) => { if (this.network) this.network.sendToy(ev, info); },
+      getPlayerById: (id) => {
+        if (!this.playerManager || !this.playerManager.players) return null;
+        const rp = this.playerManager.players.get(id);
+        return rp ? rp.state : null;
+      },
+      heal: (n) => this._changeHealth(n),
+      selfId: () => (this.localState ? this.localState.id : ''),
+      addCoins: (profile, n) => addCoins(profile, n),
+      getProfile: () => this._profile,
+    });
+
     // ---- 地图索引追踪（I 键）：索引非平地楼房 + 俯视平面地图，为 NPC 寻路留数据 ----
     this.mapIndex = createMapIndex(this.scene, {
       getPlayer: () => this.localState,
@@ -818,13 +840,22 @@ export class Game {
     this._danceStage = createDanceStage(this);
     // 音游中屏蔽输入层（document.keydown 先于 Game 的 window 监听，不拦这里人物会跟着左右键走）
     if (this.input && this.input.setGate) {
-      this.input.setGate(() => !!(this._danceStage && this._danceStage.isPlaying()));
+      // 音游 + 跳舞机占用中：方向键归小游戏判定，不进 _keys（否则人物会跟着走）
+      this.input.setGate(() => !!(this._danceStage && this._danceStage.isPlaying())
+        || !!(this.familyFun && this.familyFun.activeKind() === 'dance'));
     }
     this._danceHint = this._createDanceHint();
     // F 是统一互动键：准星/近处有学生时 → 长按蓄力扣分；否则走场景互动（上下车/索/球）。
     window.addEventListener('keydown', (e) => {
       // 跳舞音游中：左右键判定、Esc 退出，其余键吞掉（防止走动/互动）
       if (this._danceStage && this._danceStage.isPlaying()) { this._danceStage.onKey(e); return; }
+      // 跳舞机占用中：方向键 → 节奏判定（0=W 1=S 2=A 3=D），其余键吞掉
+      if (this.familyFun && this.familyFun.activeKind() === 'dance') {
+        const d = { KeyW: 0, KeyS: 1, KeyA: 2, KeyD: 3 }[e.code];
+        if (d !== undefined) { e.preventDefault(); this.familyFun.danceInput(d); }
+        else if (e.code === Config.INTERACT_KEY && !e.repeat) this.familyFun.interact();
+        return;
+      }
       if (e.code !== Config.INTERACT_KEY) return;
       if (e.repeat) return;
       if (isEditableTarget(document.activeElement)) return;
@@ -2457,6 +2488,12 @@ export class Game {
         if (this.schoolNpc && !this._npcSuppressed && Array.isArray(msg.teachers)) this.schoolNpc.applyTeacherSnapshot(msg.teachers);
         // 场景玩具补发：后进房的人也要看到正在喷的水流 / 已藏人的桶
         if (this.toys && Array.isArray(msg.toys)) for (const t of msg.toys) this.toys.applyRemote(t);
+        // 合家欢交互物：welcome 补建（后进房的人能看到别人正在荡的秋千/开着的喷泉）
+        if (this.familyFun && Array.isArray(msg.toys)) {
+          for (const t of msg.toys) {
+            if (t && t.ev && t.ev !== 'hydrant' && t.ev !== 'bin' && t.ev !== 'desk') this.familyFun.applyRemote(t.ev, t);
+          }
+        }
         // ⚠ 不读 welcome 的 want：违纪等级条本地攒、退出清零（用户定）
         this.playerManager.setLocal(msg.id);
         // 本地名牌：登录了用昵称，否则游客样式
@@ -2644,7 +2681,12 @@ export class Game {
       }
       case 'toy': {
         // 场景玩具状态（消火栓喷水 / 垃圾桶藏身）：服务端已钳字段并房间广播（含自己）
-        if (this.toys) this.toys.applyRemote(msg);
+        if (this.toys && (msg.ev === 'hydrant' || msg.ev === 'bin' || msg.ev === 'desk')) {
+          this.toys.applyRemote(msg);
+        } else if (this.familyFun) {
+          // 合家欢交互物（秋千/钓鱼/烟花…）：与玩具共用 t:'toy' 协议，ev 不同
+          this.familyFun.applyRemote(msg.ev, msg);
+        }
         break;
       }
       case 'scene_event': {
@@ -8532,6 +8574,8 @@ export class Game {
     if (this._nearVehicle()) { this._toggleVehicle(); return; }
     // 1) 场景玩具：监控面板/喷水/藏桶/抱桌时优先退出，靠近时开启（5 类交互物）
     if (this.toys && this.toys.interact()) return;
+    // 合家欢交互物（秋千/钓鱼/投篮机/烟花…）：排在玩具之后、其它交互之前
+    if (this.familyFun && this.familyFun.interact()) return;
     // 1) 挂在索上：这一下是松手
     if (this._zip) { this._exitZipline(); return; }
     // 2) 锁在球里：这一下是出来
@@ -8708,6 +8752,13 @@ export class Game {
       if (hint && hint.indexOf('F ') === 0) {
         const label = hint.slice(2).split('（')[0];
         out.push(markF({ text: label, fn: () => this.toys.interact() }));
+      }
+    }
+    // 合家欢交互物：与玩具同形式（占用中显示退出/确认，否则显示动作文案）
+    if (this.familyFun) {
+      const ffHint = this.familyFun.getHint();
+      if (ffHint && ffHint.indexOf('F ') === 0) {
+        out.push(markF({ text: ffHint.slice(2).split(' · ')[0], fn: () => this.familyFun.interact() }));
       }
     }
     const tab = this._zoneTabActive;
@@ -9446,6 +9497,7 @@ export class Game {
     // 场景玩具：先算喷水冲走（写 velocityHold），本帧玩家物理就能用上
     if (this.toys) {
       this.toys.update(dt);
+      if (this.familyFun) this.familyFun.update(dt, performance.now());
       // 监控面板 DOM 与 Toys 内部状态同步（F 键/按钮/失能清理都能正确显隐）
       const open = this.toys.isMonitorOpen();
       if (this._monitorPanel) {
