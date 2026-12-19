@@ -533,7 +533,16 @@ export class Game {
       selfId: () => (this.localState ? this.localState.id : ''),
       addCoins: (profile, n) => addCoins(profile, n),
       getProfile: () => this._profile,
-      getFishPonds: () => this._fishPonds || (this._fishPonds = []),
+      // 钓鱼池列表：GLB 异步加载，__fishpond 标记在 setupModel 时才打上。
+      // 这里惰性收集：缓存为空就重新 traverse（每帧最多一次，池子很少，开销可忽略）。
+      getFishPonds: () => {
+        // 未收集到时节流重试（500ms 一次），避免每帧 traverse 整个场景
+        if ((!this._fishPonds || !this._fishPonds.length) && performance.now() - (this._fishPondsAt || 0) > 500) {
+          this._fishPondsAt = performance.now();
+          this._collectFishPonds();
+        }
+        return this._fishPonds || [];
+      },
       onLockInput: (on) => { this._fishLock = on; },   // 钓鱼中锁移动：Input gate 读这个
       onProgress: (r) => this._setFishBar(r),
       ui: this._fishUI = createFishFightUI(),
@@ -6023,8 +6032,9 @@ export class Game {
   _collectFishPonds() {
     const out = [];
     this.scene.traverse((o) => { if (o.userData && o.userData.__fishpond) out.push(o); });
+    const prev = this._fishPonds ? this._fishPonds.length : -1;
     this._fishPonds = out;
-    if (out.length) console.log('[钓鱼] 登记钓鱼池 ' + out.length + ' 个');
+    if (out.length && out.length !== prev) console.log('[钓鱼] 登记钓鱼池 ' + out.length + ' 个');
   }
   // 拉竿进度条：ratio 0~1（null = 隐藏）。屏幕上方一条红条，越短越急。
   _setFishBar(r) {
