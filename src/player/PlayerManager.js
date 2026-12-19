@@ -120,9 +120,10 @@ export class PlayerManager {
 //   玩家刚换房（换房本来就该由 leave/match 消息负责通知）。
 //   ⇒ 删除只认两个权威来源：**leave 消息**与 **welcome 的在线列表**（pruneTo，立即生效）；
 //     快照缺席只做兜底，且必须**连续缺席约 2 秒**才动手。
-  applySnapshot(players, skipIds) {
+  applySnapshot(players, skipIds, localMap) {
     // 畸形包（players 不是数组）直接忽略：绝不能把「没拿到数据」当成「人都走光了」
     if (!Array.isArray(players)) return;
+    if (localMap !== undefined) this._localMap = localMap; // 供 applyPeerState 复用（P2P 直连包也按地图过滤）
     const seen = new Set();
     // 快照是 20Hz（50ms/帧）：40 帧 ≈ 2 秒。兜底删除要远慢于任何正常抖动。
     const MISS_LIMIT = 40;
@@ -130,6 +131,8 @@ export class PlayerManager {
     for (const data of players) {
       // 跳过本地玩家，避免服务器状态覆盖本地预测位置
       if (data.id === this.localId) continue;
+      // 不同地图的玩家互不可见：不加入 seen → 走下面的兜底删除（约 2 秒后移除模型）
+      if (localMap !== undefined && (data.map || '') !== localMap) continue;
 
       seen.add(data.id);
       this.miss.delete(data.id); // 这帧见到了：清零缺席计数
@@ -166,10 +169,22 @@ export class PlayerManager {
   // 若模型还没建好就先不管——等快照把人建出来，直连随后只负责刷新位置。
   applyPeerState(id, data) {
     if (!id || id === this.localId || !data) return;
+    // 不同地图的玩家互不可见：直连包直接丢弃（不更新、不清 miss → 快照兜底会把模型删掉）
+    if (this._localMap !== undefined && (data.map || '') !== this._localMap) return;
     const remote = this.players.get(id);
     if (remote) {
       remote.applyState(data);
       this.miss.delete(id); // 直连有数据，别被快照兜底误删
+    }
+  }
+
+  // 切地图时立即移除「不在当前地图」的玩家模型（不等 2 秒兜底）
+  pruneOtherMaps(localMap) {
+    this._localMap = localMap;
+    for (const [id, p] of [...this.players]) {
+      if (id === this.localId) continue;
+      const m = p.target ? p.target.map : p.map;
+      if ((m || '') !== (localMap || '')) this.removePlayer(id, '切到地图「' + (localMap || '主') + '」，对方在「' + (m || '主') + '」');
     }
   }
 

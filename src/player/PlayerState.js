@@ -25,6 +25,7 @@ export class PlayerState {
     this.veh = '';  // 所乘载具的标识（Config.VEHICLE_ID），用于把前后座配成一对
     this.tp = 0;    // 瞬移序号：每次重生/传送自增。远端看到序号变了就直接落位，不插值、不平滑
     this.mt = '';   // 挂载目标（驾驶员玩家 id）：ride===2 时位置 = 目标权威位置 + 本地偏移，不链式计算
+    this.map = '';  // 所在地图 id（'' = 主地图）：不同地图的玩家互不可见
   }
 
   // 生成用于网络传输的纯 JSON 快照（不包含 onGround 之外的派生/本地字段）
@@ -44,6 +45,7 @@ export class PlayerState {
       veh: this.veh,
       tp: this.tp,
       mt: this.mt,
+      map: this.map,
     };
   }
 
@@ -64,6 +66,7 @@ export class PlayerState {
     if (data.veh !== undefined) this.veh = data.veh;
     if (data.tp !== undefined) this.tp = data.tp;
     if (data.mt !== undefined) this.mt = data.mt;
+    if (data.map !== undefined) this.map = data.map;
     return this;
   }
 

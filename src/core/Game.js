@@ -29,7 +29,7 @@ import { createMapIndex } from '../world/MapIndex.js';
 import { setUnlitTreeBrightness } from '../world/AssetLoader.js';
 import { createShopPanel } from '../ui/ShopPanel.js';
 import { loadWallet, buyItem, addCoins, rewardBossKill, redeemCode, SHOP_ITEMS, setCatalog, furnitureNames, migrateFurnitureToBag, itemByName, isOwned } from '../player/Shop.js';
-import { buildEditorBuildings, buildEditorLights, fetchRemoteScene, setEditorSceneVisible, optimizeEditorScene, syncFakeWindowEnvs, getEditorSceneRoots } from '../world/EditorBuildings.js';
+import { buildEditorBuildings, buildEditorLights, fetchRemoteScene, setEditorSceneVisible, optimizeEditorScene, syncFakeWindowEnvs, getEditorSceneRoots, whenEditorLoadsSettled } from '../world/EditorBuildings.js';
 import { updateLod } from '../world/Lod.js';
 import { initBuildingTool, setBuildAreas } from '../world/BuildingTool.js';
 import { defaultBoundary, normalizeBoundary, boundaryWallSpecs, BOUNDARY_THICKNESS } from '../world/Boundary.js';
@@ -85,6 +85,8 @@ async function _fetchRemoteScene(game, scene, roots, target) {
     game._applyBoundary(data.boundary); // 边界（空气墙）：没有该字段时保持默认，行为与改动前一致
     game._applyTrack(data.track);       // 赛道（校园狂飙）：没有该字段时保持默认演示赛道
     game._applyMapGround(!!data.noFloor); // 自带地板的地图（教室）隐藏默认大地面
+    if (game.localState) game.localState.map = game._mapId || ''; // 直达 ?map= 时快照也要带地图 id
+    if (game.playerManager) game.playerManager._localMap = game._mapId || '';
     // 场景重建了：旧的四时段烘焙阴影图过期（新建筑不在图里），标记失效稍后自动重焙
     game._bakedReady = false;
     game._bakeWait = 0;
@@ -431,7 +433,8 @@ export class Game {
       getPhysics: () => this.localPlayer && this.localPlayer.physics,
       onToast: (m) => this._toast(m),
       isEnabled: () => !this._combat && !this._dead && !this._soul && !this._zip
-        && !(this.props && this.props.ridingBall) && !this._isBuildActive() && !!this.localState,
+        && !(this.props && this.props.ridingBall) && !this._isBuildActive() && !!this.localState
+        && !this._isClassroomMap(), // 教室地图不带球
       // 手持球挂在相机下：第三人称必须收起，否则贴在屏幕上（与棍子/加特林/控制枪一致）
       isFirstPerson: () => !this.thirdPerson,
     });
@@ -2099,6 +2102,11 @@ export class Game {
     if (ground) ground.visible = !noFloor;
     document.body.classList.toggle('kui-classroom', !!noFloor);
     this._updateSkillBarVisibility();
+    // 教室地图：清掉篮球（球场在主地图，球的 mesh 留在场景里会从教室窗外看到）
+    if (this.basketball) {
+      if (noFloor) this.basketball.clear();
+      else this.basketball.setColliders(this.colliders);
+    }
     if (noFloor) this._ensureClassroomBar();
     else if (this._classroomBar) this._classroomBar.style.display = 'none';
   }
@@ -2160,6 +2168,9 @@ export class Game {
       this.colliders.length = 0;
       buildEditorBuildings(this.scene, roots, data, this.colliders);
       buildEditorLights(this.scene, data);
+      // 等模型真正加载完再传送：否则玩家先落进空场景，几秒后墙才「凭空出现」（教室这类大 GLB 尤其明显）
+      this._toast(id ? ('正在加载「' + id + '」…') : '正在加载主地图…');
+      await whenEditorLoadsSettled();
       // ⚠ 边界必须显式落：没有 boundary 字段时不能「保持当前」——否则从教室（小边界）切回
       //   没存边界的主地图，玩家会被教室的空气墙困住。主地图回落默认地面范围。
       this._applyBoundary(data.boundary || defaultBoundary());
@@ -2171,6 +2182,11 @@ export class Game {
       this._bakedReady = false;
       this._bakeWait = 0;
       this._mapId = id;
+      if (this.localState) this.localState.map = id; // 快照带上地图 id，别的客户端据此过滤掉不同地图的人
+      // 切地图瞬间把「别的地图的人」立即清掉（不等 2 秒兜底），并让直连过滤用上新地图
+      if (this.playerManager && typeof this.playerManager.pruneOtherMaps === 'function') {
+        this.playerManager.pruneOtherMaps(id);
+      }
       // 传送到地图边界中心（没有边界就回原点）
       const b = this.boundary;
       const cx = b ? (b.minX + b.maxX) / 2 : 0;
@@ -2499,7 +2515,7 @@ export class Game {
         if (this.schoolNpc && msg.teachers) this.schoolNpc.applyTeacherSnapshot(msg.teachers);
         if (!this._trainLocal) {
           // 已直连的玩家交给 P2P 更新，快照里跳过他们（但 applySnapshot 仍会把他们记为「见过」，不会误删）
-          this.playerManager.applySnapshot(this._resolveMountedPlayers(msg.players), this._directIds);
+          this.playerManager.applySnapshot(this._resolveMountedPlayers(msg.players), this._directIds, this._mapId || '');
         }
         // 对战中：人数即「同场人数」，供对战状态条显示
         if (this._combat) this._combat.alive = (msg.players || []).length;
