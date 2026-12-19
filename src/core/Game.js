@@ -2480,8 +2480,8 @@ export class Game {
           this.localState.z = msg.spawn.z;
           this.localState.yaw = msg.spawn.yaw;
           // 调试直达：?tp=x,z 覆盖出生点（仅本机验证用，正常玩家不带此参数）
-          this._tpParam = /[?&]tp=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/.exec(String(location.search || ''));
-          if (this._tpParam) { this.localState.x = +this._tpParam[1]; this.localState.z = +this._tpParam[2]; }
+          this._tpParam = /[?&]tp=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(?:,(-?\d+(?:\.\d+)?))?/.exec(String(location.search || ''));
+          if (this._tpParam) { this.localState.x = +this._tpParam[1]; this.localState.z = +this._tpParam[2]; if (this._tpParam[3] != null) this.localState.yaw = +this._tpParam[3]; }
           this._placed = true;
           this._markTeleport();
         }
