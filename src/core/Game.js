@@ -12,6 +12,9 @@ import { vehicleSeatPose } from '../world/Attachment.js';
 import { getZiplines, getZones, pointInZoneLocal, projectOnSegment } from '../world/builtins.js';
 import { createSceneToys } from '../world/Toys.js';
 import { createFamilyFun } from '../world/FamilyFun.js';
+import * as Fishing from '../world/Fishing.js';
+import { createFishFightUI } from '../ui/FishFightUI.js';
+import { createFishShopPanel } from '../ui/FishShopPanel.js';
 import { sceneFire, setSceneEventSyncHook } from '../world/sceneEvents.js';
 import { updateSceneMovers, sceneMoverCount, getSceneMoverSnapshot, applySceneMoverSnapshot } from '../world/sceneMovers.js';
 import { createSettingsPanel, loadSettings, computeSunOffset, DEFAULT_SETTINGS } from '../ui/SettingsPanel.js';
@@ -532,10 +535,12 @@ export class Game {
       getFishPonds: () => this._fishPonds || (this._fishPonds = []),
       onLockInput: (on) => { this._fishLock = on; },   // 钓鱼中锁移动：Input gate 读这个
       onProgress: (r) => this._setFishBar(r),
-      dex: {
-        add: (name) => { this._fishDex[name] = (this._fishDex[name] || 0) + 1; this._saveFishDex(); },
-      },
+      ui: this._fishUI = createFishFightUI(),
+      fish: Fishing,
+      isDown: (code) => (code === 'KeyF' ? !!this._fishHold : code === 'Mouse0' ? !!this._fishMouseHold : false),
     });
+    // 钓鱼 HUD：等级 / 经验条 / 渔具店按钮（常驻右上，靠近池边显示）
+    this._fishHud = this._buildFishHud();
 
     // ---- 地图索引追踪（I 键）：索引非平地楼房 + 俯视平面地图，为 NPC 寻路留数据 ----
     this.mapIndex = createMapIndex(this.scene, {
@@ -850,8 +855,9 @@ export class Game {
       // 跳舞音游中：左右键判定、Esc 退出，其余键吞掉（防止走动/互动）
       if (this._danceStage && this._danceStage.isPlaying()) { this._danceStage.onKey(e); return; }
       if (e.code !== Config.INTERACT_KEY) return;
-      if (e.repeat) return;
       if (isEditableTarget(document.activeElement)) return;
+      this._fishHold = true;
+      if (e.repeat) return;
       // 靠近舞台时 F = 开始跳舞（与「跳舞 (F)」按钮同义，不占场景互动）
       if (this._danceStage && this._danceStage.isNear(this.localState.x, this.localState.z)
         && !this._soul && !this._dead && !this._combat) {
@@ -862,9 +868,13 @@ export class Game {
       if (act && act.fn) { act.fn(); return; }
       this._interactKey(); // 候选还没准备好时退回旧分派（首帧兜底）
     });
+    // 鼠标左键按住状态：钓鱼搏鱼也接受鼠标左键（Input gate 期间 _keys 被清空，这里独立记）
+    window.addEventListener('mousedown', (e) => { if (e.button === 0) this._fishMouseHold = true; });
+    window.addEventListener('mouseup', (e) => { if (e.button === 0) this._fishMouseHold = false; });
     // F 松开：蓄力未满就取消（满了在 update 里已自动扣分并清零）
     window.addEventListener('keyup', (e) => {
       if (e.code !== Config.INTERACT_KEY) return;
+      this._fishHold = false;
       if (this._fineCharging) this._cancelFineCharge();
     });
     // ---- 玩家聊天：PC 按 T 开输入框，手机点左下角的「聊」按钮 ----
@@ -2461,6 +2471,7 @@ export class Game {
         // 确定本地 id，注册自己（模型隐藏），并加入服务器已存在的玩家
         const firstPlace = !this._placed; // 仅首次进入才用出生点；重连保留当前位置
         this.localState.id = msg.id;
+        this._fishSt = null; // 换账号/重连：钓鱼成长状态按账号重载
         if (this.network) this.network.setSelfId(msg.id); // 玩家网格据此判断谁发起直连
         // 用服务端分配的出生点初始化本地位置/朝向，避免都堆在原点
         if (firstPlace) {
@@ -6041,6 +6052,71 @@ export class Game {
     this._fishBarLabel.textContent = '拉竿！按 F';
     this._fishBarInner.style.transform = 'scaleX(' + Math.max(0, Math.min(1, r)) + ')';
   }
+  // 钓鱼 HUD：左上角小卡片（等级 + 经验条 + 渔具店按钮）。靠近池边或钓鱼中显示。
+  _buildFishHud() {
+    const el = document.createElement('div');
+    el.id = 'fish-hud';
+    el.style.cssText =
+      'position:fixed;left:12px;top:calc(env(safe-area-inset-top,0px) + 64px);z-index:9500;display:none;' +
+      'font:13px/1.4 system-ui,"Microsoft YaHei",sans-serif;color:#fff;text-shadow:0 1px 2px #000;' +
+      'background:rgba(0,0,0,.45);border-radius:10px;padding:8px 12px;pointer-events:auto;min-width:150px;';
+    el.innerHTML =
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">' +
+      '<span data-lv style="font-weight:700;">Lv.1</span>' +
+      '<button type="button" data-shop style="font:12px system-ui;padding:2px 10px;border-radius:999px;border:1px solid #fff;background:rgba(255,255,255,.15);color:#fff;cursor:pointer;">渔具店</button>' +
+      '</div>' +
+      '<div style="margin-top:5px;height:5px;border-radius:3px;background:rgba(255,255,255,.2);overflow:hidden;">' +
+      '<div data-xp style="height:100%;width:0;background:linear-gradient(90deg,#4fc3f7,#80deea);border-radius:3px;"></div></div>' +
+      '<div data-xpt style="margin-top:3px;font-size:11px;opacity:.85;">经验 0/30</div>';
+    document.body.appendChild(el);
+    el.querySelector('[data-shop]').addEventListener('click', () => this._openFishShop());
+    this._fishShopPanel = createFishShopPanel({
+      getState: () => ({ st: this._fishState(), coins: loadWallet(this._profile).coins }),
+      onBuy: (id) => this._buyFishItem(id),
+    });
+    return el;
+  }
+  _fishState() {
+    if (!this._fishSt) {
+      const acc = this._profile ? (this._profile.username || this._profile.nickname || 'guest') : 'guest';
+      this._fishSt = Fishing.loadState(acc);
+    }
+    return this._fishSt;
+  }
+  _openFishShop() {
+    if (!this._fishShopPanel) return;
+    this._fishShopPanel.open();
+  }
+  _buyFishItem(id) {
+    const st = this._fishState();
+    const item = Fishing.FISH_SHOP.find((it) => it.id === id);
+    if (!item) return;
+    const prof = this._profile;
+    if (!prof) { this._toast('游客无法购买，请先登录'); return; }
+    let price = 0;
+    if (item.kind === 'bait') price = item.price;
+    else { const lv = st[item.kind] || 0; const next = item.levels[lv + 1]; if (!next) return; price = next.price; }
+    const w = loadWallet(prof);
+    if ((w.coins || 0) < price) { this._toast('学币不够'); return; }
+    addCoins(prof, -price);
+    if (item.kind === 'bait') { st.baitLeft += item.baitN; st.baitMul = item.baitMul; }
+    else st[item.kind] = (st[item.kind] || 0) + 1;
+    const acc = prof.username || prof.nickname || 'guest';
+    Fishing.saveState(acc, st);
+    this._toast((item.kind === 'bait' ? '买了 ' : '升级到 ') + item.name + (item.kind === 'bait' ? ' x' + item.baitN : ''));
+    this._fishShopPanel.render();
+  }
+  _updateFishHud() {
+    const el = this._fishHud;
+    if (!el) return;
+    const near = this.familyFun && (this.familyFun.isActive() || this.familyFun.getHint());
+    if (!near) { el.style.display = 'none'; return; }
+    const st = this._fishState();
+    el.style.display = 'block';
+    el.querySelector('[data-lv]').textContent = 'Lv.' + st.level + (st.baitLeft > 0 ? ' · 饵 ' + st.baitLeft : '');
+    el.querySelector('[data-xp]').style.width = Math.round(100 * st.xp / Fishing.xpNeed(st.level)) + '%';
+    el.querySelector('[data-xpt]').textContent = '经验 ' + st.xp + '/' + Fishing.xpNeed(st.level);
+  }
 
   _applyEffect(e) {
     if (!e || typeof e !== 'object') return;
@@ -9538,7 +9614,7 @@ export class Game {
     // 场景玩具：先算喷水冲走（写 velocityHold），本帧玩家物理就能用上
     if (this.toys) {
       this.toys.update(dt);
-      if (this.familyFun) this.familyFun.update(dt, performance.now());
+      if (this.familyFun) { this.familyFun.update(dt, performance.now()); this._updateFishHud(); }
       // 监控面板 DOM 与 Toys 内部状态同步（F 键/按钮/失能清理都能正确显隐）
       const open = this.toys.isMonitorOpen();
       if (this._monitorPanel) {
