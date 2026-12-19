@@ -208,6 +208,7 @@ export function mergeStaticMeshes(root, opts = {}) {
   const rel = new THREE.Matrix4();
 
   // 先按「材质外观」分组（同一材质下再按几何属性布局分批）
+  const keep = opts.keep || null; // 调用方指定「绝不能被合并」的 mesh（运行时要单独操作它的）
   const matGroups = new Map(); // matSig -> { material, list: [mesh] }
   for (const o of meshes) {
     // 不能合并的：骨骼/morph 网格（几何会随动画变）、材质数组网格（各部分要各自渲染）。
@@ -216,6 +217,7 @@ export function mergeStaticMeshes(root, opts = {}) {
     // 按 group 跳过会让内置几何与不少导出模型完全无法合并。
     if (o.isSkinnedMesh || (o.morphTargetInfluences && o.morphTargetInfluences.length)) continue;
     if (Array.isArray(o.material)) continue;
+    if (keep && keep.has(o)) continue;
     const ms = materialSigKey(o.material);
     let mg = matGroups.get(ms);
     if (!mg) { mg = { material: o.material, list: [] }; matGroups.set(ms, mg); }

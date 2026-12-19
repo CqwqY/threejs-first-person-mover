@@ -358,14 +358,31 @@ export function buildEditorBuildings(scene, roots, dataOverride, outColliders) {
       const lightmaps = (it.lightmaps && it.lightmaps.length) ? it.lightmaps : null;
       // ⚠ 烘焙过的物体：绝不做跨子网格合并 —— 合并会把网格名改掉，烘焙按「网格名」存的 key 就对不上了。
       //   保留原始网格结构，烘焙结果才能按名套回；同时静态体改走 lightMap（关第 1 层、收实时太阳）。
-      // ⚠ builtin 交互摆件必须跳过合并：mergeStaticMeshes 会把被合并的 mesh removeFromParent，
-      //   userData 里持有的 screen/lid/lens 引用会变成游离节点（不渲染、matrixWorld 停在旧值），
-      //   导致售货机屏幕不亮、桶盖不透明、摄像头视角偏到原点。这些模型本来就十几个网格，合并收益为零。
-      const isInteractiveBuiltin = /^builtin:(hydrant|trashbin|trampoline|desk|vending|securitycam|monitor|swing|seesaw|merry|hammock|fountain|firework|portal|fishpond|arcade|chess|sled|dance|lift)$/.test(it.url || '')
-        || /\/fishpond\.glb(\?|$)/.test(it.url || '');   // 钓鱼池：运行时要找 water 子节点，不能合并
-      const doMerge = !lightmaps && !isInteractiveBuiltin;
+      // ⚠ builtin 交互摆件：**只合并运行时不单独操作的那部分网格**。
+      //   mergeStaticMeshes 会把被合并的 mesh removeFromParent —— userData 里持有的
+      //   screen/lid/lens 一旦被并走就成游离节点（不渲染、matrixWorld 停在旧值）：
+      //   售货机屏幕不亮、桶盖不透明、摄像头视角偏到原点。
+      //   以前的做法是整件跳过合并 → 8 张课桌 = 48 个 mesh、7 个垃圾桶 = 21 个，主渲染 + 阴影趟各画一遍，
+      //   「面向建筑时 draw call 翻倍」里它们占大头（线上实测 27 件交互摆件 ≈ 300 个独立 mesh）。
+      //   现在：把 userData 里引用到的 mesh 收进 keep 集合（它们原样保留），其余同材质的照合。
+      //   ⚠ 钓鱼池是 GLB（water 子节点按名字找，不是引用）：整件不动。
+      const isInteractiveBuiltin = /^builtin:(hydrant|trashbin|trampoline|desk|vending|securitycam|monitor|swing|seesaw|merry|hammock|fountain|firework|portal|fishpond|arcade|chess|sled|dance|lift)$/.test(it.url || '');
+      const isFishPondGlb = /\/fishpond\.glb(\?|$)/.test(it.url || '');   // 钓鱼池：运行时要找 water 子节点，不能合并
+      const doMerge = !lightmaps && !isFishPondGlb;
       if (doMerge) {
-        const st = mergeStaticMeshes(m);
+        // 交互 builtin：收集 userData（任意层级）里引用到的 Object3D，合并时原样保留
+        let keep = null;
+        if (isInteractiveBuiltin) {
+          keep = new Set();
+          const scan = (v, depth) => {
+            if (!v || depth > 3) return;
+            if (v && v.isObject3D) { keep.add(v); return; }
+            if (typeof v !== 'object') return;
+            for (const k of Object.keys(v)) scan(v[k], depth + 1);
+          };
+          scan(m.userData, 0);
+        }
+        const st = mergeStaticMeshes(m, keep ? { keep, minMeshes: 3 } : undefined);
         if (st.after < st.before) {
           console.info('[EditorBuildings] ' + (holder.name || 'model') + ' 网格合并 ' + st.before + ' → ' + st.after +
             '（主渲染 + 阴影贴图两趟各少 ' + (st.before - st.after) + ' 次 draw call）');
@@ -374,7 +391,9 @@ export function buildEditorBuildings(scene, roots, dataOverride, outColliders) {
       enableShadows(m);
       // 标记「可以参与跨物件合并」：complex 物体要靠渲染网格烘 trimesh 碰撞，
       // 合并会把网格搬走，可能让还在后台跑的烘焙算一半 —— 宁可少合也不出错。
-      holder.userData.__batchable = !isComplex && doMerge;
+      // 交互 builtin 仍不参与**跨物件**合并：keep 的那些 mesh 留在各自 holder 里，
+      // 跨物件合并按材质分组时会把不同实例的同材质 mesh 并走，holder 内结构就乱了。
+      holder.userData.__batchable = !isComplex && doMerge && !isInteractiveBuiltin;
       if (isComplex) bakeComplex();
       // 光照烘焙分层：默认开第 1 层（受太阳实时照）；下面若带烘焙结果则关掉第 1 层改走 lightMap。
       enableDynamicLighting(holder);

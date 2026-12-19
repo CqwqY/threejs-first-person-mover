@@ -2217,6 +2217,11 @@ export class Game {
       // 等模型真正加载完再传送：否则玩家先落进空场景，几秒后墙才「凭空出现」（教室这类大 GLB 尤其明显）
       this._toast(id ? ('正在加载「' + id + '」…') : '正在加载主地图…');
       await whenEditorLoadsSettled();
+      // 场景优化（跨物件同材质合并 + LOD 登记）必须对新地图再跑一遍：
+      // buildEditorBuildings 开头 clearLodTargets() 已清空上一张图的登记，这里不补跑 =
+      // 新地图所有物件永远全细节渲染 + 不参与跨物件合并（主地图启动路径由 _sceneReady 链负责）。
+      try { await optimizeEditorScene(this.scene); } catch (e) { console.warn('[Game] 切图后场景优化失败（保持原样）:', e); }
+      this._collectFishPonds(); // 新地图里的钓鱼池也要重新登记（GLB 刚加载完）
       // ⚠ 边界必须显式落：没有 boundary 字段时不能「保持当前」——否则从教室（小边界）切回
       //   没存边界的主地图，玩家会被教室的空气墙困住。主地图回落默认地面范围。
       this._applyBoundary(data.boundary || defaultBoundary());
@@ -6116,9 +6121,12 @@ export class Game {
     const el = this._fishHud;
     if (!el) return;
     const near = this.familyFun && (this.familyFun.isActive() || this.familyFun.getHint());
-    if (!near) { el.style.display = 'none'; return; }
+    if (!near) { if (this._fishHudOn) { el.style.display = 'none'; this._fishHudOn = false; } return; }
+    if (!this._fishHudOn) { el.style.display = 'block'; this._fishHudOn = true; this._fishHudSig = ''; }
     const st = this._fishState();
-    el.style.display = 'block';
+    const sig = st.level + '|' + st.xp + '|' + st.baitLeft;
+    if (sig === this._fishHudSig) return;   // 没变化不碰 DOM
+    this._fishHudSig = sig;
     el.querySelector('[data-lv]').textContent = 'Lv.' + st.level + (st.baitLeft > 0 ? ' · 饵 ' + st.baitLeft : '');
     el.querySelector('[data-xp]').style.width = Math.round(100 * st.xp / Fishing.xpNeed(st.level)) + '%';
     el.querySelector('[data-xpt]').textContent = '经验 ' + st.xp + '/' + Fishing.xpNeed(st.level);
