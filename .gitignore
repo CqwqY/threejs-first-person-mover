@@ -1,6 +1,7 @@
 # 依赖与构建产物不入库
 node_modules/
 dist/
+.vite_chk_*/
 
 # Android 构建缓存与产物（工程源码 android/ 要入库，便于复现构建；这些是缓存和打包结果）
 android/.gradle/

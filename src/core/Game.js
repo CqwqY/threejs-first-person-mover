@@ -2107,6 +2107,11 @@ export class Game {
       if (noFloor) this.basketball.clear();
       else this.basketball.setColliders(this.colliders);
     }
+    // 教室地图：清掉学生 NPC / 巡视老师（他们是主地图的玩法元素；教室是独立空间）。
+    // 切回主地图后由服务端快照自动重建（applySnapshot 每帧拉），不用手动恢复。
+    // ⚠ 必须同时挡住快照入口：只 clear() 的话下一帧快照又把它们加回来了（教室里仍能看到学生）。
+    this._npcSuppressed = !!noFloor;
+    if (noFloor && this.schoolNpc) this.schoolNpc.clear();
     if (noFloor) this._ensureClassroomBar();
     else if (this._classroomBar) this._classroomBar.style.display = 'none';
   }
@@ -2448,8 +2453,8 @@ export class Game {
         // 服务端补发的活动球：prop 是单条广播不进快照，后进房的人靠这份列表补建
         this._pendingProps = Array.isArray(msg.props) ? msg.props : [];
         // 学生 NPC：welcome 补发当前列表，别等第一帧快照（否则刚进游戏看到空校园）
-        if (this.schoolNpc && Array.isArray(msg.npcs)) this.schoolNpc.applySnapshot(msg.npcs);
-        if (this.schoolNpc && Array.isArray(msg.teachers)) this.schoolNpc.applyTeacherSnapshot(msg.teachers);
+        if (this.schoolNpc && !this._npcSuppressed && Array.isArray(msg.npcs)) this.schoolNpc.applySnapshot(msg.npcs);
+        if (this.schoolNpc && !this._npcSuppressed && Array.isArray(msg.teachers)) this.schoolNpc.applyTeacherSnapshot(msg.teachers);
         // 场景玩具补发：后进房的人也要看到正在喷的水流 / 已藏人的桶
         if (this.toys && Array.isArray(msg.toys)) for (const t of msg.toys) this.toys.applyRemote(t);
         // ⚠ 不读 welcome 的 want：违纪等级条本地攒、退出清零（用户定）
@@ -2511,8 +2516,8 @@ export class Game {
         // ⚠ 这一行不能放进下面的 _trainLocal 分支：否则训练场兜底时网格永远不建，连日志都没有。
         if (this.network) this.network.setScope((msg.players || []).map((p) => p.id));
         // 学生 NPC：独立字段，不混进 players（避免破坏快照增量）。对战房服务端不发。
-        if (this.schoolNpc && msg.npcs) this.schoolNpc.applySnapshot(msg.npcs);
-        if (this.schoolNpc && msg.teachers) this.schoolNpc.applyTeacherSnapshot(msg.teachers);
+        if (this.schoolNpc && !this._npcSuppressed && msg.npcs) this.schoolNpc.applySnapshot(msg.npcs);
+        if (this.schoolNpc && !this._npcSuppressed && msg.teachers) this.schoolNpc.applyTeacherSnapshot(msg.teachers);
         if (!this._trainLocal) {
           // 已直连的玩家交给 P2P 更新，快照里跳过他们（但 applySnapshot 仍会把他们记为「见过」，不会误删）
           this.playerManager.applySnapshot(this._resolveMountedPlayers(msg.players), this._directIds, this._mapId || '');

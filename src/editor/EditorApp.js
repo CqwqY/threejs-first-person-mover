@@ -300,6 +300,8 @@ export function createEditor() {
     boundary: defaultBoundary(),
     boundaryFocus: true, // 边界模式：只显示边界（把模型/景物/光源藏起来，看得更清）
     boundaryDrag: null,  // 正在拖的边界手柄 { kind:'edge'|'corner', side?/keys? }
+    // 自带地板的地图（教室 GLB 含 Floor）：游戏端隐藏默认大地面 + 切精简 UI。随场景一起保存。
+    noFloor: false,
     // 赛道（校园狂飙）：在「赛道」模式里编辑，随场景一起保存为 track 字段
     track: defaultTrack(),
     trackFocus: true,   // 赛道模式：只显示赛道（把模型/景物/光源藏起来，看得清）
@@ -415,6 +417,7 @@ export function createEditor() {
     bMaxZ: document.getElementById('bMaxZ'),
     bHeight: document.getElementById('bHeight'),
     bShow: document.getElementById('bShow'),
+    bNoFloor: document.getElementById('bNoFloor'),
     bFocus: document.getElementById('bFocus'),
     bFrame: document.getElementById('bFrame'),
     bFit: document.getElementById('bFit'),
@@ -920,6 +923,7 @@ export function createEditor() {
     setFieldValue(StepUI.bMaxZ, b.maxZ);
     setFieldValue(StepUI.bHeight, b.wallHeight);
     if (StepUI.bShow) StepUI.bShow.checked = !!b.showWalls;
+    if (StepUI.bNoFloor) StepUI.bNoFloor.checked = !!state.noFloor;
     if (StepUI.bFocus) StepUI.bFocus.checked = !!state.boundaryFocus;
     if (StepUI.bHint) {
       StepUI.bHint.textContent = b.showWalls
@@ -1191,6 +1195,8 @@ export function createEditor() {
     if (Number.isFinite(v)) setBoundary({ wallHeight: v });
   });
   if (StepUI.bShow) StepUI.bShow.onchange = () => setBoundary({ showWalls: StepUI.bShow.checked });
+  // 自带地板：不走 setBoundary（那是边界字段），直接改 state 并标记脏
+  if (StepUI.bNoFloor) StepUI.bNoFloor.onchange = () => { state.noFloor = StepUI.bNoFloor.checked; markDirty(); };
   if (StepUI.bFocus) StepUI.bFocus.onchange = () => applyBoundaryFocus(StepUI.bFocus.checked);
   if (StepUI.bFrame) StepUI.bFrame.onclick = () => frameBoundaryTop();
   if (StepUI.bFit) StepUI.bFit.onclick = () => setBoundary(defaultBoundary()); // 贴合地面边缘
@@ -2899,6 +2905,8 @@ export function createEditor() {
       // 场地边界（空气墙）：游戏运行时读这份数据决定玩家能走到哪；
       // 不写这个字段时游戏用地面范围兜底，所以旧存档一样能跑。
       boundary: { ...state.boundary },
+      // 自带地板的地图（如教室）：游戏端据此隐藏默认大地面。不写 = false（旧存档一样能跑）
+      noFloor: !!state.noFloor,
       // 赛道（校园狂飙）：游戏「校园狂飙」玩法读这份数据决定门的位置与圈数。
       // 不写该字段时游戏用默认演示赛道兜底，所以旧存档一样能跑。
       track: { ...state.track, checkpoints: state.track.checkpoints.map((c) => ({ ...c })) },
@@ -3159,6 +3167,8 @@ export function createEditor() {
     // 4) 读回场地边界（空气墙）。旧存档没这个字段 → 保持默认（地面范围），行为不变。
     const bnd = normalizeBoundary(data && data.boundary);
     if (bnd) state.boundary = bnd;
+    // 自带地板标记（教室等 GLB 含地板的地图）：存档里有就沿用，没有保持 false
+    if (data && data.noFloor !== undefined) state.noFloor = !!data.noFloor;
     // 赛道：存档里没有 track 字段就保持当前（默认演示赛道）
     const trk = normalizeTrack(data && data.track);
     if (trk) state.track = trk;

@@ -311,7 +311,8 @@ export function buildEditorBuildings(scene, roots, dataOverride, outColliders) {
 
     // 模型加载完成后的统一处理：合并静态子网格 → 开阴影 → 按需烘焙 trimesh
       const setupModel = (m) => {
-        holder.add(m);
+      holder.add(m);
+      adoptModelLights(m);
         // 交互玩具的稳定 id：必须用 placed 初始位置算（抱起后会移动，重算会让远端匹配不到）
         if (/^builtin:(hydrant|trashbin|desk)$/.test(it.url || '')) {
           const prefix = it.url === 'builtin:hydrant' ? 'h' : it.url === 'builtin:trashbin' ? 'b' : 'd';
@@ -542,6 +543,30 @@ export function buildEditorBuildings(scene, roots, dataOverride, outColliders) {
 
 function enableShadows(obj) {
   obj.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+}
+
+// GLB 自带的灯（KHR_lights_punctual，Blender 导出时写进去的）：three 的 GLTFLoader 会把它们
+// 按物理单位挂成 PointLight/SpotLight/DirectionalLight。Blender 点光源按「瓦特」导出，换算成
+// 坎德拉后数值很大（教室 45W 灯 ≈ 2445 cd），而本项目的编辑器点光源是 intensity*0.7 的量级。
+// 这里统一缩到与编辑器点光源同一量级，并登记进阴影管理器（光被墙挡住、按距离分配阴影名额）。
+// 否则教室这类「自带灯的模型」一进去就过曝白屏，且灯不投影。
+// 缩放系数：Blender 45W 灯 ≈ 2445 cd，目标 ~30 cd（3m 处约 3 lux，室内柔和照明）→ 1/80。
+const GLB_POINT_LIGHT_SCALE = 1 / 80;
+function adoptModelLights(m) {
+  m.traverse((o) => {
+    if (o.isPointLight) {
+      o.intensity = Math.max(0.05, o.intensity * GLB_POINT_LIGHT_SCALE);
+      o.decay = 2;
+      registerPointLight(o);
+      o.userData.__baseIntensity = o.intensity;
+    } else if (o.isSpotLight) {
+      o.intensity = Math.max(0.05, o.intensity * GLB_POINT_LIGHT_SCALE);
+      o.decay = 2;
+    } else if (o.isDirectionalLight) {
+      // 模型里不该带太阳（场景已有昼夜循环的太阳），直接关掉，避免双太阳把白天烧白
+      o.intensity = 0;
+    }
+  });
 }
 
 // （旧版曾在这里画「区域顶上选项卡」的 canvas sprite —— 选项卡已改成玩家 UI
