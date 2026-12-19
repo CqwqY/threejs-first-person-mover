@@ -6066,7 +6066,7 @@ export class Game {
     const el = document.createElement('div');
     el.id = 'fish-hud';
     el.style.cssText =
-      'position:fixed;left:12px;top:calc(env(safe-area-inset-top,0px) + 64px);z-index:9500;display:none;' +
+      'position:fixed;right:calc(env(safe-area-inset-right,0px) + 14px);top:calc(env(safe-area-inset-top,0px) + 64px);z-index:9500;display:none;' +
       'font:13px/1.4 system-ui,"Microsoft YaHei",sans-serif;color:#fff;text-shadow:0 1px 2px #000;' +
       'background:rgba(0,0,0,.45);border-radius:10px;padding:8px 12px;pointer-events:auto;min-width:150px;';
     el.innerHTML =

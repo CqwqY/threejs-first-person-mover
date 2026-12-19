@@ -17,7 +17,7 @@ import { fightParams, pickFish, consumeBait } from './Fishing.js';
 const REACH = 2.6;          // 抛竿距离（米，池边到玩家）
 const BITE_MIN = 1500;      // 咬钩最短等待
 const BITE_MAX = 4000;      // 咬钩最长等待
-const BITE_WINDOW = 900;    // 咬钩后可拉竿的窗口
+const BITE_WINDOW = 1300;   // 咬钩后可拉竿的窗口
 const WATER_Y = 0.42;       // 水面局部高度（与 Blender 模型一致）
 const WATER_R = 1.55;       // 水面半径
 const PULL_UP = 1.25;       // 按住时张力上升速度（条/s）
