@@ -5172,5 +5172,7 @@ let _lastWindowEnv = null; // 上次同步给障眼法窗户的环境贴图引�
   if (btnSettings) btnSettings.onclick = () => settingsPanel.toggle();
   state.settingsPanel = settingsPanel;
 
-  return { state, setMode };
+  // 多暴露几个句柄给 LoomWeave 桥接（src/editor/LoomWeaveBridge.js）：
+  // scene/camera/renderer 交给协同编辑器预览，markDirty/syncPropsUI 用于把外部改动标成未保存。
+  return { state, setMode, scene, camera, renderer, markDirty, syncPropsUI };
 }

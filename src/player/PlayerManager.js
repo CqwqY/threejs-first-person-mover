@@ -1,5 +1,6 @@
 // 职责：管理所有玩家（本地 + 远程）的注册、快照同步与插值更新，作为联机的玩家中心枢纽。
 import { RemotePlayer } from './RemotePlayer.js';
+import { getSkinId } from './SkinSystem.js';
 import { enableDynamicLighting } from '../world/Lights.js';
 
 export class PlayerManager {
@@ -33,13 +34,15 @@ export class PlayerManager {
   // name 用于头顶名牌文字；color 为名牌文字颜色；缺省时由 RemotePlayer 按状态里的 num 推导
   // gender：可选，显式指定人物素材（本地玩家用自己选的性别）；不传则由 RemotePlayer 按序号奇偶兜底
   // src：可选，来路标记（welcome/join/snapshot），只用于增删流水，方便排查
-  addPlayer(id, stateData, name, color, gender, src) {
+  // skinId：可选，指定皮肤；本地玩家缺省用设置里选的皮肤
+  addPlayer(id, stateData, name, color, gender, src, skinId = null) {
     // 已存在则直接返回
     if (this.players.has(id)) {
       return this.players.get(id);
     }
 
-    const remote = new RemotePlayer(id, stateData, name, color, gender);
+    const isLocal = id === this.localId;
+    const remote = new RemotePlayer(id, stateData, name, color, gender, skinId || (isLocal ? getSkinId() : null));
     this.scene.add(remote.model);
     this.miss.delete(id); // 重新出现：清掉缺席计数
     this._note('add', id, src || '');
@@ -51,7 +54,7 @@ export class PlayerManager {
     //   optimizeEditorScene 的整场景遍历也会跳过它。人物占屏像素少，这点收益不值得冒这个险。
 
     // 本地玩家第一人称看不到自己，模型设为不可见
-    if (id === this.localId) {
+    if (isLocal) {
       remote.model.visible = false;
     }
 

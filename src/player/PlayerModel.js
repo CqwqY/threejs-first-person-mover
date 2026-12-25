@@ -14,6 +14,7 @@
 //   旧的 AutoRig.js（靠顶点高度硬分区猜骨架）与 bake-player-rig.mjs（Mixamo 路线）均已弃用。
 import * as THREE from 'three';
 import { instantiate, instantiateRigged } from '../world/AssetLoader.js';
+import { getSkin, getSkinUrl, getUrlSkinId } from './SkinSystem.js';
 import { Config } from '../config.js';
 import { attachFakeShadow } from '../world/FakeShadow.js';
 
@@ -90,13 +91,21 @@ function ensureFallbackBody(entry) {
   entry.faceHolder = null;
 }
 
+// 角色皮肤 URL：显式 skinId（本地玩家所选）> ?skin= 全局覆盖 > 默认校服。
+// 两套 GLB 骨骼名/层级/动画完全一致（13 骨 / 7 段动画），可互换而不改动画或物理逻辑。
+function playerSkinUrl(skinId) {
+  return getSkinUrl(skinId || getUrlSkinId() || 'student');
+}
+
 // 构建一个模型的“身体”：加载带骨骼的 GLB，接上 AnimationMixer（待机/走/跑），
 // 失败则回退为静态等比缩放；朝向统一由 applyCfg/modelDeg 控制。
+// token 用来作废过期的异步加载：快速连点换肤时，先发的包后到绝不能把旧皮肤盖回来。
 function buildBody(entry) {
-  // 玩家身体统一用 Gobkit 卡通学生（CC0，13 骨骼 / Idle·Walk·Run 齐全）。
+  const token = ++entry._skinToken;
   // 不再按性别换 boy/girl-rig：保留 entry.gender 只为网络协议/云存档兼容，不影响外观。
-  return instantiateRigged('/assets/student.glb')
+  return instantiateRigged(playerSkinUrl(entry.skinId))
     .then(({ root, animations }) => {
+      if (token !== entry._skinToken) return false;
       entry.rig = null;
       entry.faceHolder = null;
 
@@ -134,13 +143,14 @@ function buildBody(entry) {
     .catch((e) => {
       // 带骨骼的版本加载失败：退回旧的静态模型（至少人还在，不会隐形）
       console.warn('[PlayerModel] 骨骼身体加载失败（' + entry.gender + '），退回静态模型:', e);
-      return buildStaticBody(entry);
+      return buildStaticBody(entry, token);
     });
 }
 
 // 兜底：静态等比缩放的旧模型（无骨骼无动画）
-function buildStaticBody(entry) {
-  return instantiate('/assets/student.glb').then((model) => {
+function buildStaticBody(entry, token) {
+  return instantiate(playerSkinUrl(entry.skinId)).then((model) => {
+    if (token !== entry._skinToken) return false;
     // 与骨骼路径同一标定值（真机 11），别用包围盒推导。
     let sScale = NaN;
     try { sScale = parseFloat(new URLSearchParams(window.location.search).get('playerScale')); } catch (e) { /* ignore */ }
@@ -341,7 +351,7 @@ export function debugCalibFrame() {
 }
 
 // 创建玩家模型；label 为头顶名牌文字（如"玩家1"），gender 决定使用 girl/boy 素材，color 为名牌文字颜色
-export function createPlayerModel(label = '', gender = 'boy', color = '#ffffff') {
+export function createPlayerModel(label = '', gender = 'boy', color = '#ffffff', skinId = null) {
   const group = new THREE.Group();
   // ⚠ 人物整组不参与「背面剔除收敛」：身体是 SkinnedMesh，骨骼矩阵可能带镜像（负行列式）
   //   把三角形绕向翻掉，而 three 只看 object.matrixWorld 的行列式 ⇒ 收敛成单面后身体会整只消失
@@ -395,11 +405,22 @@ export function createPlayerModel(label = '', gender = 'boy', color = '#ffffff')
   drawHpBar(hpBar.ctx, 1); // 初始满血
 
   // 注册本次模型条目，并立即构建身体
-  const entry = { group, gender, faceHolder: null, rig: null };
+  const entry = { group, gender, faceHolder: null, rig: null, skinId, _skinToken: 0 };
   models.push(entry);
   buildBody(entry);
 
   return group;
+}
+
+// 运行时热换肤：只换指定玩家模型的身体，名牌/血条/手持物/位置/动画状态全部保留。
+// 走 swapBody 的「先加后摘」顺序，失败时旧身体仍在，不会出现「人在但模型没了」。
+export function applySkinToGroup(group, skinId) {
+  if (!group) return false;
+  const entry = models.find((e) => e.group === group);
+  if (!entry) return false;
+  entry.skinId = getSkin(skinId).id;
+  buildBody(entry);
+  return true;
 }
 
 // 占位人形：身躯 + 头，作为 GLB 加载完成前的兜底，保证玩家一开始可见

@@ -17,7 +17,7 @@ import { createFishFightUI } from '../ui/FishFightUI.js';
 import { createFishShopPanel } from '../ui/FishShopPanel.js';
 import { sceneFire, setSceneEventSyncHook } from '../world/sceneEvents.js';
 import { updateSceneMovers, sceneMoverCount, getSceneMoverSnapshot, applySceneMoverSnapshot } from '../world/sceneMovers.js';
-import { createSettingsPanel, loadSettings, computeSunOffset, DEFAULT_SETTINGS } from '../ui/SettingsPanel.js';
+import { createSettingsPanel, loadSettings, saveSettings, computeSunOffset, DEFAULT_SETTINGS } from '../ui/SettingsPanel.js';
 import { icon } from '../ui/icons.js';
 import { keyBadge } from '../ui/KeyHints.js';
 import { fullscreenSupported, isFullscreen, toggleFullscreen, onFullscreenChange } from '../ui/fullscreen.js';
@@ -52,7 +52,8 @@ import { PlayerManager } from '../player/PlayerManager.js';
 import { SchoolNpcManager } from '../player/SchoolNpcManager.js';
 import { PlayerState } from '../player/PlayerState.js';
 import { LocalPlayer } from '../player/LocalPlayer.js';
-import { setModelScale, setHeldItem, setNameTagsVisible, setHealthBarsVisible, createHeldWeapon, tickPlayerModels, spinHeldBarrels, setModelDead } from '../player/PlayerModel.js';
+import { setModelScale, setHeldItem, setNameTagsVisible, setHealthBarsVisible, createHeldWeapon, tickPlayerModels, spinHeldBarrels, setModelDead, applySkinToGroup } from '../player/PlayerModel.js';
+import { getUrlSkinId, setSkin, skinIdFromLabel, skinLabelOf } from '../player/SkinSystem.js';
 import { getBagKey, addToBag, loadBag, removeFromBag, setBagAccount, bagCloudEnabled, syncBag, takeGuestBag } from '../player/Inventory.js';
 import { markSaveDirty } from '../player/CloudSave.js';
 import { itemIconSvg, itemIconKeyFor } from '../ui/itemIcons.js';
@@ -723,6 +724,14 @@ export class Game {
     // 不骑车时这一层恒等于 state.yaw，等于没开（见 LocalPlayer.update）。
     if (this.localPlayer) this.localPlayer.rideLookEnabled = true;
 
+    // ?skin=cyber 临时覆盖：先同步进游戏设置键，避免面板初始化把皮肤盖回默认校服
+    const _urlSkin = getUrlSkinId();
+    if (_urlSkin) {
+      const _gs = loadSettings('scene-settings-game-v1');
+      _gs.skin = skinLabelOf(_urlSkin);
+      saveSettings(_gs, 'scene-settings-game-v1');
+    }
+
     // ---- 设置面板（游戏端）：只开放视距 + 阴影等图形项，不开放光照强度 ----
     this.settingsPanel = createSettingsPanel(      {
         // 触屏设备不显示「操作说明」区块（没有物理键盘，列 WASD 只是占地方）
@@ -818,6 +827,13 @@ export class Game {
           if (this.localPlayer) this.localPlayer.setRideViewLocked(v === '锁视角');
           this._syncRideViewBtn();
         },
+        // 角色皮肤：热换本地玩家身体，名牌/血条/手持物/位置不动；设置初始化时也会调一次，
+        // 正好把已保存的皮肤同步给 SkinSystem（供 PlayerManager 建本地模型时读取）。
+        skin: (v) => {
+          const id = setSkin(skinIdFromLabel(v));
+          const local = this.playerManager && this.playerManager.getLocalPlayer();
+          if (local) applySkinToGroup(local.model, id);
+        },
         quality: (v) => this._applyQuality(v), // 画质档：聚合控制阴影分辨率 / dpr 封顶 / 阴影类型
         // 模型/贴图缓存：清掉本机那份，下次进游戏重新下载（换过模型时用）
         assetCache: () => this._clearAssetCache(),
@@ -827,7 +843,7 @@ export class Game {
         telemetryAuto: (v) => { telemetryAutoSet(!!v); if (v && this._started) this._scheduleTelemetry(); },
       },
       {
-        fields: ['quality', 'renderScale', 'sharpen', 'tsr', 'antiAlias', 'viewFar', 'shadowR', 'shadowSize', 'castShadow', 'nameTag', 'showFps', 'skillLayout', 'rideView', 'dayNight', 'dayCycle', 'bgmVolume', 'dayOffset', 'assetCache'],
+        fields: ['quality', 'renderScale', 'sharpen', 'tsr', 'antiAlias', 'viewFar', 'shadowR', 'shadowSize', 'castShadow', 'nameTag', 'showFps', 'skillLayout', 'rideView', 'skin', 'dayNight', 'dayCycle', 'bgmVolume', 'dayOffset', 'assetCache'],
         storeKey: 'scene-settings-game-v1',
         modal: true,   // 游戏端用居中弹窗；编辑器仍走右上浮层（调光照时要能看着场景）
         title: '设置',

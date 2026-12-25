@@ -37,6 +37,7 @@ export const DEFAULT_SETTINGS = {
   showFps: true, // 右上角常驻帧数角标（默认开；关掉即隐藏，不影响玩法）
   skillLayout: '轮盘', // 手机技能槽排布：轮盘 / 2行竖列（PC 无影响）
   rideView: '视角操控', // 骑车视角：视角操控（自由视角，鼠标可左右掰头看）/ 锁视角（相机恒在车后）
+  skin: '校园学生', // 角色皮肤：校园学生 / 赛博机甲（仅本地玩家外观，不改网络协议）
   dayNight: true, // 是否开启昼夜循环
   dayCycle: 600, // 一昼夜时长（秒，默认 10 分钟），越大变化越慢
   bgmVolume: 0.25, // 背景音乐音量（0 = 静音），默认就很小声
@@ -175,6 +176,7 @@ const FIELDS = [
   // 手机端技能槽的两种排布：轮盘省地方但要点两下；网格一眼看见、点一下就用（仅触屏生效）
   { id: 'skillLayout', label: '手机技能槽', kind: 'select', options: ['轮盘', '2行竖列'], group: '显示', gameOnly: true },
   { id: 'rideView', label: '骑车视角', kind: 'select', options: ['视角操控', '锁视角'], group: '显示', gameOnly: true },
+  { id: 'skin', label: '角色皮肤(仅自己)', kind: 'select', options: ['校园学生', '赛博机甲'], group: '显示', gameOnly: true },
   { id: 'dayNight', label: '昼夜循环', kind: 'toggle', defaultValue: true, group: '时间与声音' },
   { id: 'dayCycle', label: '一昼夜时长(秒)', kind: 'range', min: 60, max: 1200, step: 20, group: '时间与声音' },
   { id: 'bgmVolume', label: '背景音乐音量(0=静音)', kind: 'range', min: 0, max: 1, step: 0.05, group: '时间与声音' },

@@ -20,7 +20,8 @@ function _approach(cur, target, dt) {
 export class RemotePlayer {
   // id：网络玩家唯一标识；stateData：初始快照（可含 num 用于名牌）；name：可选的名牌文字覆盖；color：名牌文字颜色；
   // gender：显式指定人物素材（'boy'/'girl'），优先于状态里的 gender / 序号奇偶（本地玩家用自己选的性别）
-  constructor(id, stateData, name, color, gender) {
+  // skinId：可选，指定该玩家的皮肤 id（本地玩家用设置里选的皮肤；其他玩家默认校服）
+  constructor(id, stateData, name, color, gender, skinId = null) {
     this.id = id;
 
     // target：最新网络目标状态；state：用于渲染的插值状态（不断向 target 逼近）
@@ -37,7 +38,7 @@ export class RemotePlayer {
     const modelGender = gender || (stateData && stateData.gender) || (num % 2 === 0 ? 'girl' : 'boy');
 
     // 外观模型（人物 GLB + 头顶名牌）
-    this.model = createPlayerModel(label, modelGender, color || '#ffffff');
+    this.model = createPlayerModel(label, modelGender, color || '#ffffff', skinId);
     this.model.visible = true;
 
     // 快照缓冲：时间轴插值 + 外推 + 自适应延迟（INTERP_MODE = 'off' 时退回旧的指数平滑）
