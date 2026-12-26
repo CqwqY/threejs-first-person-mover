@@ -324,6 +324,10 @@ export function ensureTheme() {
       .kui-topbtn > .kui-iconbtn { width: 32px; height: 32px; }
       .kui-topbtn > b { font-size: 10px; }
     }
+    /* 顶栏「皮肤」按钮：手机窄屏再加一个会把右侧按钮挤出屏幕，手机上改走 设置 → 角色皮肤 */
+    @media (pointer: coarse) and (max-width: 480px) {
+      .kui-toprow > .kui-topbtn--skin { display: none; }
+    }
     .kui-topbtn > b {
       font: 600 11px/1.2 var(--kui-font);
       color: var(--kui-paper);

@@ -53,7 +53,7 @@ import { SchoolNpcManager } from '../player/SchoolNpcManager.js';
 import { PlayerState } from '../player/PlayerState.js';
 import { LocalPlayer } from '../player/LocalPlayer.js';
 import { setModelScale, setHeldItem, setNameTagsVisible, setHealthBarsVisible, createHeldWeapon, tickPlayerModels, spinHeldBarrels, setModelDead, applySkinToGroup } from '../player/PlayerModel.js';
-import { getUrlSkinId, setSkin, skinIdFromLabel, skinLabelOf } from '../player/SkinSystem.js';
+import { SKINS, getUrlSkinId, setSkin, skinIdFromLabel, skinLabelOf } from '../player/SkinSystem.js';
 import { getBagKey, addToBag, loadBag, removeFromBag, setBagAccount, bagCloudEnabled, syncBag, takeGuestBag } from '../player/Inventory.js';
 import { markSaveDirty } from '../player/CloudSave.js';
 import { itemIconSvg, itemIconKeyFor } from '../ui/itemIcons.js';
@@ -833,6 +833,7 @@ export class Game {
           const id = setSkin(skinIdFromLabel(v));
           const local = this.playerManager && this.playerManager.getLocalPlayer();
           if (local) applySkinToGroup(local.model, id);
+          this._syncSkinBtn(v);
         },
         quality: (v) => this._applyQuality(v), // 画质档：聚合控制阴影分辨率 / dpr 封顶 / 阴影类型
         // 模型/贴图缓存：清掉本机那份，下次进游戏重新下载（换过模型时用）
@@ -5559,11 +5560,37 @@ export class Game {
     };
     this._onMapChanged = refreshMapBtn;
     refreshMapBtn();
+    // 角色皮肤：与「教室」同级，点一下在可选皮肤间轮换（校园学生 / 赛博机甲），立即生效并落盘。
+    this._btnSkin = mk('皮肤', 'skin', () => this._cycleSkin());
+    // 手机窄屏放不下 6 个顶栏按钮 → theme.js 按这个类隐藏（手机上仍可在 设置 → 角色皮肤 里切）
+    if (this._btnSkin.parentElement) this._btnSkin.parentElement.classList.add('kui-topbtn--skin');
+    this._syncSkinBtn();
     this._btnSettings = mk('设置', 'settings', () => this.settingsPanel.toggle());
     this._btnCombat = mk('对战匹配', 'combat', () => this._toggleCombat());
     this._btnFullscreen = mk('全屏', 'fullscreen', () => this._toggleFullscreen());
     this._buildBag();
     this._initFullscreenBtn();
+  }
+
+  // ---- 顶栏「皮肤」按钮 ----
+  // 轮换顺序按 SKINS 定义（校园学生 → 赛博机甲 → 校园学生…）。走 settingsPanel.setField 而不是直接
+  // applySkinToGroup：这样设置面板里的下拉、localStorage（fpm-skin-v1 + 设置键）会同步更新，
+  // 下次进游戏仍是这套皮肤。
+  _cycleSkin() {
+    if (!this.settingsPanel) return;
+    const labels = SKINS.map((s) => s.label);
+    const cur = skinLabelOf(skinIdFromLabel(this.settingsPanel.get().skin || labels[0]));
+    const next = labels[(labels.indexOf(cur) + 1) % labels.length];
+    this.settingsPanel.setField('skin', next);
+    this._toast('角色皮肤：' + next);
+  }
+
+  // 按钮悬停提示显示当前皮肤（外置标签保持「皮肤」不变，和「背包/教室/设置」同宽）
+  _syncSkinBtn(v) {
+    const b = this._btnSkin;
+    if (!b) return;
+    const cur = v || (this.settingsPanel && this.settingsPanel.get().skin) || SKINS[0].label;
+    b.title = '角色皮肤：' + cur + '（点击切换）';
   }
 
   // ---- 全屏按钮 ----
