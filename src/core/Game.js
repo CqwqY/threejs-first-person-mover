@@ -283,7 +283,7 @@ export class Game {
     //   存档里没有该项（新玩家）时 `!== false` 落到 DEFAULT_SETTINGS.castShadow = false。
     this._shadowOn = loadSettings('scene-settings-game-v1').castShadow !== false;
     this.renderer.shadowMap.enabled = this._shadowOn;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     // 阴影贴图不再每帧全量重渲（GPU 大头），改为主循环里隔帧置 needsUpdate ——
     // 太阳是平行光、阴影变化极慢，30Hz 更新肉眼无差；画质档切换时的单次重渲
     // 仍由 _applyQuality 里的一次性 needsUpdate 兜底（最迟 2 帧内会被循环置位）。
@@ -2466,7 +2466,7 @@ export class Game {
     //   这就是"分辨率拉到最低还是卡 / 一靠近建筑就卡"的地板。
     //   低档直接 0（只留太阳阴影），中档 1（保身边最近那盏），高档 3。
     const presets = {
-      high: { shadowSize: 2048, dpr: 2, type: THREE.PCFSoftShadowMap, pointShadow: 3 },
+      high: { shadowSize: 2048, dpr: 2, type: THREE.PCFShadowMap, pointShadow: 3 },
       mid: { shadowSize: 1024, dpr: 1.5, type: THREE.PCFShadowMap, pointShadow: 1 },
       low: { shadowSize: 512, dpr: 1, type: THREE.BasicShadowMap, pointShadow: 0 },
     };

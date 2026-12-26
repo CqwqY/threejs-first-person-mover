@@ -60,7 +60,7 @@ async function init() {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   // 阴影：游戏里默认开 PCFSoft，影片要真实光照就必须开
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
 
   director = new DirectorCam(camera, canvas);
   timeline = new Timeline();

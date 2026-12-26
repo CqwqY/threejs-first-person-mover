@@ -191,7 +191,7 @@ export function createEditor() {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = (design && Number(design.exposure)) || DEFAULT_SETTINGS.exposure;
   renderer.shadowMap.enabled = EDITOR_CAST_SHADOW;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   const vp = document.getElementById('viewport');
   vp.insertBefore(renderer.domElement, vp.firstChild);
   const size = () => [vp.clientWidth, vp.clientHeight];

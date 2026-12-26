@@ -17,8 +17,8 @@
 // ⚠ 关键约束：
 //   ① 绝不能 dispose scene.environment —— 那是 SkyBox 管理的共享贴图，
 //      窗户材质只是**引用**它。本模块只 dispose 自己创建的材质。
-//   ② 环境贴图是 PMREM 的 cubeUV 结构（mapping = CubeUVReflectionMapping），
-//      fragment 里要用 Three 内置的 textureCubeUV() 采样，不能当普通 cube 用。
+//   ② r187 起 PMREM 输出是带 mip 链的 WebGLCubeRenderTarget（samplerCube），
+//      fragment 里用 textureCubeLodEXT(tEnv, dir, 0.0) 取最清晰层，不能用旧版 cubeUV 2D 图集公式。
 //   ③ uniform 里存**引用**而不是拷贝，环境贴图被 SkyBox 换掉时要能跟上 ——
 //      用 setWindowEnv() 由外部在换环境时同步一次（不要每帧改，见下）。
 import * as THREE from 'three';
@@ -51,7 +51,7 @@ function toColor(v, fallback) {
  * 创建障眼法窗户材质。
  *
  * @param {object} [opts]
- * @param {THREE.Texture|null} [opts.env]   环境贴图（通常是 scene.environment，PMREM cubeUV）。可后补。
+ * @param {THREE.Texture|null} [opts.env]   环境贴图（通常是 scene.environment，PMREM cube）。可后补。
  * @param {string|number|THREE.Color} [opts.glass]   玻璃染色
  * @param {number} [opts.opacity]  玻璃不透明度 0..1
  * @param {number} [opts.mirror]   环境采样强度 0..1
@@ -67,15 +67,7 @@ export function createWindowMaterial(opts = {}) {
       uOpacity: { value: opts.opacity != null ? opts.opacity : WINDOW_DEFAULTS.opacity },
       uMirror: { value: opts.mirror != null ? opts.mirror : WINDOW_DEFAULTS.mirror },
       uFresnel: { value: opts.fresnel != null ? opts.fresnel : 0.55 },
-      // PMREM 采样需要的系数（Three 内部会根据纹理尺寸设，这里给安全默认，
-      // 由 setWindowEnv() 在拿到真贴图时校正）。
-      uCubeUV: { value: new THREE.Vector4(1, 1, 0, 0) },
       uEnvReady: { value: 0 },
-      // CUBEUV_MAX_MIP / TEXEL_WIDTH / TEXEL_HEIGHT 在 Three 内置着色器里是 #define，
-      // 由 WebGLProgram 注入；这里用裸 ShaderMaterial，所以要自己带（由 setWindowEnv 按贴图实算）。
-      uCubeUVMaxMip: { value: 9.0 },
-      uCubeUVTexelW: { value: 1 / 256 },
-      uCubeUVTexelH: { value: 1 / 256 },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -90,65 +82,21 @@ export function createWindowMaterial(opts = {}) {
       }
     `,
     fragmentShader: /* glsl */ `
-      uniform sampler2D tEnv;
+      uniform samplerCube tEnv;
       uniform vec3  uGlass;
       uniform float uOpacity;
       uniform float uMirror;
       uniform float uFresnel;
-      uniform vec4  uCubeUV;
       uniform float uEnvReady;
-      uniform float uCubeUVMaxMip;
-      uniform float uCubeUVTexelW;
-      uniform float uCubeUVTexelH;
-      #define CUBEUV_MAX_MIP uCubeUVMaxMip
-      #define CUBEUV_TEXEL_WIDTH uCubeUVTexelW
-      #define CUBEUV_TEXEL_HEIGHT uCubeUVTexelH
 
       varying vec2 vUv;
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
 
-      // === Three.js 的 cubeUV 采样 ===
-      // PMREM 贴图不是普通 cubemap，而是一张被「3 面 × 2 行 + mip 链」打包进 2D 的图。
-      // 下面这段是从 three/src/renderers/shaders/ShaderChunk/cube_uv_reflection_fragment.glsl.js
-      // **逐行照搬**的（只把 mip 选择固定在最清晰的 base 层，省掉 roughness 换算与 mip 混合）——
-      // 自己凭印象写必然错位，本项目已经栽过一次（tools/lib-png.mjs 的调色板 PNG）。
-      #define cubeUV_minMipLevel 4.0
-      float cubeUV_getFace(vec3 direction) {
-        vec3 absDirection = abs(direction);
-        float face = -1.0;
-        if (absDirection.x > absDirection.z) {
-          if (absDirection.x > absDirection.y) face = direction.x > 0.0 ? 0.0 : 3.0;
-          else                                face = direction.y > 0.0 ? 1.0 : 4.0;
-        } else {
-          if (absDirection.z > absDirection.y) face = direction.z > 0.0 ? 2.0 : 5.0;
-          else                                 face = direction.y > 0.0 ? 1.0 : 4.0;
-        }
-        return face;
-      }
-      vec2 cubeUV_getUV(vec3 direction, float face) {
-        vec2 uv;
-        if      (face == 0.0) uv = vec2( direction.z,  direction.y) / abs(direction.x);
-        else if (face == 1.0) uv = vec2(-direction.x, -direction.z) / abs(direction.y);
-        else if (face == 2.0) uv = vec2(-direction.x,  direction.y) / abs(direction.z);
-        else if (face == 3.0) uv = vec2(-direction.z,  direction.y) / abs(direction.x);
-        else if (face == 4.0) uv = vec2(-direction.x,  direction.z) / abs(direction.y);
-        else                  uv = vec2( direction.x,  direction.y) / abs(direction.z);
-        return 0.5 * (uv + 1.0);
-      }
+      // r187 PMREM 是立方体渲染目标（带 mip 链），直接取最清晰层：
+      // WebGL2 下 three 把 textureCubeLodEXT 映射成 textureLod。
       vec3 sampleEnv(vec3 direction) {
-        // 固定取最清晰层：窗户反射要"利"不要"糊"，而且省掉一次双线性 mip 混合
-        float mipInt  = cubeUV_minMipLevel;
-        float faceSize = exp2(mipInt);              // = 16
-        float face = cubeUV_getFace(direction);
-        highp vec2 uv = cubeUV_getUV(direction, face) * (faceSize - 2.0) + 1.0;
-        if (face > 2.0) { uv.y += faceSize; face -= 3.0; }
-        uv.x += face * faceSize;
-        // filterInt = max(cubeUV_minMipLevel - mipInt, 0) = 0，所以略过 filterInt 那一行
-        uv.y += 4.0 * (exp2(CUBEUV_MAX_MIP) - faceSize);
-        uv.x *= CUBEUV_TEXEL_WIDTH;
-        uv.y *= CUBEUV_TEXEL_HEIGHT;
-        return texture2D(tEnv, uv).rgb;
+        return textureCubeLodEXT(tEnv, direction, 0.0).rgb;
       }
 
       void main() {
@@ -202,22 +150,6 @@ export function setWindowEnv(mat, env) {
   const u = mat.uniforms;
   u.tEnv.value = env || null;
   u.uEnvReady.value = env ? 1 : 0;
-  if (!env) return;
-  // 按 Three 的做法反推 cubeUV 布局参数。**必须与 Three 的 generateCubeUVSize() 逐字一致**
-  // （three/src/renderers/webgl/WebGLProgram.js）：
-  //   maxMip      = log2(imageHeight) - 2
-  //   texelHeight = 1 / imageHeight
-  //   texelWidth  = 1 / (3 * max(2^maxMip, 7*16))
-  // 之前我凭印象写成 1/(w*2+2) / 1/(h*3)，是错的 —— 采样会整体错位。
-  const h = (env.image && env.image.height) || env.source?.data?.height || 0;
-  const w = (env.image && env.image.width) || env.source?.data?.width || 0;
-  if (h > 0) {
-    const maxMip = Math.log2(h) - 2;
-    u.uCubeUVMaxMip.value = maxMip;
-    u.uCubeUVTexelH.value = 1 / h;
-    u.uCubeUVTexelW.value = 1 / (3 * Math.max(Math.pow(2, maxMip), 7 * 16));
-    if (w > 0) u.uCubeUV.value.set(w, h, 1 / w, 1 / h);
-  }
 }
 
 /**

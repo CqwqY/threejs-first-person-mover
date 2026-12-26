@@ -127,7 +127,7 @@ async function buildScene() {
   //   这里若硬编码 true，测出来的是"开着阴影的游戏"，与实际帧率对不上（正是此前
   //   「手机端测试数据比实际高/低对不上」那类偏差的来源之一）。
   renderer.shadowMap.enabled = loadSettings('scene-settings-game-v1').castShadow !== false;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = DEFAULT_SETTINGS.exposure ?? 0.85;
   UI.stage.appendChild(renderer.domElement);
