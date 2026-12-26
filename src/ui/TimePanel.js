@@ -102,8 +102,9 @@ export function createTimePanel({ getNow, onPick, onShift, onReset }) {
   }
 
   function open() {
-    render();
+    build();
     ov.style.display = 'flex';
+    render();
     if (tick) clearInterval(tick);
     tick = setInterval(tickPanel, 500);
   }
