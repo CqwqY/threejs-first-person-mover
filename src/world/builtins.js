@@ -27,6 +27,25 @@ const ZIP_LEN = 15;    // 水平跨距（米）
 const ZIP_HI = 9;      // 近端柱高
 const ZIP_LO = 2.2;    // 远端柱高（刻意压低：站地上伸手就能抓到低端，再沿索爬上去）
 
+// ---------------------------------------------------------------------------
+// 共享材质（2026-12-26 高面数场景掉帧修复）
+// 以前每个 builtin 实例都 new 一套材质：8 张课桌 = 8 份 wood + 8 份 metal，材质 uuid 各不相同。
+// 而「跨物件同材质合并」（mergeSceneBatches）要靠材质外观指纹分组 —— 同参数的不同实例虽然
+// 指纹一致、理论上能并，但 interactive builtin 整个被标成 __batchable=false，于是
+// 线上 7 个垃圾桶 / 8 张课桌 / 4 个消火栓 / 4 个摄像头 各自 2~6 个 mesh 全部独立提交，
+// 仅这几类就吃掉 ~100 次 draw call（占全场 600 次的 1/6）。
+// 改成按「参数签名」缓存共享同一实例后：同种摆件共用材质 → 同一 holder 内合并一次即可，
+// 也让后续的跨实例合批成为可能（见 EditorBuildings 的 __batchable 判定）。
+// ⚠ 运行时会**逐实例改材质**的必须保持独立（售货机屏幕：买饮料时闪绿；垃圾桶盖：远程时改透明度
+//   —— Toys.js 那边已经自己 clone 了）。其余摆件材质在运行期只读，共享是安全的。
+// ---------------------------------------------------------------------------
+const _sharedMats = new Map();
+function sharedMat(key, make) {
+  let m = _sharedMats.get(key);
+  if (!m) { m = make(); _sharedMats.set(key, m); }
+  return m;
+}
+
 // 已实例化的滑索（每个 Group 一个）。编辑器预览也会进这个表 —— 取出时顺手剪掉
 // 已从场景摘掉的（预览小窗来回 hover 会产生大量短命实例）。
 const _zips = [];
@@ -79,9 +98,9 @@ function buildZipline() {
   const g = new THREE.Group();
   g.name = '滑索';
 
-  const steel = new THREE.MeshStandardMaterial({ color: 0x9aa3ad, roughness: 0.55, metalness: 0.6 });
-  const dark = new THREE.MeshStandardMaterial({ color: 0x2b2f33, roughness: 0.8, metalness: 0.3 });
-  const handleMat = new THREE.MeshStandardMaterial({ color: 0xf0c040, roughness: 0.45, metalness: 0.2 });
+  const steel = sharedMat('zip:steel', () => new THREE.MeshStandardMaterial({ color: 0x9aa3ad, roughness: 0.55, metalness: 0.6 }));
+  const dark = sharedMat('zip:dark', () => new THREE.MeshStandardMaterial({ color: 0x2b2f33, roughness: 0.8, metalness: 0.3 }));
+  const handleMat = sharedMat('zip:handle', () => new THREE.MeshStandardMaterial({ color: 0xf0c040, roughness: 0.45, metalness: 0.2 }));
 
   const poleR = 0.13;
   // 近端高柱（局部原点）
@@ -214,11 +233,11 @@ function buildHoop() {
   structure.name = '篮球架体';
   g.add(structure);
 
-  const steel = new THREE.MeshStandardMaterial({ color: 0x9aa3ad, roughness: 0.5, metalness: 0.6 });
-  const boardMat = new THREE.MeshStandardMaterial({ color: 0xeef2f6, roughness: 0.5, metalness: 0.05,
-    transparent: true, opacity: 0.85, side: THREE.DoubleSide });
-  const rimMat = new THREE.MeshStandardMaterial({ color: 0xe0632a, roughness: 0.4, metalness: 0.5 });
-  const netMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8 });
+  const steel = sharedMat('hoop:steel', () => new THREE.MeshStandardMaterial({ color: 0x9aa3ad, roughness: 0.5, metalness: 0.6 }));
+  const boardMat = sharedMat('hoop:board', () => new THREE.MeshStandardMaterial({ color: 0xeef2f6, roughness: 0.5, metalness: 0.05,
+    transparent: true, opacity: 0.85, side: THREE.DoubleSide }));
+  const rimMat = sharedMat('hoop:rim', () => new THREE.MeshStandardMaterial({ color: 0xe0632a, roughness: 0.4, metalness: 0.5 }));
+  const netMat = sharedMat('hoop:net', () => new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8 }));
 
   const base = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.65, 0.18, 12), steel);
   base.position.y = 0.09;
@@ -304,9 +323,9 @@ export function getTrashBins() { return _bins; }
 function buildHydrant() {
   const g = new THREE.Group();
   g.name = '消火栓';
-  const red = new THREE.MeshStandardMaterial({ color: 0xd62828, roughness: 0.45, metalness: 0.35 });
-  const dark = new THREE.MeshStandardMaterial({ color: 0x8a1c1c, roughness: 0.6, metalness: 0.3 });
-  const steel = new THREE.MeshStandardMaterial({ color: 0xb8bec6, roughness: 0.4, metalness: 0.6 });
+  const red = sharedMat('hydrant:red', () => new THREE.MeshStandardMaterial({ color: 0xd62828, roughness: 0.45, metalness: 0.35 }));
+  const dark = sharedMat('hydrant:dark', () => new THREE.MeshStandardMaterial({ color: 0x8a1c1c, roughness: 0.6, metalness: 0.3 }));
+  const steel = sharedMat('hydrant:steel', () => new THREE.MeshStandardMaterial({ color: 0xb8bec6, roughness: 0.4, metalness: 0.6 }));
 
   const base = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.4, 0.12, 12), dark);
   base.position.y = 0.06;
@@ -341,12 +360,11 @@ function buildHydrant() {
 function buildTrashBin() {
   const g = new THREE.Group();
   g.name = '垃圾桶';
-  const green = new THREE.MeshStandardMaterial({ color: 0x2e7d55, roughness: 0.75, metalness: 0.1 });
-  const rimMat = new THREE.MeshStandardMaterial({ color: 0x1f5c3d, roughness: 0.65, metalness: 0.2 });
+  const green = sharedMat('bin:green', () => new THREE.MeshStandardMaterial({ color: 0x2e7d55, roughness: 0.75, metalness: 0.1, side: THREE.DoubleSide }));
+  const rimMat = sharedMat('bin:rim', () => new THREE.MeshStandardMaterial({ color: 0x1f5c3d, roughness: 0.65, metalness: 0.2 }));
 
   const body = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.38, 1.05, 16, 1, true), green);
   body.position.y = 0.53;
-  body.material.side = THREE.DoubleSide;
   g.add(body);
   const bottom = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.06, 16), rimMat);
   bottom.position.y = 0.03;
@@ -373,9 +391,9 @@ function buildTrashBin() {
 function buildTrampoline() {
   const g = new THREE.Group();
   g.name = '弹跳垫';
-  const frame = new THREE.MeshStandardMaterial({ color: 0x33404a, roughness: 0.5, metalness: 0.6 });
-  const cloth = new THREE.MeshStandardMaterial({ color: 0x2f6b5f, roughness: 0.62, metalness: 0.05,
-    emissive: 0x14332e, emissiveIntensity: 0.35 });
+  const frame = sharedMat('tramp:frame', () => new THREE.MeshStandardMaterial({ color: 0x33404a, roughness: 0.5, metalness: 0.6 }));
+  const cloth = sharedMat('tramp:cloth', () => new THREE.MeshStandardMaterial({ color: 0x2f6b5f, roughness: 0.62, metalness: 0.05,
+    emissive: 0x14332e, emissiveIntensity: 0.35 }));
   const pad = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.0, 0.12, 20), cloth);
   pad.position.y = 0.35;
   g.add(pad);
@@ -399,8 +417,8 @@ function buildTrampoline() {
 function buildDesk() {
   const g = new THREE.Group();
   g.name = '课桌';
-  const wood = new THREE.MeshStandardMaterial({ color: 0x8a6a45, roughness: 0.82 });
-  const metal = new THREE.MeshStandardMaterial({ color: 0x55606a, roughness: 0.6, metalness: 0.4 });
+  const wood = sharedMat('desk:wood', () => new THREE.MeshStandardMaterial({ color: 0x8a6a45, roughness: 0.82 }));
+  const metal = sharedMat('desk:metal', () => new THREE.MeshStandardMaterial({ color: 0x55606a, roughness: 0.6, metalness: 0.4 }));
   const top = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.07, 0.62), wood);
   top.position.y = 0.74;
   g.add(top);
@@ -421,23 +439,25 @@ function buildDesk() {
 function buildVending() {
   const g = new THREE.Group();
   g.name = '自动售货机';
-  const shell = new THREE.MeshStandardMaterial({ color: 0x1b4a7a, roughness: 0.45, metalness: 0.35 });
-  const dark = new THREE.MeshStandardMaterial({ color: 0x122c47, roughness: 0.7 });
+  const shell = sharedMat('vend:shell', () => new THREE.MeshStandardMaterial({ color: 0x1b4a7a, roughness: 0.45, metalness: 0.35 }));
+  const dark = sharedMat('vend:dark', () => new THREE.MeshStandardMaterial({ color: 0x122c47, roughness: 0.7 }));
   const body = new THREE.Mesh(new THREE.BoxGeometry(1.0, 2.0, 0.7), shell);
   body.position.y = 1.0;
   g.add(body);
   // 屏幕朝 -Z，发光青蓝；运行时可换色表示"可购买/学币不足"
+  // ⚠ 屏幕材质必须**每实例独立**：Toys.buyFromVending 买饮料时会把这一台的颜色闪成绿色再还原，
+  //   共享的话全场售货机一起闪。
   const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.74, 0.52), new THREE.MeshBasicMaterial({ color: 0x35c8ff }));
   screen.position.set(0, 1.55, -0.356);
   g.add(screen);
-  const glass = new THREE.Mesh(new THREE.PlaneGeometry(0.78, 0.92), new THREE.MeshStandardMaterial({
+  const glass = new THREE.Mesh(new THREE.PlaneGeometry(0.78, 0.92), sharedMat('vend:glass', () => new THREE.MeshStandardMaterial({
     color: 0x9fd8ff, transparent: true, opacity: 0.28, roughness: 0.15, metalness: 0.1,
-  }));
+  })));
   glass.position.set(0, 0.78, -0.356);
   g.add(glass);
   // 货物格子（纯装饰）
-  const goodsMat = new THREE.MeshStandardMaterial({ color: 0xff7b5b, roughness: 0.55 });
-  const drinkMat = new THREE.MeshStandardMaterial({ color: 0xffd05b, roughness: 0.4 });
+  const goodsMat = sharedMat('vend:goods', () => new THREE.MeshStandardMaterial({ color: 0xff7b5b, roughness: 0.55 }));
+  const drinkMat = sharedMat('vend:drink', () => new THREE.MeshStandardMaterial({ color: 0xffd05b, roughness: 0.4 }));
   for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) {
     const item = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.22, 0.06), (r + c) % 2 ? goodsMat : drinkMat);
     item.position.set(-0.26 + c * 0.26, 1.05 - r * 0.27, -0.3);
@@ -455,10 +475,10 @@ function buildVending() {
 function buildSecurityCam() {
   const g = new THREE.Group();
   g.name = '监控摄像头';
-  const poleMat = new THREE.MeshStandardMaterial({ color: 0x66727e, roughness: 0.55, metalness: 0.55 });
-  const camMat = new THREE.MeshStandardMaterial({ color: 0xd8dde3, roughness: 0.5 });
-  const lensMat = new THREE.MeshStandardMaterial({ color: 0x1a1d22, roughness: 0.25, metalness: 0.7,
-    emissive: 0x220000, emissiveIntensity: 0.4 });
+  const poleMat = sharedMat('cam:pole', () => new THREE.MeshStandardMaterial({ color: 0x66727e, roughness: 0.55, metalness: 0.55 }));
+  const camMat = sharedMat('cam:body', () => new THREE.MeshStandardMaterial({ color: 0xd8dde3, roughness: 0.5 }));
+  const lensMat = sharedMat('cam:lens', () => new THREE.MeshStandardMaterial({ color: 0x1a1d22, roughness: 0.25, metalness: 0.7,
+    emissive: 0x220000, emissiveIntensity: 0.4 }));
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 2.6, 8), poleMat);
   pole.position.y = 1.3;
   g.add(pole);
@@ -480,7 +500,7 @@ function buildSecurityCam() {
 function buildMonitor() {
   const g = new THREE.Group();
   g.name = '监控终端';
-  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x2a333d, roughness: 0.6, metalness: 0.25 });
+  const bodyMat = sharedMat('mon:body', () => new THREE.MeshStandardMaterial({ color: 0x2a333d, roughness: 0.6, metalness: 0.25 }));
   const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 0.1, 12), bodyMat);
   stand.position.y = 0.05;
   g.add(stand);

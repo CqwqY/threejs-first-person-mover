@@ -338,6 +338,24 @@ export function buildEditorBuildings(scene, roots, dataOverride, outColliders) {
           m.userData.__toyId = 'fp_' + Math.round((it.x || 0) * 10) + '_' + Math.round((it.z || 0) * 10);
           let water = null;
           m.traverse((o) => { if (!water && o.isMesh && /water/i.test(o.name)) water = o; });
+          // ⚠⚠ 2026-12-26 高面数掉帧真凶②：GLB 里水面是 MeshPhysicalMaterial transmission=0.5。
+          //   three.js 对 transmission>0 的材质每帧会先跑 renderTransmissionPass —— 把**整个不透明场景**
+          //   再完整渲染一遍进折射 RT（本机实测 draw call 511 → 296、帧 CPU 9.96ms → 6.08ms，
+          //   整整吞掉 40% 帧时间；场景面数越高翻倍得越多 = 「低面数好了、高面数还是 20 多帧」）。
+          //   小池塘根本看不出折射差别：改成普通半透明反射（保留原 roughness/envMap 质感），
+          //   transmission 置 0 后 three 不再走全场景折射 pass。
+          if (water) {
+            const wm = water.material;
+            for (const wmat of (Array.isArray(wm) ? wm : [wm])) {
+              if (wmat && wmat.transmission > 0) {
+                wmat.transmission = 0;
+                wmat.transparent = true;
+                wmat.opacity = 0.55; // 原 transmission=0.5 的等效透底程度
+                wmat.depthWrite = false;
+                wmat.needsUpdate = true;
+              }
+            }
+          }
           m.userData.__fishpond = { water, radius: 1.55, waterY: 0.42 };
         }
       // 篮球架：把编辑器两点选出的世界矩形写进 userData（判定与可视化由 Basketball.js 读）
@@ -406,9 +424,18 @@ export function buildEditorBuildings(scene, roots, dataOverride, outColliders) {
       enableShadows(m);
       // 标记「可以参与跨物件合并」：complex 物体要靠渲染网格烘 trimesh 碰撞，
       // 合并会把网格搬走，可能让还在后台跑的烘焙算一半 —— 宁可少合也不出错。
-      // 交互 builtin 仍不参与**跨物件**合并：keep 的那些 mesh 留在各自 holder 里，
-      // 跨物件合并按材质分组时会把不同实例的同材质 mesh 并走，holder 内结构就乱了。
-      holder.userData.__batchable = !isComplex && doMerge && !isInteractiveBuiltin;
+      // 交互 builtin（2026-12-26 高面数掉帧修复）：运行期只读、位置固定的静态摆件允许跨实例合并。
+      //   keep 的 mesh（桶盖/屏幕）打 __batchKeep 跳过，仍留在各自 holder 里供运行时引用；
+      //   其余 mesh（已被实例内合并成 1 份/材质）由 mergeSceneBatches 按共享材质合并成 1 批。
+      //   课桌（可搬运）、垃圾桶（整桶会倾斜）等会整体动的仍排除（__batchable=false）。
+      //   ⚠ 必须配合 builtins.js 的 sharedMat：同种摆件共用同一材质实例/同参数指纹才分得进同一批。
+      const BATCHABLE_BUILTIN = /^builtin:(hydrant|trampoline|securitycam|vending|monitor)$/;
+      const canCrossBatch = !isComplex && doMerge && (!isInteractiveBuiltin || BATCHABLE_BUILTIN.test(it.url || ''));
+      if (canCrossBatch && isInteractiveBuiltin) {
+        holder.userData.__staticBuiltin = true;
+        if (keep) for (const o of keep) o.traverse((c) => { if (c.isMesh) c.userData.__batchKeep = true; });
+      }
+      holder.userData.__batchable = canCrossBatch;
       if (isComplex) { holder.userData.__complex = true; bakeComplex(); }
       // 光照烘焙分层：默认开第 1 层（受太阳实时照）；下面若带烘焙结果则关掉第 1 层改走 lightMap。
       enableDynamicLighting(holder);
@@ -728,6 +755,7 @@ export function mergeSceneBatches(scene, holdersOverride) {
     h.updateMatrixWorld(true);
     h.traverse((o) => {
       if (!o.isMesh || o.isSkinnedMesh) return;
+      if (o.userData && o.userData.__batchKeep) return; // 交互摆件运行期引用的网格原样保留
       if (o.morphTargetInfluences && o.morphTargetInfluences.length) return;
       if (Array.isArray(o.material)) return;      // 材质数组的网格各部分要各自渲染
       const g = o.geometry;
@@ -741,9 +769,16 @@ export function mergeSceneBatches(scene, holdersOverride) {
 
   const _p = new THREE.Vector3();
   const groups = new Map(); // 空间格 + 材质外观 → 一批（几何布局差异交给 planBatches 归一化）
+  // 2026-12-26：小件（≤8000 三角，含静态交互摆件）不再按 48m 空间格分组 —— 之前 4 个消火栓/4 个摄像头
+  //   分散在整张地图上，被格子切成每格 1 件 → 永远凑不够 2 件、跨实例合并不了，跨物件合并只剩 38 个
+  //   mesh 的零头。小件合成全图一批：少几十次 draw call 与对应的 PBR 材质上传，代价只是小件不再随距离整块隐藏
+  //   （面数占比极小，GPU 无感；真正的瓶颈是每材质一次的全套 PBR uniform 上传）。大件仍按格子切块保 LOD。
+  const SMALL_MESH_TRIS = 8000;
   for (const o of srcMeshes) {
     _p.setFromMatrixPosition(o.matrixWorld);
-    const cell = Math.floor(_p.x / BATCH_GRID) + '_' + Math.floor(_p.z / BATCH_GRID);
+    const gAttr = o.geometry;
+    const tris = gAttr.index ? gAttr.index.count / 3 : gAttr.attributes.position.count / 3;
+    const cell = tris <= SMALL_MESH_TRIS ? 'all' : (Math.floor(_p.x / BATCH_GRID) + '_' + Math.floor(_p.z / BATCH_GRID));
     const key = cell + '#' + materialSigKey(o.material);
     let grp = groups.get(key);
     if (!grp) { grp = { material: o.material, list: [] }; groups.set(key, grp); }
