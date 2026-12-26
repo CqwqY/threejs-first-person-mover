@@ -3,6 +3,7 @@
 // 交互：点击模型即选中；移动/旋转/缩放模式会出现可拖动的彩色 3D 轴；
 // WASD 平移视角、右键拖拽转视角、滚轮缩放。游戏景物在编辑器中亦可选中编辑。
 import * as THREE from 'three';
+import { installLightLoopOpts } from '../world/LightLoopOpt.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -171,6 +172,7 @@ function loadImportUrls() {
 }
 
 export function createEditor() {
+  installLightLoopOpts(); // P1a/P1b 光循环优化（与游戏端一致）
   // 保护：必须以 http 方式从 Vite 打开，否则 fetch('/api/...') 在 file:// 下会被浏览器拒发
   if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') {
     alert('请通过 http://localhost:5173/editor.html 打开本编辑器（不要直接双击 html 文件）。当前是 file:// 方式，无法使用导入/保存功能。');

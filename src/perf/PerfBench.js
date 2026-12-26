@@ -23,6 +23,7 @@ import { createTimeSky } from '../world/SkyBox.js';
 import { DEFAULT_SETTINGS, loadSettings } from '../ui/SettingsPanel.js';
 import { PlayerPhysics } from '../player/PlayerPhysics.js';
 import { summarize, diffVs, samplesToCSV, summaryToCSV, download, stamp } from './metrics.js';
+import { installLightLoopOpts } from '../world/LightLoopOpt.js';
 
 // ---------------- 确定性相机航点（保证多次运行取景一致）----------------
 // 沿折线匀速前进，视线看向前方一点。地图量级参考审计报告：约 232×330m。
@@ -786,6 +787,7 @@ function bind() {
 }
 
 function init() {
+  installLightLoopOpts(); // 与游戏端同一套光循环优化，性能测试结果才可迁移
   const id = (s) => document.getElementById(s);
   Object.assign(UI, {
     stage: id('stage'), chart: id('chart'), log: id('log'), tbody: id('tbody'),

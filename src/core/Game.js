@@ -70,6 +70,7 @@ import { installUiHotkey } from '../util/UiVisibility.js';
 import { startRenderSample, sampleFrame, waitRenderSample, report as reportTelemetry, telemetryAutoGet, telemetryAutoSet } from '../util/Telemetry.js';
 import { applyFragmentPrecisionToScene, applyFragmentPrecision } from '../world/FragmentPrecision.js';
 import { applyMipBiasToScene, mipBiasFor, setMipBias, getMipBias } from '../world/MipBias.js';
+import { installLightLoopOpts } from '../world/LightLoopOpt.js';
 
 // 在线同步辅助：拉取后端最新场景，成功则用其重建场景建筑并写入同一份碰撞体数组。
 // target 必须是 LocalPlayer 持有的那条共享数组：buildEditorBuildings 会把同步碰撞体与
@@ -190,6 +191,8 @@ export class Game {
 
   // token：登录会话 token（游客为空串）；profile：登录成功返回的用户资料（点名牌用）
   constructor(token = '', profile = null, gender = 'boy') {
+    // P1a/P1b：光循环等价值优化（必须在任何材质编译前装上；?shaderopt=0 可关）
+    installLightLoopOpts();
     this._token = token;
     // 玩家自己选的性别（登录界面选，持久化在 localStorage 的 fpm-gender）；
     // 只影响「本机看到的自己」的人物素材，远端玩家仍按各自选择/序号奇偶显示。
