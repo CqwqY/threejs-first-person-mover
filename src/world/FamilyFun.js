@@ -57,6 +57,7 @@ export function createFamilyFun(opts = {}) {
   let biteAt = 0;
   let biteWin = 0;
   let _stCache = null;       // 成长状态缓存（按账号）
+  let _stAcc = null;         // _stCache 对应的账号键；换账号即重载（否则 A 的等级/鱼饵串到 B）
 
   // ---- 可视化节点（全局复用一套）----
   const lineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
@@ -137,9 +138,15 @@ export function createFamilyFun(opts = {}) {
     const p = getProfile();
     return p ? (p.username || p.nickname || 'guest') : 'guest';
   }
-  // 成长状态：登录后换账号时重载
+  // 成长状态：唯一一份对象，Game 的钓鱼 HUD / 渔具店通过 getFishState() 读的就是它。
+  // ⚠ 别让 Game 自己再 loadState 一份：两边各持一个 JSON 对象时，钓到鱼加的 xp 和商店读的旧对象
+  //   对不上（表现为「经验不加到商店里」），商店买的鱼竿/鱼饵本局也不生效。
   function fishState() {
-    if (!_stCache) _stCache = fish ? fish.loadState(account()) : null;
+    const acc = account();
+    if (!_stCache || _stAcc !== acc) {
+      _stAcc = acc;
+      _stCache = fish ? fish.loadState(acc) : null;
+    }
     return _stCache || { level: 1, xp: 0, rod: 0, reel: 0, baitLeft: 0, baitMul: 1, total: 0, dex: {} };
   }
   // 连点：每次「按下」调一次（Game 的 keydown / mousedown 转发）。返回是否处于搏鱼中。
@@ -381,5 +388,5 @@ export function createFamilyFun(opts = {}) {
   function activeKind() { return active ? 'fish' : ''; }
   function clear() { state.clear(); if (active) stopFishing(''); }
 
-  return { update, interact, applyRemote, getHint, isActive, isLocked, activeKind, clear, tap };
+  return { update, interact, applyRemote, getHint, isActive, isLocked, activeKind, clear, tap, getFishState: () => fishState() };
 }

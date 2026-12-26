@@ -6131,6 +6131,14 @@ export class Game {
     return el;
   }
   _fishState() {
+    // 唯一数据源：钓鱼玩法（FamilyFun）手里那份状态对象。钓到鱼加的 xp / 升级、商店买的鱼竿鱼饵
+    // 改的都是它 → HUD 与渔具店立即可见，本局买的装备下一次抛竿就生效。
+    // ⚠ 之前这里自己 Fishing.loadState() 缓存进 this._fishSt，与 FamilyFun 的 _stCache 是两个对象：
+    //   钓到鱼只更新 FamilyFun 那份，HUD/商店读到的永远是进游戏时的旧经验。
+    if (this.familyFun && typeof this.familyFun.getFishState === 'function') {
+      const st = this.familyFun.getFishState();
+      if (st) { this._fishSt = st; return st; }
+    }
     if (!this._fishSt) {
       const acc = this._profile ? (this._profile.username || this._profile.nickname || 'guest') : 'guest';
       this._fishSt = Fishing.loadState(acc);
