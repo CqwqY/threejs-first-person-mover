@@ -47,6 +47,11 @@ export function registerLodTarget(obj, opts = {}) {
     meshes,
     center: _sphere.center.clone(),
     radius: r,
+    // 世界 AABB（登记时快照）：OcclusionCuller 用它判「够不够大当遮挡体 / 是不是薄地面」
+    box: _box.clone(),
+    // 物本体局部坐标系下的包围盒：遮挡体按 OBB 光栅化（旋转过的楼用世界 AABB 会虚胖，
+    // 角落覆盖到实际没墙的缝里 → 把后面真看得见的东西误剔）。矩阵每帧现取，位置可动。
+    localBox: _localBoxOf(obj),
     // 尺寸越大阈值越宽：整栋楼的主体不该在 240 米处整块消失，小装饰则可以早点丢
     shadowDist: opts.shadowDist ?? (SHADOW_DIST + Math.min(r * 2, 160)),
     hideDist: opts.hideDist ?? (HIDE_DIST + Math.min(r * 3, 360)),
@@ -60,7 +65,32 @@ export function registerLodTarget(obj, opts = {}) {
   return rec;
 }
 
-export function clearLodTargets() { targets.length = 0; }
+export function clearLodTargets() {
+  // 被软件遮挡剔除藏起来的先还原：漏还原的对象在重建后可能还留在场景里当"幽灵隐身"
+  for (const t of targets) if (t.__occHidden) { t.obj.visible = true; t.__occHidden = false; }
+  targets.length = 0;
+}
+
+// OcclusionCuller 只读遍历（不要改数组本身）
+export function lodTargets() { return targets; }
+
+const _invW = new THREE.Matrix4();
+const _lm = new THREE.Matrix4();
+const _gb = new THREE.Box3();
+function _localBoxOf(obj) {
+  _invW.copy(obj.matrixWorld).invert();
+  const out = new THREE.Box3();
+  obj.traverse((o) => {
+    if (!o.isMesh || !o.geometry) return;
+    if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+    const gb = o.geometry.boundingBox;
+    if (!gb || gb.isEmpty()) return;
+    _lm.multiplyMatrices(_invW, o.matrixWorld);
+    _gb.copy(gb).applyMatrix4(_lm);
+    out.union(_gb);
+  });
+  return out.isEmpty() ? null : out;
+}
 
 export function lodTargetCount() { return targets.length; }
 

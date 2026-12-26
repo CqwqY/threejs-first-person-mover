@@ -37,6 +37,7 @@ import { createShopPanel } from '../ui/ShopPanel.js';
 import { loadWallet, buyItem, addCoins, rewardBossKill, redeemCode, SHOP_ITEMS, setCatalog, furnitureNames, migrateFurnitureToBag, itemByName, isOwned } from '../player/Shop.js';
 import { buildEditorBuildings, buildEditorLights, fetchRemoteScene, setEditorSceneVisible, optimizeEditorScene, syncFakeWindowEnvs, getEditorSceneRoots, whenEditorLoadsSettled } from '../world/EditorBuildings.js';
 import { updateLod } from '../world/Lod.js';
+import { updateOcclusion } from '../world/OcclusionCuller.js';
 import { initBuildingTool, setBuildAreas } from '../world/BuildingTool.js';
 import { defaultBoundary, normalizeBoundary, boundaryWallSpecs, BOUNDARY_THICKNESS } from '../world/Boundary.js';
 import { defaultTrack, normalizeTrack, gateSpecs, isTrackRunnable, startPose, inGate, nextGateIndex } from '../world/Track.js';
@@ -1864,6 +1865,8 @@ export class Game {
     // 距离分级：远处物体不投影、更远整块隐藏（内部 300ms 节流）。
     // 对战中城市建筑已整组隐藏，这边不再插手（否则会把它们设回可见，与对战隐藏打架）。
     if (!this._combat) updateLod(this.camera.position);
+    // CPU 软件遮挡剔除（UE Software Occlusion Queries 同款）：墙后的对象整块不提交，省 GPU 填充
+    if (!this._combat) updateOcclusion(this.camera);
     const up = this._useUpscale() && this._ensureUpscale() && this._ensureTargets();
     if (!up) {
       this.renderer.setRenderTarget(null);
