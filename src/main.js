@@ -142,6 +142,24 @@ async function main() {
     await sleep(200);
   }
   markLoadPhase('serverOpen');
+  // ⚠ 慢网手机：WebSocket 往往比 waitAssets 里那 6s 的 welcomeReady 等待还晚连上 →
+  //   那时「玩家角色模型」这一批还没发起，pending 还是 0，waitAssets 会提前判定加载完。
+  //   若连上就直接 finish()，加载遮罩会提前淡出（看着像进去了），玩家模型却刚开始下载、
+  //   主线程解析卡顿 →「划不动」。⇒ 连上服务器后必须重新等欢迎包 + 这一批模型真正安静下来。
+  home.setStage('正在载入玩家角色…');
+  await game.welcomeReady(6000).catch(() => {});
+  home.setStage('正在加载模型…');
+  {
+    const tAfter = performance.now();
+    const AFTER_QUIET_MAX_MS = 20000; // 连上服务器后的二次等待上限（慢网兜底放行，不卡死加载页）
+    for (;;) {
+      const { pending, total } = stats();
+      home.setProgress(total - pending, total);
+      if (quietFor(QUIET_MS)) break;
+      if (performance.now() - tAfter > AFTER_QUIET_MAX_MS) { markLoadPhase('assetsTimeoutAfterNet'); break; }
+      await Promise.race([whenIdle(), sleep(200)]);
+    }
+  }
   // 资源加载完 + 服务器连上 → 淡出进入游戏，不再需要第二次点击。
   home.finish();
   markLoadPhase('entered');
