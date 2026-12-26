@@ -58,7 +58,9 @@ export function setSkin(id) {
   _selected = next;
   _urlOverride = null;
   try { localStorage.setItem(STORE_KEY, next); } catch (e) { /* 忽略 */ }
-  for (const fn of _listeners.slice()) {
+  // ⚠ Set 没有 slice()：必须展开成数组再遍历（原先写 _listeners.slice() 在设置初始化时抛
+  //   TypeError，直接打断 Game 构造 → 加载页永久停在 0%）
+  for (const fn of [..._listeners]) {
     try { fn(next); } catch (e) { console.warn('[SkinSystem] 皮肤回调异常:', e); }
   }
   return next;
