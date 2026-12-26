@@ -214,11 +214,41 @@ export class Game {
     let noAA = false;
     try { noAA = localStorage.getItem('fpm-noaa') === '1'; } catch (e) { /* 隐私模式下忽略 */ }
     this._aaOn = !noAA;
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: !noAA && (window.devicePixelRatio || 1) < 2,
+    // 垂直同步开关：Web 没有 swapInterval API，真正不受 60Hz 限制靠两条 Chromium 能力组合——
+    //   ① 构造期用 desynchronized:true 建 WebGL2 低延迟画布（绕过合成器垂直同步，只能启动时定）；
+    //   ② 主循环从 rAF 改成 setTimeout(0)（rAF 本身被显示器刷新锁死）。
+    // 默认开（保持旧行为）；?vsync=0 可临时关。关掉后提交帧率不再被 60 限制（可能撕裂、耗电）。
+    let vsyncOn = true;
+    try { vsyncOn = loadSettings('scene-settings-game-v1').vsync !== false; } catch (e) { /* 读失败按默认开 */ }
+    this._vsyncUrlFlag = null; // ?vsync=0/1 会话内强制覆盖面板保存值（面板初始化会回写 bind，必须让它优先）
+    try {
+      const q = new URLSearchParams(location.search).get('vsync');
+      if (q === '0' || q === '1') this._vsyncUrlFlag = q;
+      if (q === '0') vsyncOn = false;
+      else if (q === '1') vsyncOn = true;
+    } catch (e) { /* 无 location 时忽略 URL 开关 */ }
+    this._vsyncOff = !vsyncOn;
+    const aaOn = !noAA && (window.devicePixelRatio || 1) < 2;
+    const rOpts = {
+      antialias: aaOn,
       // 双显卡笔记本默认可能选中集成显卡，这里明确要独显
       powerPreference: 'high-performance',
-    });
+    };
+    if (this._vsyncOff) {
+      try {
+        const cv = document.createElement('canvas');
+        cv.style.display = 'block';
+        const gl = cv.getContext('webgl2', {
+          alpha: true, depth: true, stencil: false, antialias: aaOn,
+          premultipliedAlpha: true, preserveDrawingBuffer: false,
+          powerPreference: 'high-performance', failIfMajorPerformanceCaveat: false,
+          desynchronized: true,
+        });
+        if (gl) { rOpts.canvas = cv; rOpts.context = gl; }
+      } catch (e) { console.warn('[Game] 低延迟画布创建失败，退回普通画布:', e); }
+    }
+    this._lowLatencyCtx = !!(rOpts.canvas && rOpts.context);
+    this.renderer = new THREE.WebGLRenderer(rOpts);
     // dpr 封顶：iPhone 的 dpr=3，按 3 渲染像素量翻倍；且缩放导致 dpr 变化时
     // 会反复触发 canvas 重算（掉帧/抖动的隐藏来源）
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this._qualityDpr));
@@ -774,6 +804,21 @@ export class Game {
           if (this._autoScale !== false) this._dynScale = this._autoStartScale();
           this._applyRenderScale();
         },
+        // 垂直同步：低延迟画布只能在构造期创建，所以「关」方向要刷新页面才生效（设置项已注明）；
+        // 「开」方向即时切回 rAF 即可，无副作用。当前会话画布非低延迟时不让切定时器循环，
+        // 否则出帧仍被合成器卡 60Hz，只是白烧 CPU。
+        vsync: (v) => {
+          // ?vsync=0/1 调试开关优先（面板初始化会用已保存值回写一次，不挡住的话 URL 开关立刻失效）
+          let wantOff = !v;
+          if (this._vsyncUrlFlag === '0') wantOff = true;
+          else if (this._vsyncUrlFlag === '1') wantOff = false;
+          if (wantOff && !this._lowLatencyCtx) {
+            this._vsyncOff = false;
+            console.warn('[Game] 关闭垂直同步需刷新页面后生效（低延迟画布只在启动时创建）');
+            return;
+          }
+          this._vsyncOff = wantOff;
+        },
         // 手机技能槽排布：切到「2行竖列」时槽位从轮盘搬到网格里。
         // ⚠ 这里只切技能槽排布，**绝不因此把整个 App 强推成手机模式**。
         //   旧版曾在此 replaceState 往地址栏塞 ?touch=1 再重载 → 只要在电脑上点过这个设置，
@@ -860,7 +905,7 @@ export class Game {
         telemetryAuto: (v) => { telemetryAutoSet(!!v); if (v && this._started) this._scheduleTelemetry(); },
       },
       {
-        fields: ['quality', 'renderScale', 'sharpen', 'tsr', 'antiAlias', 'viewFar', 'shadowR', 'shadowSize', 'castShadow', 'nameTag', 'showFps', 'skillLayout', 'rideView', 'skin', 'dayNight', 'dayCycle', 'bgmVolume', 'dayOffset', 'assetCache'],
+        fields: ['quality', 'renderScale', 'sharpen', 'tsr', 'vsync', 'antiAlias', 'viewFar', 'shadowR', 'shadowSize', 'castShadow', 'nameTag', 'showFps', 'skillLayout', 'rideView', 'skin', 'dayNight', 'dayCycle', 'bgmVolume', 'dayOffset', 'assetCache'],
         storeKey: 'scene-settings-game-v1',
         modal: true,   // 游戏端用居中弹窗；编辑器仍走右上浮层（调光照时要能看着场景）
         title: '设置',
@@ -9771,7 +9816,10 @@ export class Game {
   }
 
   _loop() {
-    this._raf = requestAnimationFrame(() => this._loop());
+    // 关垂直同步时不能用 rAF（被显示器刷新锁死 60Hz）→ setTimeout(0) 全速跑；
+    // 帧的呈现交给低延迟画布（desynchronized），不被合成器卡在垂直同步上。
+    if (this._vsyncOff) this._raf = setTimeout(() => this._loop(), 0);
+    else this._raf = requestAnimationFrame(() => this._loop());
 
     // 计算本帧时间间隔；clamp 到 MAX_DELTA_TIME，防止切后台恢复时瞬间跳帧导致角色瞬移
     const dt = Math.min(this.clock.getDelta(), Config.MAX_DELTA_TIME);
