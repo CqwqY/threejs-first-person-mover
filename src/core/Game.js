@@ -27,6 +27,9 @@ import { createVehicle } from '../world/Vehicle.js';
 import { createTeacherBoss } from '../world/TeacherBoss.js';
 import { createPaperGlider } from '../world/PaperGlider.js';
 import { createMerchant } from '../world/Merchant.js';
+import { createWeatherStation } from '../world/WeatherStation.js';
+import { createWeather } from '../world/Weather.js';
+import { createWeatherPanel } from '../ui/WeatherPanel.js';
 import { createBasketball } from '../world/Basketball.js';
 import { createDanceStage } from '../world/DanceStage.js';
 import { createMapIndex } from '../world/MapIndex.js';
@@ -370,6 +373,7 @@ export class Game {
     this._sun.intensity = design.sun;
     // 曝光随编辑器设计值：编辑器里调"整体曝光"滑块会写进同一份设计键。
     this.renderer.toneMappingExposure = Number(design.exposure) || DEFAULT_SETTINGS.exposure;
+    this._exposureBase = this.renderer.toneMappingExposure; // 天气系统的曝光倍率以此为准（别在天气模块里累乘）
     const dOff = computeSunOffset(design.sunElev, design.sunAz);
     this._sunOffset.set(dOff.x, dOff.y, dOff.z);
 
@@ -818,7 +822,7 @@ export class Game {
         },
         // 昼夜循环开关。关掉后就没有「当前时刻」的概念了，必须把按时段关掉的灯全部点亮，
         // 否则上次被时段关掉的灯会一直是黑的（_updateDayNight 在关闭时直接 return，不会重算）。
-        dayNight: (v) => { this._dayEnabled = !!v; if (!v) this._applyEditorLightDayState(null); },
+        dayNight: (v) => { this._dayEnabled = !!v; this._weatherBase = null; if (!v) this._applyEditorLightDayState(null); },
         dayCycle: (v) => { this._dayCycle = Math.max(30, Number(v) || 600); }, // 一昼夜秒数
         bgmVolume: (v) => setBgmVolume(v), // 背景音乐音量（0 = 静音）
         dayOffset: (v) => { this._dayOffset = (Number(v) || 0) / 24; }, // 本地时刻偏移（小时→一天比例）
@@ -996,6 +1000,30 @@ export class Game {
     this.merchant = createMerchant();
     this.scene.add(this.merchant.group);
     this._merchantHint = this._createMerchantHint();
+
+    // ---- 气象控制台：出生点前右方 (5.5,136)，靠近点「操控天气」切 晴/阴/雨/雪/雾 ----
+    // 天气只改本地画面（光照倍率/曝光/雾/雨雪粒子），不改玩法判定与同步。
+    this.weather = createWeather({ scene: this.scene, camera: this.camera });
+    this._weatherBase = null;   // 昼夜关闭时的光照基准（天气倍率乘在它上面，避免每帧累乘）
+    this.weatherStation = createWeatherStation();
+    this.scene.add(this.weatherStation.group);
+    this._weatherNear = false;
+    this._weatherHint = this._createWeatherHint();
+    this._weatherPanel = createWeatherPanel({
+      getCurrent: () => this.weather.getMode().id,
+      onSelect: (id) => this._setWeather(id),
+    });
+    this.weatherStation.onRange((on) => { this._weatherNear = on; this._updateWeatherHint(); });
+    // E 键快捷开关面板（PC）：输入框/聊天打字时不抢键
+    window.addEventListener('keydown', (e) => {
+      if (e.code !== 'KeyE' || e.repeat) return;
+      const tg = e.target;
+      if (tg && (tg.tagName === 'INPUT' || tg.tagName === 'TEXTAREA' || tg.isContentEditable)) return;
+      if (!this._weatherNear || this._combat || this._isBuildActive() || this._mapId) return;
+      const p = this._weatherPanel;
+      if (!p) return;
+      if (p.isOpen()) p.close(); else p.open();
+    });
     this._fineHint = this._createFineHint(); // 靠近学生 NPC 的「扣分」按钮（长按蓄力，PC/手机共用）
     this._aimNpcHint = this._createAimNpcHint(); // PC 准星指着学生时的信息提示（独占，不叠加按钮）
     // F 长按扣分蓄力：t 从 0 → 1，满了自动扣分；中途松开/离开目标取消。
@@ -3446,6 +3474,82 @@ export class Game {
   }
 
   // 商人附近的「找小满买东西」按钮
+  // ---- 气象控制台：提示按钮 + 切天气 + 每帧环境/粒子推进 ----
+  _createWeatherHint() {
+    const el = document.createElement('div');
+    el.className = 'kui-btn kui-btn--primary';
+    el.style.cssText =
+      'position:fixed;left:50%;transform:translateX(-50%);z-index:62;display:none;cursor:pointer;' +
+      'bottom:calc(env(safe-area-inset-bottom, 0px) + 24%);' +
+      'min-width:clamp(66px,18vmin,104px);box-sizing:border-box;text-align:center;' +
+      'padding:clamp(4px,1.4vmin,6px) clamp(9px,2.6vmin,14px);' +
+      'user-select:none;-webkit-user-select:none;touch-action:none;';
+    el.textContent = '操控天气';
+    // 按下即响应：多点触控下（另一只手推摇杆）click 可能不派发
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (this._weatherPanel) this._weatherPanel.toggle();
+    });
+    document.body.appendChild(el);
+    return el;
+  }
+  _updateWeatherHint() {
+    const el = this._weatherHint;
+    if (!el) return;
+    const show = !!this._weatherNear && !this._combat && !this._mapId && !this._dead && !this._soul && !this._isBuildActive();
+    el.style.display = show ? '' : 'none';
+  }
+  // 切换天气（面板 / 控制台）：立即落盘 + 重设雾与粒子，光照倍率由 _applyWeatherEnv 每帧乘上
+  _setWeather(id) {
+    if (!this.weather) return;
+    const m = this.weather.setMode(id);
+    this._toast('天气切换：' + m.name);
+    this._applyWeatherEnv();
+  }
+  // 天气环境：把当前天气的倍率乘到光照/天空亮度/曝光上。
+  // ⚠ 昼夜开启时 _updateDayNight 每帧先写绝对值 → 这里只乘一次；关闭时用 _weatherBase 基准写绝对值，
+  //   否则每帧累乘会把画面越乘越黑。
+  _applyWeatherEnv() {
+    const w = this.weather;
+    if (!w) return;
+    const m = w.env();
+    if (this.renderer) this.renderer.toneMappingExposure = (this._exposureBase || 1) * m.exposure;
+    if (this._dayEnabled) {
+      if (this._sun) this._sun.intensity *= m.sun;
+      if (this._ambient) this._ambient.intensity *= m.amb;
+      if (this._hemi) this._hemi.intensity *= m.hemi;
+      if ('backgroundIntensity' in this.scene) this.scene.backgroundIntensity *= m.bg;
+      return;
+    }
+    // 昼夜关闭（固定设计光照）：首次进天气记一份基准；天气回晴天时写回基准
+    if (!this._weatherBase) {
+      this._weatherBase = {
+        sun: this._sun ? this._sun.intensity : 0,
+        amb: this._ambient ? this._ambient.intensity : 0,
+        hemi: this._hemi ? this._hemi.intensity : 0,
+        bg: 'backgroundIntensity' in this.scene ? this.scene.backgroundIntensity : 1,
+      };
+    }
+    const b = this._weatherBase;
+    if (this._sun) this._sun.intensity = b.sun * m.sun;
+    if (this._ambient) this._ambient.intensity = b.amb * m.amb;
+    if (this._hemi) this._hemi.intensity = b.hemi * m.hemi;
+    if ('backgroundIntensity' in this.scene) this.scene.backgroundIntensity = b.bg * m.bg;
+  }
+  _updateWeather(dt) {
+    if (this.weather) {
+      this.weather.update(dt);
+      this._applyWeatherEnv();
+    }
+    if (this.weatherStation) {
+      const s = this.localState;
+      this.weatherStation.group.visible = !this._mapId; // 控制台在主地图；教室等地图隐藏
+      if (!this._combat) this.weatherStation.update(dt, s && s.x, s && s.z);
+      this._updateWeatherHint();
+    }
+  }
+
   _createMerchantHint() {
     // 靠近小满只显示一个按钮，打开「小满的杂货铺」；道具 / 家具在其内部用标签页切换
     const el = document.createElement('div');
@@ -9664,6 +9768,8 @@ export class Game {
 
     // 昼夜循环：先更新太阳角度与光照，后面阴影定位要用到最新的 _sunOffset
     this._updateDayNight(dt);
+    // 天气：雨雪粒子 + 光照/曝光倍率（必须在 _updateDayNight 写绝对值之后乘）+ 气象台动画/靠近检测
+    this._updateWeather(dt);
 
     // 控制枪：抢在玩家更新之前处理，这样挣脱输入能先消费掉空格、
     // 且被控侧的 velocityHold 能在本次物理里生效

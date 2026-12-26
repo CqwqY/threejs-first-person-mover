@@ -414,6 +414,14 @@ export const Config = {
   MERCHANT_YAW: Math.PI * 0.25,      // 站姿朝向（弧度），让她面朝出生点方向
   BOSS_COIN_REWARD: 50,              // 击败老师奖励的学币
 
+  // ---- 气象控制台（出生点前方右手边，可切 晴/阴/雨/雪/雾）----
+  // 位置选在出生点 (2,144) 前右方空地，避开 (8.1,139.4) 立柱与 (-3,139.6) 立柱，背后无遮挡。
+  WEATHER_STATION_POS: { x: 5.5, z: 136 },
+  WEATHER_STATION_YAW: 0,                     // 模型正面朝 +Z（面向出生点来路）
+  WEATHER_STATION_MODEL: '/assets/weather-console.glb',
+  WEATHER_STATION_HEIGHT: 1.68,               // 归一化后的总高（米，含天线顶灯）
+  WEATHER_STATION_PROXIMITY: 3.4,             // 离多近内出现「操控天气」按钮（米）
+
   // 兑换码：**已搬到服务端**，这里不再保留码表。
   // 码表在 server-remote 的 data/redeem-codes.json（编辑器「🎟 兑换码」页在线改），
   // 兑换校验与「谁兑过」的记录也在服务端（POST /api/redeem）。客户端只拿返回的学币数入账。
