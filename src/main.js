@@ -9,6 +9,8 @@ import { initMobileLayout } from './ui/MobileLayout.js';
 import { initBgm } from './audio/Bgm.js';
 import { createHomeScreen } from './ui/HomeScreen.js';
 import { initSaveSync } from './player/CloudSave.js';
+import { getSkin } from './player/SkinSystem.js';
+import { loadSettings, saveSettings } from './ui/SettingsPanel.js';
 import { stats, whenIdle, quietFor } from './world/loadTracker.js';
 import { markLoadPhase } from './util/Telemetry.js';
 
@@ -102,12 +104,19 @@ async function main() {
   const auth = await authPromise;
   markLoadPhase('authDone');
 
-  // 账号存档云同步（学币 / 已购 / 兑换码 / 技能槽 / 性别）：必须在 new Game 之前拉一次，
+  // 账号存档云同步（学币 / 已购 / 兑换码 / 技能槽 / 性别 / 皮肤）：必须在 new Game 之前拉一次，
   // 因为 Game 构造时会直接从 localStorage 读这些值。登录界面当场选的性别优先于云端旧值。
   if (auth.token && auth.profile) {
     try { await initSaveSync(auth.token, auth.profile, { forceGender: !!auth.genderChosen }); }
     catch (e) { console.warn('[main] 账号存档同步失败（按本地继续）:', e); }
   }
+  // 云存档里的皮肤写进了 fpm-skin-v1，而游戏内皮肤以设置键 scene-settings-game-v1.skin 为准：
+  // 把两者对齐，否则面板初始化会用旧设置把云存档皮肤盖回去。
+  try {
+    const sk = getSkin(localStorage.getItem('fpm-skin-v1') || 'student').label;
+    const gs = loadSettings('scene-settings-game-v1');
+    if (gs.skin !== sk) { gs.skin = sk; saveSettings(gs, 'scene-settings-game-v1'); }
+  } catch (e) { console.warn('[main] 同步皮肤设置失败（按本地继续）:', e); }
   // 性别以本地为准（刚可能已被云端存档覆盖；当场选过则保留本次选择）
   const gender = localStorage.getItem('fpm-gender') === 'girl' ? 'girl' : 'boy';
   const game = new Game(auth.token, auth.profile, gender);

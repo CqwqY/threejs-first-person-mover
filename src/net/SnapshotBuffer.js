@@ -64,6 +64,7 @@ export class SnapshotBuffer {
       tp: pick(cur.tp, prev.tp),
       mt: pick(cur.mt, prev.mt),
       onGround: pick(cur.onGround, prev.onGround),
+      skin: pick(cur.skin, prev.skin),
     };
   }
 

@@ -502,7 +502,8 @@ export function initAuth(dbPath) {
           }
         }
         const gender = src.gender === 'girl' ? 'girl' : 'boy';
-        const data = { coins, owned: strArr(src.owned, 200), redeemed: strArr(src.redeemed, 200), skillMap, gender };
+        const skin = src.skin === 'cyber' ? 'cyber' : 'student';
+        const data = { coins, owned: strArr(src.owned, 200), redeemed: strArr(src.redeemed, 200), skillMap, gender, skin };
 
         const rev = Math.max(row.rev, givenRev) + 1;
         stmts.setState.run(user.id, JSON.stringify(data), rev, Date.now());

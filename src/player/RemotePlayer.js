@@ -1,7 +1,8 @@
 // 职责：代表一个远程玩家，组合 PlayerState（数据）与 PlayerModel（外观），并对状态做插值渲染。
 import { Config } from '../config.js';
 import { PlayerState, lerpAngle } from './PlayerState.js';
-import { createPlayerModel, updateNameTag, setModelScale, setHeldItem, setHealthBar } from './PlayerModel.js';
+import { createPlayerModel, updateNameTag, setModelScale, setHeldItem, setHealthBar, applySkinToGroup } from './PlayerModel.js';
+import { getSkin, getUrlSkinId } from './SkinSystem.js';
 import { SnapshotBuffer } from '../net/SnapshotBuffer.js';
 
 // 位置趋近：把「正常移动」与「异常跳变」区分开，异常部分按有限速度平滑，
@@ -40,6 +41,8 @@ export class RemotePlayer {
     // 外观模型（人物 GLB + 头顶名牌）
     this.model = createPlayerModel(label, modelGender, color || '#ffffff', skinId);
     this.model.visible = true;
+    // 当前皮肤 id（统一归一化成合法值）；网络状态里的 skin 变了才热换身体，别每帧重建
+    this._skin = getSkin(skinId || getUrlSkinId() || 'student').id;
 
     // 快照缓冲：时间轴插值 + 外推 + 自适应延迟（INTERP_MODE = 'off' 时退回旧的指数平滑）
     this.buf = new SnapshotBuffer();
@@ -72,6 +75,14 @@ export class RemotePlayer {
   // （增量补全由 SnapshotBuffer.push 内部做：缺的字段沿用上一份样本）
   applyState(stateData) {
     this.target.fromJSON(stateData);
+    // 皮肤热切换：服务器快照/直连里带了不同的 skin 才换身体（老服务端不带该字段则保持默认校服）
+    if (stateData && stateData.skin !== undefined) {
+      const nextSkin = getSkin(String(stateData.skin || 'student')).id;
+      if (nextSkin !== this._skin) {
+        this._skin = nextSkin;
+        try { applySkinToGroup(this.model, nextSkin); } catch (e) { console.warn('[RemotePlayer] 换肤失败:', e); }
+      }
+    }
     const tpChanged = stateData.tp !== undefined && stateData.tp !== this._lastTp;
     if (stateData.tp !== undefined) this._lastTp = stateData.tp;
     // 兜底：老服务端 / 没带 tp 的重生、换房、被吸到远处，用位移阈值认出来

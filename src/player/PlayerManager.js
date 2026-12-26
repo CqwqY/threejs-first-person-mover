@@ -143,7 +143,7 @@ export class PlayerManager {
       // 但模型若还没创建（直连比首个快照还快），必须先用这条快照把模型建出来，否则人会是隐形的。
       if (skipIds && skipIds.has(data.id)) {
         if (!this.players.get(data.id)) {
-          this.addPlayer(data.id, data, data.nick, data.color, undefined, 'snapshot');
+          this.addPlayer(data.id, data, data.nick, data.color, undefined, 'snapshot', data.skin || null);
         }
         continue;
       }
@@ -153,7 +153,7 @@ export class PlayerManager {
         remote.applyState(data);
       } else {
         // 新玩家：第一次出现时创建模型并注册（名牌用服务端下发的昵称/颜色）
-        this.addPlayer(data.id, data, data.nick, data.color, undefined, 'snapshot');
+        this.addPlayer(data.id, data, data.nick, data.color, undefined, 'snapshot', data.skin || null);
       }
     }
 

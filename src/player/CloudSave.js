@@ -1,8 +1,8 @@
-// 职责：账号通用存档的云同步 —— 学币 / 已购道具 / 兑换码 / 技能槽 / 性别。
+// 职责：账号通用存档的云同步 —— 学币 / 已购道具 / 兑换码 / 技能槽 / 性别 / 皮肤。
 // 策略与 Inventory.js 的背包云同步一致：整包 JSON + 修订号（fp_save_rev__）「后写覆盖」，
 // 登录时拉服务端 /api/state，谁的 rev 大听谁的；本地改动则 rev+1 并延迟上传。
 //
-// ⚠ 本模块直接读写 localStorage（键 fp_wallet__ / fp_skill_slots__ / fpm-gender），
+// ⚠ 本模块直接读写 localStorage（键 fp_wallet__ / fp_skill_slots__ / fpm-gender / fpm-skin-v1），
 //   故意**不 import** Shop.js / Game.js —— 否则会与它们的 markSaveDirty() 形成循环依赖。
 //   键名与那两处保持一致，改键名时三处都要改。
 import { accountApi } from '../net/accountApi.js';
@@ -10,6 +10,11 @@ import { accountApi } from '../net/accountApi.js';
 const REV_PREFIX = 'fp_save_rev__';
 const PUSH_DELAY = 800;              // 连续改动（买东西/丢东西）合并成一次上传
 const GENDER_KEY = 'fpm-gender';
+const SKIN_KEY = 'fpm-skin-v1';      // 与 SkinSystem.STORE_KEY 一致（合法值 student / cyber）
+
+function normSkin(v) {
+  return v === 'cyber' ? 'cyber' : 'student';
+}
 
 let cloud = null;   // { token, id }：登录态下的存档身份；游客为 null
 let timer = null;
@@ -34,6 +39,7 @@ function readBlob(id) {
     redeemed: Array.isArray(w.redeemed) ? w.redeemed.map(String) : [],
     skillMap: readJSON(skillKey(id)),
     gender: localStorage.getItem(GENDER_KEY) === 'girl' ? 'girl' : 'boy',
+    skin: normSkin(localStorage.getItem(SKIN_KEY)),
   };
 }
 
@@ -49,6 +55,8 @@ function applyBlob(id, data) {
   });
   writeJSON(skillKey(id), (d.skillMap && typeof d.skillMap === 'object' && !Array.isArray(d.skillMap)) ? d.skillMap : {});
   try { localStorage.setItem(GENDER_KEY, d.gender === 'girl' ? 'girl' : 'boy'); } catch (e) { /* ignore */ }
+  // 皮肤：写回 SkinSystem 读取的同一个键（角色外观在 main.js 里再同步进设置面板的 skin 字段）
+  try { localStorage.setItem(SKIN_KEY, normSkin(d.skin)); } catch (e) { /* ignore */ }
 }
 
 // 「空存档」判定：用于首次上云时决定谁覆盖谁（避免空本地冲掉云端存档）

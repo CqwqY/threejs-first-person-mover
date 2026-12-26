@@ -26,6 +26,7 @@ export class PlayerState {
     this.tp = 0;    // 瞬移序号：每次重生/传送自增。远端看到序号变了就直接落位，不插值、不平滑
     this.mt = '';   // 挂载目标（驾驶员玩家 id）：ride===2 时位置 = 目标权威位置 + 本地偏移，不链式计算
     this.map = '';  // 所在地图 id（'' = 主地图）：不同地图的玩家互不可见
+    this.skin = ''; // 皮肤 id（'student' / 'cyber'）；由服务端转发给同房玩家，远程据此换外观
   }
 
   // 生成用于网络传输的纯 JSON 快照（不包含 onGround 之外的派生/本地字段）
@@ -46,6 +47,7 @@ export class PlayerState {
       tp: this.tp,
       mt: this.mt,
       map: this.map,
+      skin: this.skin,
     };
   }
 
@@ -67,6 +69,7 @@ export class PlayerState {
     if (data.tp !== undefined) this.tp = data.tp;
     if (data.mt !== undefined) this.mt = data.mt;
     if (data.map !== undefined) this.map = data.map;
+    if (data.skin !== undefined) this.skin = String(data.skin || '');
     return this;
   }
 
@@ -86,6 +89,7 @@ export class PlayerState {
     if (target.veh !== undefined) this.veh = target.veh;
     if (target.tp !== undefined) this.tp = target.tp;
     if (target.mt !== undefined) this.mt = target.mt;
+    if (target.skin !== undefined) this.skin = target.skin;
     return this;
   }
 }
