@@ -24,7 +24,8 @@ import { isEditableTarget } from '../core/Input.js';
 import { ZONES, DEFAULT_ZONE, PLAYER_DEF, MONSTERS, WAVES, MAX_ALIVE, MAX_SKILL_SLOTS, MAX_PASSIVE_SLOTS, UPGRADES, PASSIVES, PASSIVES_BY_ID, RARITY, SKILLS, SKILLS_BY_ID } from './config.js';
 import { createMonster, animateMonster, createWeaponModel, preloadLostAssets } from './models.js';
 import { createVFX, createFogWall } from './vfx.js';
-import { initAudio, sfx, toggleMute } from './audio.js';
+import { initAudio, sfx, toggleMute, isMuted, audioBus } from './audio.js';
+import { initMusic, musicStart, musicMode, musicIntensity, musicStop, musicMute } from './music.js';
 import { buildObstacles, obsResolve, obsRay, obsLineBlocked, steerAvoid, obsPointBlocked } from './obstacles.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -49,7 +50,6 @@ const SKILL_RULES = {
   thunder: { upDesc: (lv) => '落雷 ' + (3 + (lv - 2)) + ' → ' + (3 + (lv - 1)) + ' 道，伤害 +10，冷却 -5%' },
   chain: { upDesc: (lv) => '弹跳 ' + (4 + (lv - 2)) + ' → ' + (4 + (lv - 1)) + ' 只，单跳伤害 +6，弹跳距离 +0.5m，冷却 -6%' },
   meteor: { upDesc: () => '伤害 +9，爆炸半径 +0.25m，冷却 -7%，每升 2 级多 1 颗陨石' },
-  drone: { upDesc: () => '浮游灯伤害 +3，射速 +12%，射程 +1.5m，每升 2 级多 1 台' },
   boomerang: { upDesc: () => '伤害 +6，飞行距离 +1.5m，冷却 -6%，每升 2 级多 1 把' },
   blackhole: { upDesc: () => '每跳伤害 +4，半径 +0.5m，持续 +0.3 秒，冷却 -5%' },
 };
@@ -82,7 +82,17 @@ const LOCK_CONE = 0.42;          // 目标锁定：偏离锁定目标超过 ~24�
 const DEFAULT_LOST_CFG = {
   sens: 1, assist: 1, lock: true,
   keys: { up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD', jump: 'Space', sprint: 'ShiftLeft', reload: 'KeyR' },
+  // 触屏按钮布局（屏幕归一化 0-1，x 相对左/右边缘、y 相对底边；null = 用默认 CSS 位置）
+  layout: null,
 };
+// 可调位置的触屏控件：id → [类名, 默认锚点说明]
+const TOUCH_SLOTS = [
+  ['joy', '摇杆'],
+  ['fire', '开火'],
+  ['jump', '跳跃'],
+  ['nova', '雾爆'],
+  ['aim', '开镜'],
+];
 const KEY_LABEL = (code) => {
   if (!code) return '未设置';
   if (code.startsWith('Key')) return code.slice(3);
@@ -304,6 +314,16 @@ const CSS_TEXT = `
   #lost-ui .lv-tnova{right:calc(env(safe-area-inset-right,0px) + 30px);bottom:calc(env(safe-area-inset-bottom,0px) + 118px);width:56px;height:56px;font-size:13px;}
   #lost-ui .lv-taim{right:calc(env(safe-area-inset-right,0px) + 104px);bottom:calc(env(safe-area-inset-bottom,0px) + 104px);width:56px;height:56px;font-size:13px;}
   #lost-ui .lv-taim.is-aim{background:color-mix(in srgb,var(--kui-gold) 58%,rgba(11,21,34,.45));border-color:var(--kui-gold-hi-2);}
+  /* 布局编辑模式：控件半透明高亮 + 可拖提示 */
+  #lost-ui .lv-hudwrap.lv-layouting .lv-joy,
+  #lost-ui .lv-hudwrap.lv-layouting .lv-tbtn{outline:2px dashed rgba(255,214,110,.85);outline-offset:3px;filter:brightness(1.12);}
+  #lost-ui .lv-hudwrap.lv-layouting .lv-tbtn::after{content:'拖动';position:absolute;left:50%;top:-20px;transform:translateX(-50%);
+    font:700 10px/1 var(--kui-font);color:#ffd66e;text-shadow:0 1px 2px #000;white-space:nowrap;}
+  #lost-ui .lv-hudwrap.lv-layouting .lv-joy::after{content:'拖动摇杆';position:absolute;left:50%;top:-20px;transform:translateX(-50%);
+    font:700 10px/1 var(--kui-font);color:#ffd66e;text-shadow:0 1px 2px #000;white-space:nowrap;}
+  /* 尺寸档位（1=小 2=中(默认) 3=大） */
+  #lost-ui .lv-lsize-1{transform:scale(.8);}
+  #lost-ui .lv-lsize-3{transform:scale(1.2);}
 
   /* ---- 提示气泡 ---- */
   #lost-ui .lv-toast{position:fixed;left:50%;top:21%;transform:translate(-50%,-8px);padding:8px 18px;border-radius:var(--kui-r-md);
@@ -502,6 +522,7 @@ export class LostMode {
     this._wireUI();
     this._bindInput();
     window.addEventListener('resize', () => {
+      if (this.isCoarse && this.cfg && this.cfg.layout) this._applyLayout();
       if (!this.active || !this.world) return;
       const w = window.innerWidth, hgt = window.innerHeight;
       this.world.camera.aspect = w / hgt;
@@ -524,6 +545,19 @@ export class LostMode {
         base.lock = raw.lock !== false;
         if (raw.keys && typeof raw.keys === 'object') {
           for (const k of Object.keys(base.keys)) if (typeof raw.keys[k] === 'string' && raw.keys[k]) base.keys[k] = raw.keys[k];
+        }
+        // 触屏布局：逐项校验，脏数据直接丢弃该项
+        if (raw.layout && typeof raw.layout === 'object') {
+          const L = {};
+          for (const [id] of TOUCH_SLOTS) {
+            const v = raw.layout[id];
+            if (!v || typeof v !== 'object') continue;
+            const x = +v.x, y = +v.y, side = v.side === 'left' ? 'left' : 'right';
+            const size = Math.round(clamp(+v.size || 0, 0, 3));
+            if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1 || y < 0 || y > 1) continue;
+            L[id] = { x, y, side, size };
+          }
+          if (Object.keys(L).length) base.layout = L;
         }
       }
     } catch (e) { /* 隐私模式 / 脏数据：用默认 */ }
@@ -555,6 +589,19 @@ export class LostMode {
         b.classList.toggle('is-wait', waiting);
       }
     }
+    if (ui.setLayoutBtns) {
+      const L = cfg.layout || {};
+      for (const id of Object.keys(ui.setLayoutBtns)) {
+        const b = ui.setLayoutBtns[id];
+        const st = L[id] || { size: 0 };
+        b.textContent = '大小 ' + (['默认', '小', '中', '大'][st.size] || '默认');
+        b.classList.toggle('on', !!L[id]);
+      }
+    }
+    if (ui.btnLayoutEdit) {
+      ui.btnLayoutEdit.textContent = this._layoutEdit ? '完成调整' : '调整按钮位置';
+      ui.btnLayoutEdit.classList.toggle('on', !!this._layoutEdit);
+    }
   }
 
   _openSettings(from) {
@@ -566,10 +613,148 @@ export class LostMode {
 
   _closeSettings() {
     this._rebind = null;
+    if (this._layoutEdit) this._setLayoutEdit(false);
     this._renderSettings();
     this._saveCfg();
     if (this._setFrom === 'pause' && this.state === STATE.PAUSED) this._showLayer('pause');
     else this._showLayer('menu');
+  }
+
+  // 触屏布局：把配置里的归一化坐标应用到各控件（存的是控件中心点，越界自动钳回屏内）
+  _applyLayout() {
+    const ui = this.ui;
+    if (!ui || !this.isCoarse) return;
+    const W = Math.max(1, window.innerWidth), H = Math.max(1, window.innerHeight);
+    const L = (this.cfg && this.cfg.layout) || {};
+    const SIZE = [1, 0.8, 1, 1.2];                      // size 档位 → 尺寸倍率
+    const put = (el, id, defW, defH) => {
+      if (!el) return;
+      const v = L[id];
+      el.classList.remove('lv-lsize-1', 'lv-lsize-2', 'lv-lsize-3');
+      if (v && v.size) el.classList.add('lv-lsize-' + v.size);
+      if (!v) { el.style.left = el.style.right = el.style.top = el.style.bottom = ''; return; }
+      const w = defW * SIZE[v.size || 0];
+      const h = defH * SIZE[v.size || 0];
+      // x=0 贴左缘 / x=1 贴右缘；y=0 贴底 / y=1 贴顶
+      const cx = v.side === 'left' ? v.x * (W - w) + w / 2 : W - (v.x * (W - w) + w / 2);
+      const cy = H - (v.y * (H - h) + h / 2);
+      el.style.left = Math.round(cx - w / 2) + 'px';
+      el.style.top = Math.round(cy - h / 2) + 'px';
+      el.style.right = 'auto';
+      el.style.bottom = 'auto';
+      el.style.transform = 'none';
+    };
+    put(ui.joyBase, 'joy', 112, 112);
+    put(ui.btnFire, 'fire', 78, 78);
+    put(ui.btnJump, 'jump', 56, 56);
+    put(ui.btnNova, 'nova', 56, 56);
+    put(ui.btnAim, 'aim', 56, 56);
+  }
+
+  // 布局编辑模式：开 = 控件可拖动（游戏暂停）；关 = 落盘并恢复原状态
+  _setLayoutEdit(on) {
+    if (!this.isCoarse) return;
+    this._layoutEdit = !!on;
+    const ui = this.ui;
+    if (ui && ui.hud) ui.hud.classList.toggle('lv-layouting', this._layoutEdit);
+    if (this._layoutEdit) {
+      this._saveState = this.state;
+      this.state = STATE.PAUSED;
+      this._hudShow(true);
+      this._showLayer('');
+      ui.cross.style.display = 'none';
+      this._bindLayoutDrag();
+      this._captureLayout();
+    } else {
+      if (this.cfg.layout && !Object.keys(this.cfg.layout).length) this.cfg.layout = null;
+      this._saveCfg();
+      this._applyLayout();
+      if (this._saveState) { this.state = this._saveState; this._saveState = 0; }
+      this._hudShow(this.state === STATE.PLAYING || this.state === STATE.PAUSED);
+      this._showLayer(this.state === STATE.PAUSED ? 'pause' : '');
+    }
+    this._renderSettings();
+  }
+
+  // 把当前各控件位置读出来写进 cfg.layout
+  _captureLayout() {
+    const ui = this.ui;
+    if (!ui || !this.isCoarse) return;
+    const W = Math.max(1, window.innerWidth), H = Math.max(1, window.innerHeight);
+    const L = (this.cfg.layout = this.cfg.layout || {});
+    const grab = (el, id, side) => {
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) return;
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      const prev = L[id] || {};
+      L[id] = {
+        x: +((side === 'left' ? cx - r.width / 2 : W - cx - r.width / 2) / Math.max(1, W - r.width)).toFixed(4),
+        y: +((H - cy - r.height / 2) / Math.max(1, H - r.height)).toFixed(4),
+        side,
+        size: prev.size || 0,
+      };
+    };
+    grab(ui.joyBase, 'joy', 'left');
+    grab(ui.btnFire, 'fire', 'right');
+    grab(ui.btnJump, 'jump', 'right');
+    grab(ui.btnNova, 'nova', 'right');
+    grab(ui.btnAim, 'aim', 'right');
+  }
+
+  // 布局编辑：给每个控件绑定拖拽（只在 _layoutEdit 为 true 时生效）
+  _bindLayoutDrag() {
+    const ui = this.ui;
+    if (!ui || ui._layoutDragBound) return;
+    ui._layoutDragBound = true;
+    const SLOTS = [
+      [ui.joyBase, 'joy', 'left'],
+      [ui.btnFire, 'fire', 'right'],
+      [ui.btnJump, 'jump', 'right'],
+      [ui.btnNova, 'nova', 'right'],
+      [ui.btnAim, 'aim', 'right'],
+    ];
+    for (const [el, id, side] of SLOTS) {
+      if (!el) continue;
+      // 编辑模式下才拦截：捕获阶段先于游戏逻辑拿到事件
+      el.addEventListener('pointerdown', (e) => {
+        if (!this._layoutEdit) return;
+        e.preventDefault(); e.stopPropagation();
+        const r = el.getBoundingClientRect();
+        this._drag = { el, id, side, px: e.clientX, py: e.clientY, ox: r.left, oy: r.top, w: r.width, h: r.height, pid: e.pointerId };
+        try { el.setPointerCapture(e.pointerId); } catch (err) { /* 部分内核不支持 */ }
+      }, true);
+      el.addEventListener('pointermove', (e) => {
+        const d = this._drag;
+        if (!d || d.el !== el || e.pointerId !== d.pid) return;
+        e.preventDefault(); e.stopPropagation();
+        const nx = d.ox + (e.clientX - d.px), ny = d.oy + (e.clientY - d.py);
+        // 钳到屏内
+        const W = window.innerWidth, H = window.innerHeight;
+        const cl = Math.max(0, Math.min(W - d.w, nx));
+        const ct = Math.max(0, Math.min(H - d.h, ny));
+        el.style.left = Math.round(cl) + 'px';
+        el.style.top = Math.round(ct) + 'px';
+        el.style.right = 'auto';
+        el.style.bottom = 'auto';
+        let L = this.cfg.layout;
+        if (!L) L = this.cfg.layout = {};
+        L[id] = { x: +((side === 'left' ? cl : W - cl - d.w) / Math.max(1, W - d.w)).toFixed(4), y: +((H - ct - d.h) / Math.max(1, H - d.h)).toFixed(4), side, size: (L[id] && L[id].size) || 0 };
+      }, true);
+      const end = (e) => {
+        const d = this._drag;
+        if (!d || d.el !== el) return;
+        this._drag = null;
+      };
+      el.addEventListener('pointerup', end, true);
+      el.addEventListener('pointercancel', end, true);
+    }
+  }
+
+  _openLayoutEdit() {
+    if (!this.isCoarse) return;
+    this._showLayer('');
+    this._setLayoutEdit(true);
   }
 
   _setKey(action, code) {
@@ -602,6 +787,9 @@ export class LostMode {
     this.active = false;
     this.loadToken++;
     this.state = STATE.OFF;
+    this._layoutEdit = false;
+    this._drag = null;
+    musicStop();
     if (document.pointerLockElement === this.canvas && document.exitPointerLock) document.exitPointerLock();
     this._clearInput();
     this._teardownWorld();
@@ -932,6 +1120,42 @@ export class LostMode {
       ui.setKeyBtns[act] = kb;
     }
     ui.setBody.appendChild(kg);
+
+    // 触屏布局调整（仅触屏设备显示）
+    ui.layoutRow = h('div', 'lv-setsec', 'display:none;', '触屏按钮');
+    ui.setBody.appendChild(ui.layoutRow);
+    ui.setLayoutBtns = {};
+    ui.layoutBtnWrap = h('div', 'lv-keygrid');
+    for (const [id, label] of TOUCH_SLOTS) {
+      const kr = h('div', 'lv-keyrow');
+      kr.appendChild(h('span', '', '', label));
+      const kb = h('button', 'lv-keybtn', '', '默认');
+      kb.type = 'button';
+      kb.addEventListener('click', () => {
+        const L = (this.cfg.layout = this.cfg.layout || {});
+        const cur = (L[id] && L[id].size) || 0;
+        const nxt = cur >= 3 ? 0 : cur + 1;
+        if (nxt === 0) { if (L[id]) L[id].size = 0; }
+        else { L[id] = L[id] || { x: 0.5, y: 0.5, side: id === 'joy' ? 'left' : 'right' }; L[id].size = nxt; }
+        this._saveCfg(); this._renderSettings(); this._applyLayout();
+      });
+      kr.appendChild(kb);
+      ui.layoutBtnWrap.appendChild(kr);
+      ui.setLayoutBtns[id] = kb;
+    }
+    ui.setBody.appendChild(ui.layoutBtnWrap);
+    const lr = h('div', 'lv-row', 'margin-top:6px;');
+    ui.btnLayoutEdit = h('button', 'kui-btn kui-btn--primary', 'padding:0 16px;min-height:34px;font-size:12.5px;', '调整按钮位置');
+    ui.btnLayoutEdit.type = 'button';
+    ui.btnLayoutEdit.addEventListener('click', () => { this._blurAll(); this._openLayoutEdit(); });
+    ui.btnLayoutReset = h('button', 'kui-btn kui-btn--grey', 'padding:0 16px;min-height:34px;font-size:12.5px;', '布局恢复默认');
+    ui.btnLayoutReset.type = 'button';
+    ui.btnLayoutReset.addEventListener('click', () => {
+      this.cfg.layout = null; this._saveCfg(); this._applyLayout(); this._renderSettings();
+    });
+    lr.appendChild(ui.btnLayoutEdit); lr.appendChild(ui.btnLayoutReset);
+    ui.setBody.appendChild(lr);
+    ui.setBody.appendChild(h('div', 'lv-soft', 'margin-top:6px;', '点「调整按钮位置」后直接拖动屏幕上的按钮，调好点「完成调整」保存。'));
     ui.setBody.appendChild(h('div', 'lv-soft', 'margin-top:8px;', '常用操作固定：左键 开火 · 右键 开镜 · 数字键 1-5 技能 · Q 雾爆 · M 静音 · Esc 暂停'));
 
     const sRow = h('div', 'lv-row', 'margin-top:12px;');
@@ -1013,8 +1237,10 @@ export class LostMode {
     ui.btnSettings.addEventListener('click', () => this._openSettings('menu'));
     ui.btnPauseSet.addEventListener('click', () => this._openSettings('pause'));
     ui.btnSetBack.addEventListener('click', () => { this._blurAll(); this._closeSettings(); });
+    if (ui.layoutRow && this.isCoarse) { ui.layoutRow.style.display = ''; ui.layoutBtnWrap.style.display = ''; }
     ui.btnSetReset.addEventListener('click', () => {
-      this.cfg = { ...DEFAULT_LOST_CFG, keys: { ...DEFAULT_LOST_CFG.keys } };
+      this.cfg = { ...DEFAULT_LOST_CFG, keys: { ...DEFAULT_LOST_CFG.keys }, layout: null };
+      if (this.isCoarse) this._applyLayout();
       this._lockTarget = null; this._rebind = null; this._saveCfg(); this._renderSettings();
     });
     ui.setSens.addEventListener('input', () => {
@@ -1486,7 +1712,7 @@ export class LostMode {
       }
       if (e.code === this.cfg.keys.reload) { if (st === STATE.PLAYING) this._startReload(true); return; }
       if (e.code === 'KeyQ') { if (st === STATE.PLAYING) this._castSkill('nova', true); return; }
-      if (e.code === 'KeyM') { const m = toggleMute(); this._toast(m ? '已静音' : '已开启音效'); return; }
+      if (e.code === 'KeyM') { const m = toggleMute(); musicMute(m); this._toast(m ? '已静音' : '已开启音效'); return; }
       if (e.code === 'Escape') {
         if (st === STATE.PAUSED && this.ui.layers.endlessAsk && this.ui.layers.endlessAsk.classList.contains('lv-show')) return;
         if (st === STATE.PAUSED && performance.now() - this._pauseAt > 250) this._resume(false);
@@ -1631,6 +1857,7 @@ export class LostMode {
     }
     this._clearInput();
     this.state = STATE.MENU;
+    musicStop();
     this._hudShow(false);
     this.G.menuT = 0;
     this._refreshMenu();
@@ -1647,6 +1874,8 @@ export class LostMode {
     this._resetRun();
     this.state = STATE.PLAYING;
     this._lastFrame = performance.now();
+    initMusic(audioBus());
+    musicStart('calm');
     if (this.world.weapon && this.world.weapon.play) this.world.weapon.play('Equip', 0.04);
     if (!this.isCoarse) this._lockPointer();
   }
@@ -1663,6 +1892,7 @@ export class LostMode {
     const waveTxt = this.G.endless ? ('无尽 · 第 ' + (Math.max(0, this.G.waveIdx) + 1) + ' 波') : ('第 ' + (Math.max(0, this.G.waveIdx) + 1) + ' / ' + WAVES.length + ' 波');
     this.ui.pauseSub.textContent = (z ? z.name + ' · ' : '') + waveTxt + ' · Lv.' + this.P.level;
     this._showLayer('pause');
+    musicIntensity(0);     // 暂停时收掉踩镲层
     // 触屏丢焦点也能暂停；桌面指针锁被 Esc 解除时走到这里
   }
 
@@ -1672,8 +1902,9 @@ export class LostMode {
     this._blurAll();
     this._showLayer('');
     this.state = STATE.PLAYING;
-    this._lastFrame = performance.now();
+    this._lastFrame = Math.max(this._lastFrame, performance.now());
     initAudio();
+    musicIntensity(0.5);
     if (!this.isCoarse && !alreadyLocked) this._lockPointer();
   }
 
@@ -1771,12 +2002,13 @@ export class LostMode {
       G.endlessWave = Math.max(G.endlessWave || 0, idx - WAVES.length + 1);
       ui.waveLabel.textContent = '无尽 · 第 ' + (idx + 1) + ' 波';
       if (w.boss) {
+        musicMode('boss');
         if (!silent) { this._toast('无尽 · 第 ' + (idx + 1) + ' 波 · 广播怪', 2000); sfx('boss'); }
-      } else if (!silent) { this._toast('无尽 · 第 ' + (idx + 1) + ' 波', 1300); sfx('wave'); }
+      } else { musicMode('calm'); if (!silent) { this._toast('无尽 · 第 ' + (idx + 1) + ' 波', 1300); sfx('wave'); } }
     } else {
       ui.waveLabel.textContent = w.boss ? '最终波 · 广播怪' : ('第 ' + (idx + 1) + ' / ' + WAVES.length + ' 波');
-      if (w.boss) { if (!silent) { this._toast('最终波 · 广播怪', 2200); sfx('boss'); } }
-      else if (!silent) { this._toast('第 ' + w.n + ' 波 来袭', 1500); sfx('wave'); }
+      if (w.boss) { musicMode('boss'); if (!silent) { this._toast('最终波 · 广播怪', 2200); sfx('boss'); } }
+      else { musicMode('calm'); if (!silent) { this._toast('第 ' + w.n + ' 波 来袭', 1500); sfx('wave'); } }
     }
     // 全校广播：每波开始重置 20s 计时
     if (this.P.passives && this.P.passives.broadcast) this.P.broadcastNext = G.time + 20;
@@ -2207,6 +2439,7 @@ export class LostMode {
         this._updateBossBar();
       }
       if (!G.endless && !nextBoss && G.waveIdx >= WAVES.length - 1 && this.state === STATE.PLAYING) {
+        musicMode('calm');
         this.state = STATE.ENDING;
         G.endTimer = 0.95;
         this.mouseFire = false; this.touchFire = false;
@@ -2360,12 +2593,12 @@ export class LostMode {
     }
   }
 
-  // 小组作业：浮游灯击杀目标时爆裂伤及周围（满 5 层范围 +50%）
+  // 浮游灯 Lv.5：击杀目标时爆裂伤及周围
   _groupBurst(x, y, z) {
-    const P = this.P, w = this.world, lv = (P.passives && P.passives.groupwork) || 0;
-    if (!w || lv <= 0) return;
-    const r = 2.6 * (lv >= 5 ? 1.5 : 1);
-    const dmg = 10 + 6 * lv;
+    const P = this.P, w = this.world, lv = (P.skillLv && P.skillLv.drone) || 0;
+    if (!w || lv < 5) return;
+    const r = 3.9;
+    const dmg = 24;
     w.vfx.shockwave(x, 0.7, z, r, 0xffd27a, 0.32, 0.4);
     w.vfx.burst(x, y || 0.9, z, [1, 0.82, 0.45], 8, 3.4, 0.32, 0.26);
     const list = this.enemies.slice();
@@ -3906,9 +4139,7 @@ export class LostMode {
     // 动态倍率（低血 / 雾边 / 脱战等）每帧在 _updatePlayer 里叠到 P.speed / P.damageMul / P.critChance
     P.baseSpeed = PLAYER_DEF.speed * (1 + 0.12 * (s.speed || 0));
     P.speed = P.baseSpeed;
-    const gw = pl('groupwork');
-    P.baseDmgMul = (1 + 0.25 * (s.dmg || 0)) * (pl('curse') ? 1.30 : 1)
-      * (gw && P.skillLv && P.skillLv.drone ? 1 + 0.08 * gw : 1);
+    P.baseDmgMul = (1 + 0.25 * (s.dmg || 0)) * (pl('curse') ? 1.30 : 1);
     P.damageMul = P.baseDmgMul;
     P.baseFireRate = PLAYER_DEF.fireRate * (1 + 0.22 * (s.rate || 0));
     P.fireRate = P.baseFireRate;
@@ -3957,7 +4188,7 @@ export class LostMode {
     P.meteorDmg = PLAYER_DEF.meteorDmg + 9 * sup('meteor');
     P.meteorRadius = PLAYER_DEF.meteorRadius + 0.25 * sup('meteor');
     P.skillCd.meteor = PLAYER_DEF.meteorCd * Math.pow(0.93, sup('meteor'));
-    P.droneCount = PLAYER_DEF.droneCount + Math.floor(sup('drone') / 2);
+    P.droneCount = PLAYER_DEF.droneCount + (sup('drone') >= 3 ? 1 : 0) + (sup('drone') >= 5 ? 1 : 0);
     P.droneDmg = PLAYER_DEF.droneDmg + 3 * sup('drone');
     P.droneRate = PLAYER_DEF.droneRate * (1 + 0.12 * sup('drone'));
     P.droneRange = PLAYER_DEF.droneRange + 1.5 * sup('drone');
@@ -3971,9 +4202,6 @@ export class LostMode {
     P.skillCd.blackhole = PLAYER_DEF.bhCd * Math.pow(0.95, sup('blackhole'));
     P.regen = 1.5 * (s.regen || 0) * P.healMul;
     P.killHeal = 3 * (s.heal || 0) * P.healMul;
-    // 被动：召唤物数量（小组作业 依赖浮游灯；社团招新满层 +1 台；社团团长各 +1）
-    if (pl('club') >= 5) P.droneCount += 1;
-    if (pl('clubhead')) { P.droneCount += 1; P.orbitCount += 1; }
     // 复活 / 刷新次数上限（局内余量存在 P.revLeft / P.refreshLeft，由 _chooseCard 增补）
     P.revMax = pl('retake') ? (pl('retake') >= 3 ? 2 : 1) : 0;
     P.refreshMax = pl('rep') + (pl('rep') >= 5 ? 1 : 0);
@@ -4052,8 +4280,6 @@ export class LostMode {
     }
     const weightOf = (u) => {
       let w = u.rarity === 3 ? 1.5 : u.rarity === 2 ? 2.6 : 4.4;
-      // 社团招新：召唤类（浮游灯 / 环绕飞剑）出现概率 +20%/层
-      if (u.kind === 'skill' && (u.skillId === 'drone' || u.skillId === 'orbit') && pl('club')) w *= 1 + 0.2 * pl('club');
       // 课代表满层：高稀有度权重 +15%
       if (pl('rep') >= 5 && u.rarity >= 2) w *= 1.15;
       return w;

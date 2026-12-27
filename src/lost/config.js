@@ -123,7 +123,8 @@ export const SKILLS = [
   { id: 'meteor', name: '天降陨石', icon: '陨', rarity: 3, maxLv: 5, kind: 'active',
     auto: '自动：场上有怪时释放', desc: '召唤陨石砸向怪群，落点预警后范围爆炸。' },
   { id: 'drone', name: '浮游灯', icon: '浮', rarity: 2, maxLv: 5, kind: 'drone',
-    auto: '常驻：浮游灯环绕身侧，自动点射最近的怪', desc: '召唤悬浮的雾光灯跟随作战，持续向射程内最近的怪射击。' },
+    auto: '常驻：浮游灯环绕身侧，自动点射最近的怪', desc: '召唤悬浮的雾光灯跟随作战，持续向射程内最近的怪射击。',
+    ups: ['伤害 +3，射速 +12%，射程 +1.5m', '伤害 +3，射速 +12%，射程 +1.5m，台数 +1', '伤害 +3，射速 +12%，射程 +1.5m', '伤害 +3，射速 +12%，射程 +1.5m，台数 +1', '伤害 +3，射速 +12%，射程 +1.5m'] },
   { id: 'boomerang', name: '回旋粉笔', icon: '旋', rarity: 2, maxLv: 5, kind: 'active',
     auto: '自动：场上有怪时抛出', desc: '掷出回旋粉笔，飞出后折返，来回穿透沿途的怪。' },
   { id: 'blackhole', name: '引力黑洞', icon: '洞', rarity: 3, maxLv: 5, kind: 'active',
@@ -216,8 +217,6 @@ export const PASSIVES = [
     desc: '受击后 2s 内下一发伤害 +40%（每层 +10%）', full: '满 5 层：反击附带击退与 1s 沉默（5s 内最多触发 1 次）' },
   { id: 'redo', name: '错题重做', icon: '错', rarity: 2, max: 5,
     desc: '连续命中同一目标每次伤害 +4%/层（最多叠 5 层，换目标重置）', full: '满 5 层：叠满 5 层时追加一次 150% 伤害爆发' },
-  { id: 'groupwork', name: '小组作业', icon: '组', rarity: 2, max: 5,
-    desc: '浮游灯在场时本体伤害 +8%/层；浮游灯击杀目标时爆裂伤及周围', full: '满 5 层：爆裂范围 +50%' },
   { id: 'rush', name: '考前突击', icon: '突', rarity: 2, max: 5,
     desc: '生命低于 40% 时伤害 +25%/层、移速 +10%/层', full: '满 5 层：低血时获得 2s 无敌（CD 45s）' },
   { id: 'fogwalker', name: '雾中行者', icon: '行', rarity: 2, max: 5,
@@ -234,8 +233,6 @@ export const PASSIVES = [
     desc: '升级三选一可刷新 1 次/层', full: '满 5 层：刷新次数 +1，且高稀有度权重 +15%' },
   { id: 'studentcard', name: '学生证', icon: '证', rarity: 2, max: 5,
     desc: '击杀掉落经验 +10%/层', full: '满 5 层：精英与 Boss 必掉额外大晶球（该怪经验翻倍）' },
-  { id: 'club', name: '社团招新', icon: '招', rarity: 2, max: 5,
-    desc: '升级三选一里召唤类（浮游灯 / 环绕飞剑）出现概率 +20%/层', full: '满 5 层：浮游灯上限 +1' },
   { id: 'nightowl', name: '夜猫子', icon: '猫', rarity: 2, max: 5,
     desc: '击杀经验 +12%/层', full: '满 5 层：暴击伤害 +30%' },
   { id: 'retake', name: '补考勇气', icon: '补', rarity: 3, max: 5,
@@ -250,8 +247,6 @@ export const PASSIVES = [
     desc: '伤害 +30%；但每局经验 -15%', full: '' },
   { id: 'hospitalvip', name: '校医院VIP', icon: '医', rarity: 3, max: 1,
     desc: '受到的治疗效果 +50%；但最大生命 -10%', full: '' },
-  { id: 'clubhead', name: '社团团长', icon: '团', rarity: 3, max: 1,
-    desc: '浮游灯与环绕飞剑数量各 +1', full: '' },
 ];
 export const PASSIVES_BY_ID = Object.fromEntries(PASSIVES.map((p) => [p.id, p]));
 

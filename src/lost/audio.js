@@ -54,6 +54,8 @@ export function initAudio() {
 }
 
 export function toggleMute() { muted = !muted; return muted; }
+export function isMuted() { return muted; }
+export function audioBus() { return { ctx, master, wet }; }
 
 // 噪声层：type/f0→f1 扫频 + 起音/衰减包络 + 可选声像与混响发送
 function nz(o) {
