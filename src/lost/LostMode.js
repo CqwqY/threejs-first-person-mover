@@ -2189,6 +2189,7 @@ export class LostMode {
       // 无尽 Boss 波：Boss 全清后直接进下一无尽波（普通最终波由 Boss 死亡结算接管）
       if (G.endless && this.enemies.length === 0 && G.waveTime > 1) {
         G.endlessWave = Math.max(G.endlessWave || 0, G.waveIdx - WAVES.length + 1);
+        this._closeWaveStats();
         this._startWave(G.waveIdx + 1);
       }
       return;
@@ -2204,7 +2205,7 @@ export class LostMode {
       }
     }
     if (G.waveSpawned >= w.count && this.enemies.length === 0) {
-      if (G.waveIdx + 1 < WAVES.length || G.endless) this._startWave(G.waveIdx + 1);
+      if (G.waveIdx + 1 < WAVES.length || G.endless) { this._closeWaveStats(); this._startWave(G.waveIdx + 1); }
     }
   }
 
@@ -2288,16 +2289,51 @@ export class LostMode {
     return mon;
   }
 
-  // 动态难度：玩家等级越高，怪越硬（技能全自动 + 不限槽后玩家输出是乘法膨胀，只按波次堆血跟不上）
-  //   以 Lv.12 为基准（约第 5~6 波）：每高 1 级 +5% 血、+2% 伤害，封顶 +150% / +60%，避免后期怪变血袋
-  _dynHp() {
-    const lv = (this.P && this.P.level) || 1;
-    return 1 + Math.min(1.5, Math.max(0, lv - 12) * 0.05);
+  // 动态难度：每波结束，用玩家「上一波」的多项数据合成下一波的怪血系数（不只看一个数）
+  //   ① 命中伤害分布：P25 / P50 / P75 三个分位各算「几发能死」，权重 25% / 50% / 25%
+  //      （P50 主导，P25 防止低伤打不动，P75 防止高伤一枪一个）
+  //   ② 每秒伤害 DPS：本波总伤害 / 用时，和「标准怪血 / 目标 3 发」比对，权重 30%
+  //   ③ 清波速度：实际用时 / 预期用时，清得快加压、拖得久减压，权重 20%
+  //   ④ 受击：本波掉血占最大生命比例，掉得多减压（权重 15%）
+  //   合成后 clamp 到 0.6~2.2，再与上一波系数平滑（各 50%）
+  _closeWaveStats() {
+    const G = this.G, P = this.P;
+    const w = this._waveDef(G.waveIdx) || {};
+    if (G.waveIdx > 0 && !w.boss) {
+      const log = (G.hitLog || []).slice().sort((a, b) => a - b);
+      const base = 26 * (1 + 0.06 * G.waveIdx);
+      const dur = Math.max(1, G.waveTime || 1);
+      const q = (p) => log[Math.min(log.length - 1, Math.floor(log.length * p))] || 0;
+      // 每项独立算出一个 0.6~2.2 的系数，再按权重取平均（权重和 = 1）
+      let acc = 0, wsum = 0;
+      const put = (kPart, weight) => { acc += clamp(kPart, 0.6, 2.2) * weight; wsum += weight; };
+      if (log.length >= 12) {
+        // ① 命中分布：P25 / P50 / P75 各算「几发能死」，目标 3 发；P50 权重最高
+        const shotsOf = (v) => base / Math.max(1, v);
+        put(3 / Math.max(0.2, shotsOf(q(0.25))), 0.15);
+        put(3 / Math.max(0.2, shotsOf(q(0.50))), 0.35);
+        put(3 / Math.max(0.2, shotsOf(q(0.75))), 0.15);
+        // ② DPS：想用 1.2 秒清掉一只标准怪
+        const dps = (G.wvDmg || 0) / dur;
+        if (dps > 0) put((dps * 1.2) / base, 0.15);
+      }
+      // ③ 清波速度：实际用时 / 预期用时，清得快（比值 < 1）加压
+      put(Math.max(1, (w.dur || 25) / dur), 0.10);
+      // ④ 受击：本波掉血占最大生命 ≤ 25% 算打得好 → 加压；掉太多 → 减压
+      const hurtRatio = (G.wvHurt || 0) / Math.max(1, P.maxHp || 100);
+      put(1 + clamp(0.25 - hurtRatio, -0.2, 0.25), 0.10);
+      let k = wsum > 0 ? acc / wsum : 1;
+      k = clamp(k, 0.6, 2.2);
+      const prev = G.dynHpK || 1;
+      G.dynHpK = clamp(prev * 0.5 + k * 0.5, 0.6, 2.2);
+      G.dynDmgK = 1 + (G.dynHpK - 1) * 0.3;
+    }
+    G.hitLog = [];
+    G.wvDmg = 0; G.wvHurt = 0; G.wvHits = 0;
   }
-  _dynDmg() {
-    const lv = (this.P && this.P.level) || 1;
-    return 1 + Math.min(0.6, Math.max(0, lv - 12) * 0.02);
-  }
+
+  _dynHp() { return (this.G && this.G.dynHpK) || 1; }
+  _dynDmg() { return (this.G && this.G.dynDmgK) || 1; }
 
   _spawnEnemy(type, x, z, opts = {}) {
     const def = MONSTERS[type];
@@ -2312,7 +2348,7 @@ export class LostMode {
     let elite = null;
     if (!def.boss && !opts.noElite) {
       const wdef = this._waveDef(wv) || {};
-      const chance = Math.min(0.5, (wdef.elite || 0) + Math.min(0.12, Math.max(0, ((this.P && this.P.level) || 1) - 15) * 0.006));
+      const chance = Math.min(0.5, (wdef.elite || 0) * (this.G.dynHpK || 1));
       if (chance > 0 && Math.random() < chance) elite = ELITES[ELITE_IDS[(Math.random() * ELITE_IDS.length) | 0]];
     }
     const st0 = opts.spawnT != null ? opts.spawnT : (def.boss ? 1.25 : 0.85);
@@ -2570,6 +2606,11 @@ export class LostMode {
     e.hp -= dmg;
     e.flash = 1;
     G.dmgDealt += dmg;
+    G.wvDmg = (G.wvDmg || 0) + dmg;
+    // 命中伤害样本（动态难度用：P50 = 普遍伤，P90 = 最高伤）
+    if (!G.hitLog) G.hitLog = [];
+    if (G.hitLog.length >= 200) G.hitLog.shift();
+    G.hitLog.push(dmg);
     this._spawnDamageNumber(hx, hy, hz, Math.round(dmg), crit ? 'crit' : '');
     const col = this._enemyCol(e.type, e).rgb;
     this.world.vfx.burst(hx, hy, hz, col, crit ? 9 : 4, crit ? 5 : 3, crit ? 0.42 : 0.28, 0.28);
@@ -2764,6 +2805,7 @@ export class LostMode {
       sfx('shield');
     }
     P.hp -= dmg;
+    G.wvHurt = (G.wvHurt || 0) + dmg; G.wvHits = (G.wvHits || 0) + 1;
     P.pos.vx += nx * 3.4;
     P.pos.vz += nz * 3.4;
     G.dmgFlash = 1;
@@ -5929,6 +5971,7 @@ export class LostMode {
       ui.ammoMax.textContent = '/ ' + P.magSize;
     }
     G.time = 0; G.kills = 0; G.dmgDealt = 0; G.dmgFlash = 0; G.shake = 0; G.recoil = 0;
+    G.waveK = 1; G.dynHpK = 1; G.dynDmgK = 1; G.wvHurt = 0; G.wvHits = 0;
     G.waveIdx = -1; G.waveTime = 0; G.waveSpawned = 0; G.waveAcc = 0;
     G.endless = false; G.endlessWave = 0;
     G.endShown = false; G.endTimer = 0; G.lastWallToast = -9; G.lastPickupSfx = -9;
