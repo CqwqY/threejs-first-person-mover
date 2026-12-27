@@ -75,6 +75,11 @@ export class RemotePlayer {
   // （增量补全由 SnapshotBuffer.push 内部做：缺的字段沿用上一份样本）
   applyState(stateData) {
     this.target.fromJSON(stateData);
+    // 名牌昵称补齐：服务端增量快照只发变化字段（首次可能只带 id / 位置），nick 往往晚一帧才到；
+    // 谁先到都用它刷新名牌，否则名牌会一直停在兜底的连接 id（如 id_23）。
+    if (stateData && stateData.nick && stateData.nick !== this.name) {
+      this.setLabel(String(stateData.nick), stateData.color || '#ffffff');
+    }
     // 皮肤热切换：服务器快照/直连里带了不同的 skin 才换身体（老服务端不带该字段则保持默认校服）
     if (stateData && stateData.skin !== undefined) {
       const nextSkin = getSkin(String(stateData.skin || 'student')).id;

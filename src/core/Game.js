@@ -1806,8 +1806,12 @@ export class Game {
       let bs = o.geometry && o.geometry.boundingSphere;
       if (!bs || !isFinite(bs.radius)) { o.geometry.computeBoundingSphere(); bs = o.geometry.boundingSphere; }
       if (!bs || !isFinite(bs.radius)) return;
+      // ⚠ 巨型网格（整块地皮 267x360m / 400m 跑道 / 大楼主楼）不能按「包围球中心距」分级：
+      //   玩家只要离它的中心 > 距离阈值，整块地皮就会被换成 1x1 平均色贴图 → 近处地板发黑。
+      //   烘焙过 lightMap 的材质也不参与纯色化（受光全靠烘焙图，平均色贴图+廉价副本会把明暗毁掉）。
+      if (bs.radius > 42) return;
       tmp.copy(bs.center).applyMatrix4(o.matrixWorld); // 世界中心
-      this._lodCands.push({ mesh: o, base: m, cx: tmp.x, cz: tmp.z });
+      this._lodCands.push({ mesh: o, base: m, cx: tmp.x, cz: tmp.z, baked: !!m.lightMap });
     });
   }
 
@@ -1886,6 +1890,7 @@ export class Game {
   // 返回 null = 该材质没有贴图或取不到平均色（保持廉价副本即可）。
   _lodSolid(base) {
     if (!base || !base.map) return null;
+    if (base.lightMap) return null; // 烘焙受光的材质不做纯色化：换成平均色贴图会丢掉光照细节（发黑）
     const k = base.uuid + '#solid';
     if (this._solidCache.has(k)) return this._solidCache.get(k);
     const tex = this._solidTexture(base.map);
@@ -1929,7 +1934,7 @@ export class Game {
         e.mesh.material = e.base;
         continue;
       }
-      if (!far || !sOn || !e.base.map) continue;
+      if (!far || !sOn || !e.base.map || e.baked) continue;
       const isSolid = e.mesh.userData.__lodSolid === true;
       if (!isSolid) {
         if (q > sIn) {

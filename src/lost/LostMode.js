@@ -83,10 +83,10 @@ const PHASE_DEFS = [
 const CSS_TEXT = `
   body.kui-lost > :not(#app):not(#lost-ui):not(.fpm-loading){display:none!important;}
   #lost-ui{position:fixed;inset:0;z-index:9650;display:none;font-family:var(--kui-font);color:var(--kui-paper);
-    -webkit-user-select:none;user-select:none;touch-action:none;}
+    -webkit-user-select:none;user-select:none;pointer-events:none;}
   #lost-ui.lv-on{display:block;}
   #lost-ui .lv-layer{position:fixed;inset:0;display:none;align-items:center;justify-content:center;flex-direction:column;box-sizing:border-box;padding:14px;}
-  #lost-ui .lv-layer.lv-show{display:flex;}
+  #lost-ui .lv-layer.lv-show{display:flex;pointer-events:auto;}
   #lost-ui .lv-pop{pointer-events:auto;}
   #lost-ui .lv-menu{background:rgba(6,12,20,.9);}
   #lost-ui .lv-load{background:rgba(6,12,20,.95);}
@@ -119,6 +119,9 @@ const CSS_TEXT = `
   #lost-ui .lv-loadstage{margin-top:8px;font-size:11px;}
   #lost-ui .lv-readyblurb{font-size:12.5px;line-height:1.65;color:var(--kui-ink-soft);margin:6px 0 2px;}
 
+  /* 触屏视角拖动必须落在 canvas 上：#lost-ui 本身 pointer-events:none，只有按钮/面板重新打开接收，
+     canvas 给 touch-action:none 防浏览器把拖动当成滚动/下拉刷新 */
+  body.kui-lost #app, body.kui-lost #app canvas{touch-action:none;}
   /* ---- HUD ---- */
   #lost-ui .lv-hudwrap{position:fixed;inset:0;display:none;pointer-events:none;}
   #lost-ui .lv-vig{position:absolute;inset:0;background:radial-gradient(ellipse at center,transparent 56%,rgba(4,10,18,.52) 100%);}
