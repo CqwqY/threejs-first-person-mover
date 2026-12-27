@@ -2288,19 +2288,31 @@ export class LostMode {
     return mon;
   }
 
+  // 动态难度：玩家等级越高，怪越硬（技能全自动 + 不限槽后玩家输出是乘法膨胀，只按波次堆血跟不上）
+  //   以 Lv.12 为基准（约第 5~6 波）：每高 1 级 +5% 血、+2% 伤害，封顶 +150% / +60%，避免后期怪变血袋
+  _dynHp() {
+    const lv = (this.P && this.P.level) || 1;
+    return 1 + Math.min(1.5, Math.max(0, lv - 12) * 0.05);
+  }
+  _dynDmg() {
+    const lv = (this.P && this.P.level) || 1;
+    return 1 + Math.min(0.6, Math.max(0, lv - 12) * 0.02);
+  }
+
   _spawnEnemy(type, x, z, opts = {}) {
     const def = MONSTERS[type];
     if (!def || !this.world) return null;
     const G = this.G;
     const wv = Math.max(0, G.waveIdx);
     const over = Math.max(0, wv - (WAVES.length - 1));     // 无尽额外强度层数（第 11 波起 = 1）
-    const hpMul = def.boss ? (1 + 0.18 * over) : (1 + 0.06 * wv) * (1 + 0.14 * over);
+    const dyn = this._dynHp();
+    const hpMul = (def.boss ? (1 + 0.18 * over) : (1 + 0.06 * wv) * (1 + 0.14 * over)) * dyn;
     const spdMul = (1 + 0.025 * wv) * (1 + Math.min(0.5, 0.015 * over));
     // 精英修饰词：按本波 elite 概率随机套一种（Boss / 分裂出来的小怪不套）
     let elite = null;
     if (!def.boss && !opts.noElite) {
       const wdef = this._waveDef(wv) || {};
-      const chance = wdef.elite || 0;
+      const chance = Math.min(0.5, (wdef.elite || 0) + Math.min(0.12, Math.max(0, ((this.P && this.P.level) || 1) - 15) * 0.006));
       if (chance > 0 && Math.random() < chance) elite = ELITES[ELITE_IDS[(Math.random() * ELITE_IDS.length) | 0]];
     }
     const st0 = opts.spawnT != null ? opts.spawnT : (def.boss ? 1.25 : 0.85);
@@ -2726,6 +2738,7 @@ export class LostMode {
     if (this.state !== STATE.PLAYING || P.hurtIframe > 0) return;
     if (G.time < (P.godT || 0) || G.time < (P.rushInvulnT || 0)) return;
     const pl = P.passives || {};
+    dmg *= this._dynDmg();               // 动态难度：随玩家等级小幅上调怪物伤害
     if (pl.deangaze) dmg *= 1.10;        // 教导主任的凝视：自身受伤 +10%
     P.hurtIframe = 0.14;
     P.lastHurtT = G.time;          // 脱战回血计时：每次受击都重置（需连续 5 秒未受伤）
