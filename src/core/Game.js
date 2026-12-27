@@ -1759,7 +1759,7 @@ export class Game {
           prevMats[i] = this._lodCands[i].mesh.material;
           // 带贴图的候选直接挂纯色副本预热（它与廉价副本的程序键相同：贴图槽位都在 → 一并覆盖两档）
           const base = this._lodCands[i].base;
-          const sm = (this._lodSolidOn && base && base.map) ? this._lodSolid(base) : null;
+          const sm = (this._lodSolidOn && this._lodCands[i].small && base && base.map) ? this._lodSolid(base) : null;
           this._lodCands[i].mesh.material = sm || this._lodCheap(base);
           this._lodCands[i].mesh.userData.__lodFar = false;
         }
@@ -1802,16 +1802,46 @@ export class Game {
       const m = o.material;
       if (!m || !m.isMeshStandardMaterial || m.transparent) return; // 天空(Basic)/精灵/线/透明 UI 自然排除
       if (o.userData && o.userData.__noLod) return;
+      // ⚠ 动态体 / 蒙皮体 / 实例化体不参与距离 LOD：
+      //   它们的几何包围球不跟随实际位置（蒙皮靠骨骼、InstancedMesh 靠 instanceMatrix），
+      //   cx/cz 会在扫描那一刻被静态缓存成「初始位置」—— 玩家只要跑得离那一刻的位置够远，
+      //   自己的身体模型就会被判成"远处"换成廉价/纯色材质（人也变纯色）。
+      if (o.isSkinnedMesh || o.isInstancedMesh) return;
+      if (o.morphTargetInfluences && o.morphTargetInfluences.length) return;
+      // 祖先链带 __noLod / noCull（玩家模型整组：身体换肤/骨骼驱动）一律跳过
+      let anc = o.parent, dyn = false;
+      while (anc && anc !== this.scene) {
+        const ud = anc.userData;
+        if (ud && (ud.__noLod || ud.noCull)) { dyn = true; break; }
+        anc = anc.parent;
+      }
+      if (dyn) return;
       o.updateWorldMatrix(true, false);
       let bs = o.geometry && o.geometry.boundingSphere;
-      if (!bs || !isFinite(bs.radius)) { o.geometry.computeBoundingSphere(); bs = o.geometry.boundingSphere; }
+      if (!bs || !isFinite(bs.radius) || !isFinite(bs.center.x)) { o.geometry.computeBoundingSphere(); bs = o.geometry.boundingSphere; }
       if (!bs || !isFinite(bs.radius)) return;
-      // ⚠ 巨型网格（整块地皮 267x360m / 400m 跑道 / 大楼主楼）不能按「包围球中心距」分级：
-      //   玩家只要离它的中心 > 距离阈值，整块地皮就会被换成 1x1 平均色贴图 → 近处地板发黑。
-      //   烘焙过 lightMap 的材质也不参与纯色化（受光全靠烘焙图，平均色贴图+廉价副本会把明暗毁掉）。
-      if (bs.radius > 42) return;
+      // ⚠ 巨型网格（整块地皮 / 400m 跑道 / 大楼主楼）不能按「包围球中心距」分级：
+      //   半径必须换到**世界尺度**（模型常带几倍缩放，如 未命名.glb 缩放 2.86/6.69 → 本地半径看似不大，
+      //   世界半径其实上百米）—— 否则玩家一离开它的几何中心，整块地板就被换成 1x1 平均色贴图（纯色/发黑）。
+      const me = o.matrixWorld.elements;
+      const wsx = Math.hypot(me[0], me[1], me[2]);
+      const wsy = Math.hypot(me[4], me[5], me[6]);
+      const wsz = Math.hypot(me[8], me[9], me[10]);
+      const wRad = bs.radius * Math.max(wsx, wsy, wsz);
+      if (!isFinite(wRad) || wRad > 42) return;
+      // 世界尺度长条/大面（地面、跑道、合并批）同样排除：中心点代表不了它
+      let bb = o.geometry.boundingBox;
+      if (!bb) { o.geometry.computeBoundingBox(); bb = o.geometry.boundingBox; }
+      if (bb) {
+        const wx = (bb.max.x - bb.min.x) * wsx, wz = (bb.max.z - bb.min.z) * wsz;
+        if (Math.max(wx, wz) > 70) return;
+      }
       tmp.copy(bs.center).applyMatrix4(o.matrixWorld); // 世界中心
-      this._lodCands.push({ mesh: o, base: m, cx: tmp.x, cz: tmp.z, baked: !!m.lightMap });
+      // small：只有"小块物件"才允许最远的纯色化（1x1 平均色）。大片地面/合并批（跨度 > 12m 或世界半径 > 12m）
+      // 一旦纯色化就会整块糊成一片色（玩家跑出中心 55m 就中招）→ 只允许廉价材质档，不纯色化。
+      const wSpan = bb ? Math.max((bb.max.x - bb.min.x) * wsx, (bb.max.z - bb.min.z) * wsz) : 0;
+      const small = wRad <= 12 && wSpan <= 16;
+      this._lodCands.push({ mesh: o, base: m, cx: tmp.x, cz: tmp.z, baked: !!m.lightMap, small });
     });
   }
 
@@ -1934,7 +1964,7 @@ export class Game {
         e.mesh.material = e.base;
         continue;
       }
-      if (!far || !sOn || !e.base.map || e.baked) continue;
+      if (!far || !sOn || !e.base.map || e.baked || !e.small) continue;
       const isSolid = e.mesh.userData.__lodSolid === true;
       if (!isSolid) {
         if (q > sIn) {

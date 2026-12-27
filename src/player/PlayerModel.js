@@ -358,6 +358,8 @@ export function createPlayerModel(label = '', gender = 'boy', color = '#ffffff',
   //   （头顶名牌/手持物是独立对象，照样显示 —— 表现为"人在但模型没了"）。
   //   人物占屏像素本来就少，这点填充率收益不值得冒这个险。
   group.userData.noCull = true;
+  // 人物是动态体（骨骼驱动、整组到处跑）：绝不参与主世界的距离分级 LOD（否则跑远后连人带衣服变纯色）
+  group.userData.__noLod = true;
 
   // ---- 占位身体：GLB 加载前的简单人形，避免一开始就“隐形” ----
   const bodyHolder = new THREE.Group();
