@@ -210,7 +210,8 @@ export function createVFX(scene) {
       t.line.geometry.attributes.position.needsUpdate = true;
       t.line.material.color.setHex(color);
       t.line.material.opacity = opacity;
-      t.line.life = life; t.maxLife = life;
+      // 到期时间必须写在池对象 t 上：update() 递减的是 t.life（以前写成 t.line.life，导致白线永不消失）
+      t.life = life; t.maxLife = life; t.opacity = opacity;
       t.line.visible = true;
     },
     shockwave(x, y, z, r1, color = 0x7df9ff, dur = 0.5, r0 = 0.5) {
@@ -261,8 +262,8 @@ export function createVFX(scene) {
       for (const t of tracerPool) {
         if (t.life > 0) {
           t.life -= dt;
-          t.line.material.opacity = Math.max(0, t.life / t.maxLife) * 0.9;
-          if (t.life <= 0) t.line.visible = false;
+          t.line.material.opacity = Math.max(0, t.life / t.maxLife) * (t.opacity || 0.9);
+          if (t.life <= 0) { t.life = 0; t.line.visible = false; }
         }
       }
       for (const r of rings) {

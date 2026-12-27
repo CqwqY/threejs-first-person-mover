@@ -21,7 +21,7 @@ import { stats, quietFor } from '../world/loadTracker.js';
 import { moveSphereWorld } from '../world/collision/worldQuery.js';
 import { ADAPT, adaptScaleDecision } from '../core/AdaptiveScale.js';
 import { isEditableTarget } from '../core/Input.js';
-import { ZONES, DEFAULT_ZONE, PLAYER_DEF, MONSTERS, WAVES, MAX_ALIVE, UPGRADES, RARITY, SKILLS } from './config.js';
+import { ZONES, DEFAULT_ZONE, PLAYER_DEF, MONSTERS, WAVES, MAX_ALIVE, UPGRADES, RARITY, SKILLS, SKILLS_BY_ID } from './config.js';
 import { createMonster, animateMonster, createWeaponModel, preloadLostAssets } from './models.js';
 import { createVFX, createFogWall } from './vfx.js';
 import { initAudio, sfx, toggleMute } from './audio.js';
@@ -34,6 +34,17 @@ const STATE = {
   OFF: 'off', MENU: 'menu', READY: 'ready', LOADING: 'loading',
   PLAYING: 'playing', LEVELUP: 'levelup', PAUSED: 'paused',
   ENDING: 'ending', OVER: 'over',
+};
+
+// 技能升级到 lv（>=2）时的效果说明（数值与 _recomputeStats 保持同一套公式）
+const SKILL_RULES = {
+  nova: { upDesc: (lv) => '伤害 ' + (34 + 14 * (lv - 2)) + ' → ' + (34 + 14 * (lv - 1)) + '，半径 +0.7m，冷却 -7%' },
+  volley: { upDesc: (lv) => '粉笔 ' + (6 + 2 * (lv - 2)) + ' → ' + (6 + 2 * (lv - 1)) + ' 支，单支伤害 +3，冷却 -6%' },
+  orbit: { upDesc: (lv) => '飞剑 ' + (2 + (lv - 2)) + ' → ' + (2 + (lv - 1)) + ' 把，单次伤害 +8，环绕半径 +0.25m，转速提升' },
+  missile: { upDesc: (lv) => '飞弹 ' + (2 + (lv - 2)) + ' → ' + (2 + (lv - 1)) + ' 枚，伤害 +8，爆炸半径 +0.18m，冷却 -7%' },
+  shield: { upDesc: () => '护盾 +22，回血 +6，持续 +0.5 秒，冷却 -4%' },
+  freeze: { upDesc: () => '范围 +1.2m，冻结 +0.35 秒，伤害 +9，冷却 -4%' },
+  thunder: { upDesc: (lv) => '落雷 ' + (3 + (lv - 2)) + ' → ' + (3 + (lv - 1)) + ' 道，伤害 +10，冷却 -5%' },
 };
 
 // 小型 DOM 构造器
@@ -137,9 +148,9 @@ const CSS_TEXT = `
   #lost-ui .lv-xprow .kui-bar{flex:1 1 auto;}
   #lost-ui .lv-xpnote{font-size:10.5px;color:var(--kui-ink-mute);white-space:nowrap;}
   #lost-ui .lv-skillbar{position:absolute;right:calc(env(safe-area-inset-right,0px) + 16px);bottom:calc(env(safe-area-inset-bottom,0px) + 16px);
-    display:flex;gap:6px;pointer-events:none;}
+    display:flex;gap:5px;pointer-events:none;}
   #lost-ui .lv-skill{position:relative;pointer-events:auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;
-    padding:6px 8px 4px;min-width:64px;min-height:52px;cursor:pointer;overflow:visible;}
+    padding:6px 7px 4px;min-width:58px;min-height:52px;cursor:pointer;overflow:visible;}
   #lost-ui .lv-skill b{font-size:12.5px;line-height:1.15;white-space:nowrap;}
   #lost-ui .lv-snote{font:700 9.5px/1.15 var(--kui-font-num);opacity:.9;min-height:11px;white-space:nowrap;}
   #lost-ui .lv-skey{position:absolute;left:-4px;top:-7px;min-width:16px;height:16px;padding:0 3px;border-radius:6px;
@@ -165,6 +176,19 @@ const CSS_TEXT = `
   #lost-ui .lv-cross i:nth-child(2){left:12px;bottom:0;width:2px;height:7px;}
   #lost-ui .lv-cross i:nth-child(3){top:12px;left:0;width:7px;height:2px;}
   #lost-ui .lv-cross i:nth-child(4){top:12px;right:0;width:7px;height:2px;}
+  #lost-ui .lv-cross.is-aim i{opacity:.35;}
+  #lost-ui .lv-cross.is-aim::before{width:6px;height:6px;margin:-3px 0 0 -3px;background:#c9f6ff;box-shadow:0 0 8px rgba(150,235,255,.95);}
+  /* 开镜视野遮罩：四周压暗 + 环形镜框，透明度跟随 aimK 由 JS 写入 */
+  #lost-ui .lv-scope{position:absolute;inset:0;pointer-events:none;opacity:0;
+    background:radial-gradient(circle at 50% 50%, rgba(4,9,15,0) 30%, rgba(4,9,15,0) 39%, rgba(4,9,15,.48) 68%, rgba(4,9,15,.9) 100%);}
+  #lost-ui .lv-scope__ring{position:absolute;left:50%;top:50%;width:48vmin;height:48vmin;margin:-24vmin 0 0 -24vmin;border-radius:50%;
+    border:1.5px solid rgba(185,238,255,.36);box-shadow:inset 0 0 0 1px rgba(0,0,0,.45), 0 0 22px rgba(120,220,255,.14);}
+  #lost-ui .lv-scope__ring::before,#lost-ui .lv-scope__ring::after{content:'';position:absolute;background:rgba(190,240,255,.22);}
+  #lost-ui .lv-scope__ring::before{left:9%;right:9%;top:50%;height:1px;}
+  #lost-ui .lv-scope__ring::after{top:9%;bottom:9%;left:50%;width:1px;}
+  #lost-ui .lv-scope__ring i{position:absolute;left:50%;top:50%;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;
+    border:1px solid rgba(200,245,255,.55);}
+  #lost-ui .lv-skill.is-orbit{filter:none;}
   #lost-ui .lv-hit{position:absolute;left:50%;top:50%;width:36px;height:36px;margin:-18px 0 0 -18px;opacity:0;transform:rotate(45deg);}
   #lost-ui .lv-hit.on{animation:lvHit .22s ease-out;}
   #lost-ui .lv-hit span{position:absolute;background:var(--kui-paper);box-shadow:0 0 4px rgba(0,0,0,.8);}
@@ -219,6 +243,7 @@ const CSS_TEXT = `
   #lost-ui .lv-touchonly{display:none!important;}
   #lost-ui.lv-touch .lv-touchonly{display:block!important;}
   #lost-ui.lv-touch .lv-tbtn.lv-touchonly{display:flex!important;}
+  #lost-ui.lv-touch .lv-tbtn.lv-touchonly.is-locked{display:none!important;}
   #lost-ui.lv-touch .lv-skillbar{display:none;}
   #lost-ui.lv-touch .lv-ammo{right:auto;left:calc(env(safe-area-inset-left,0px) + 12px);bottom:auto;top:calc(env(safe-area-inset-top,0px) + 68px);}
   #lost-ui .lv-joy{position:absolute;left:calc(env(safe-area-inset-left,0px) + 22px);bottom:calc(env(safe-area-inset-bottom,0px) + 26px);
@@ -234,6 +259,8 @@ const CSS_TEXT = `
   #lost-ui .lv-tfire{right:calc(env(safe-area-inset-right,0px) + 20px);bottom:calc(env(safe-area-inset-bottom,0px) + 30px);width:78px;height:78px;font-size:16px;}
   #lost-ui .lv-tjump{right:calc(env(safe-area-inset-right,0px) + 110px);bottom:calc(env(safe-area-inset-bottom,0px) + 24px);width:56px;height:56px;font-size:13px;}
   #lost-ui .lv-tnova{right:calc(env(safe-area-inset-right,0px) + 30px);bottom:calc(env(safe-area-inset-bottom,0px) + 118px);width:56px;height:56px;font-size:13px;}
+  #lost-ui .lv-taim{right:calc(env(safe-area-inset-right,0px) + 104px);bottom:calc(env(safe-area-inset-bottom,0px) + 104px);width:56px;height:56px;font-size:13px;}
+  #lost-ui .lv-taim.is-aim{background:color-mix(in srgb,var(--kui-gold) 58%,rgba(11,21,34,.45));border-color:var(--kui-gold-hi-2);}
 
   /* ---- 提示气泡 ---- */
   #lost-ui .lv-toast{position:fixed;left:50%;top:21%;transform:translate(-50%,-8px);padding:8px 18px;border-radius:var(--kui-r-md);
@@ -248,6 +275,7 @@ const CSS_TEXT = `
     #lost-ui .lv-tfire{width:64px;height:64px;right:calc(env(safe-area-inset-right,0px) + 14px);bottom:calc(env(safe-area-inset-bottom,0px) + 14px);}
     #lost-ui .lv-tjump{width:48px;height:48px;right:calc(env(safe-area-inset-right,0px) + 88px);bottom:calc(env(safe-area-inset-bottom,0px) + 12px);}
     #lost-ui .lv-tnova{width:48px;height:48px;right:calc(env(safe-area-inset-right,0px) + 20px);bottom:calc(env(safe-area-inset-bottom,0px) + 88px);}
+    #lost-ui .lv-taim{width:48px;height:48px;right:calc(env(safe-area-inset-right,0px) + 88px);bottom:calc(env(safe-area-inset-bottom,0px) + 76px);}
   }
 `;
 
@@ -288,13 +316,18 @@ export class LostMode {
       bullets: 1, pierce: 0, magnet: 4.2, xpMult: 1, novaCd: 8, novaDmg: 34, novaRadius: 6.5,
       regen: 0, killHeal: 0, nextShot: 0, nextNova: 0, hurtIframe: 0, bob: 0,
       ammo: PLAYER_DEF.magSize, magSize: PLAYER_DEF.magSize, reloading: false, reloadEnd: 0,
-      // 技能槽 1-4：next=下次可用时刻，cd=当前冷却；护盾/凝雾数值在 _recomputeStats 里算
+      // 技能：默认一个都没有（skillLv 为空），升级三选一解锁；skillOrder=习得顺序（决定 HUD 槽位与 1..N 键位）
+      skillLv: {}, skillOrder: [],
       skillNext: Object.fromEntries(SKILLS.map((k) => [k.id, 0])),
-      skillCd: Object.fromEntries(SKILLS.map((k) => [k.id, k.cd])),
-      shield: 0, shieldT: 0, shieldMax: 0,
+      skillCd: Object.fromEntries(SKILLS.map((k) => [k.id, 0])),
+      shield: 0, shieldT: 0, shieldMax: 0, shieldTime: PLAYER_DEF.shieldTime,
       volleyCount: PLAYER_DEF.volleyCount, volleyDmg: PLAYER_DEF.volleyDmg,
+      orbitCount: PLAYER_DEF.orbitCount, orbitDmg: PLAYER_DEF.orbitDmg,
+      orbitRadius: PLAYER_DEF.orbitRadius, orbitSpeed: PLAYER_DEF.orbitSpeed,
+      missileCount: PLAYER_DEF.missileCount, missileDmg: PLAYER_DEF.missileDmg, missileSplash: PLAYER_DEF.missileSplash,
       shieldAmt: PLAYER_DEF.shieldAmt, shieldHeal: PLAYER_DEF.shieldHeal,
       freezeRadius: PLAYER_DEF.freezeRadius, freezeTime: PLAYER_DEF.freezeTime, freezeDmg: PLAYER_DEF.freezeDmg,
+      thunderCount: PLAYER_DEF.thunderCount, thunderDmg: PLAYER_DEF.thunderDmg,
     };
 
     // 实体容器与对象池
@@ -305,10 +338,13 @@ export class LostMode {
     this.pools = { wisp: [], paper: [], desk: [], boss: [] };
     this.orbPool = [];
     this.projPool = [];
-    this.bolts = [];        // 追踪粉笔（玩家技能弹道）
+    this.bolts = [];        // 追踪粉笔 / 铃音飞弹（玩家技能弹道）
     this.boltPool = [];
     this._boltGeo = null; this._boltMat = null;
+    this._missileGeo = null; this._missileMat = null;
     this._shieldMesh = null;
+    this._bladeGeo = null; this._bladeMat = null;
+    this._orbitGroup = null; this._orbitBlades = []; this._orbitPhase = 0;
     this._nextSkillScan = 0;
     this._orbGeo = null; this._orbMat = null; this._projGeo = null;
     this._projMats = new Map();
@@ -317,6 +353,9 @@ export class LostMode {
     this.keys = new Set();
     this.mouseFire = false;
     this.touchFire = false;
+    this.mouseAim = false;
+    this.touchAim = false;
+    this.aimK = 0;
     this.wantJump = false;
     this.joy = { id: null, x: 0, y: 0 };
     this.touchLookId = null;
@@ -451,7 +490,7 @@ export class LostMode {
     mRow.appendChild(ui.btnEnter); mRow.appendChild(ui.btnMenuExit);
     mp.appendChild(mRow);
     mp.appendChild(h('div', 'lv-help', '',
-      '操作：WASD 移动 · Shift 疾跑 · 空格 跳跃 · 鼠标左键 粉笔枪 · Q / 右键 雾爆 · M 静音 · Esc 暂停。手机端自动出现摇杆与开火键。'));
+      '操作：WASD 移动 · Shift 疾跑 · 空格 跳跃 · 左键 粉笔枪 · 右键按住 开镜 · 1-5 手动放技能 · M 静音 · Esc 暂停。技能默认没有：升级三选一里解锁与强化。手机端自动出现摇杆、开火与开镜键。'));
     menu.appendChild(mp);
     root.appendChild(menu);
 
@@ -481,7 +520,7 @@ export class LostMode {
     ui.readyBlurb = h('div', 'lv-readyblurb');
     rp.appendChild(ui.readyBlurb);
     rp.appendChild(h('div', 'lv-help', '',
-      '左键 粉笔枪 · Q / 右键 雾爆（范围击退）· WASD + Shift 走位 · 空格 跳跃 · 1/2/3 选强化卡 · Esc 暂停 · M 静音'));
+      '左键 粉笔枪 · 右键按住 开镜 · 1-5 手动技能（技能需升级三选一解锁）· WASD + Shift 走位 · 空格 跳跃 · 1/2/3 选强化卡 · Esc 暂停 · M 静音'));
     const rRow = h('div', 'lv-row', 'margin-top:10px;');
     ui.btnStart = h('button', 'kui-btn kui-btn--primary', '', '开始净化');
     ui.btnStart.type = 'button';
@@ -550,18 +589,6 @@ export class LostMode {
 
     ui.skillBar = h('div', 'lv-skillbar');
     ui.skillSlots = {};
-    for (const sk of SKILLS) {
-      const btn = h('button', 'kui-btn kui-btn--primary lv-skill');
-      btn.type = 'button';
-      btn.dataset.skill = sk.id;
-      btn.title = sk.name + '（' + sk.key + '）：' + sk.desc + ' · ' + sk.auto;
-      btn.appendChild(h('span', 'lv-skey', '', sk.key));
-      btn.appendChild(h('b', '', '', sk.name));
-      const note = h('span', 'lv-snote', '', '就绪');
-      btn.appendChild(note);
-      ui.skillBar.appendChild(btn);
-      ui.skillSlots[sk.id] = { btn, note, cool: false, txt: '就绪' };
-    }
     hud.appendChild(ui.skillBar);
 
     ui.ammo = h('div', 'lv-ammo');
@@ -575,6 +602,12 @@ export class LostMode {
     ui.pauseBtn.type = 'button';
     ui.pauseBtn.textContent = '暂停';
     hud.appendChild(ui.pauseBtn);
+
+    ui.scope = h('div', 'lv-scope');
+    const scopeRing = h('div', 'lv-scope__ring');
+    scopeRing.appendChild(h('i'));
+    ui.scope.appendChild(scopeRing);
+    hud.appendChild(ui.scope);
 
     ui.cross = h('div', 'lv-cross');
     for (let i = 0; i < 4; i++) ui.cross.appendChild(h('i'));
@@ -594,8 +627,10 @@ export class LostMode {
     hud.appendChild(ui.joyBase);
     ui.btnFire = h('div', 'lv-touchonly lv-tbtn lv-tfire', '', '开火');
     ui.btnJump = h('div', 'lv-touchonly lv-tbtn lv-tjump', '', '跳');
-    ui.btnNova = h('div', 'lv-touchonly lv-tbtn lv-tnova', '', '雾爆');
-    hud.appendChild(ui.btnFire); hud.appendChild(ui.btnJump); hud.appendChild(ui.btnNova);
+    ui.btnNova = h('div', 'lv-touchonly lv-tbtn lv-tnova is-locked', '', '雾爆');
+    ui.btnAim = h('div', 'lv-touchonly lv-tbtn lv-taim', '', '开镜');
+    hud.appendChild(ui.btnFire); hud.appendChild(ui.btnJump); hud.appendChild(ui.btnNova); hud.appendChild(ui.btnAim);
+    this._buildSkillSlots();
 
     root.appendChild(hud);
 
@@ -661,10 +696,6 @@ export class LostMode {
     ui.btnStart.addEventListener('click', () => this._startRun());
     ui.btnChange.addEventListener('click', () => this._backToMenu());
     ui.btnReadyExit.addEventListener('click', () => this.leave());
-    for (const sk of SKILLS) {
-      const slot = ui.skillSlots[sk.id];
-      slot.btn.addEventListener('click', () => { this._castSkill(sk.id, true); slot.btn.blur(); });
-    }
     ui.pauseBtn.addEventListener('click', () => { this._pause(); ui.pauseBtn.blur(); });
     ui.btnResume.addEventListener('click', () => this._resume(false));
     ui.btnRestart.addEventListener('click', () => { this._blurAll(); this._startRun(); });
@@ -709,6 +740,10 @@ export class LostMode {
     bindHold(ui.btnFire, () => { this.touchFire = true; }, () => { this.touchFire = false; });
     bindHold(ui.btnNova, () => { this._castSkill('nova', true); }, () => {});
     bindHold(ui.btnJump, () => { this.wantJump = true; }, () => {});
+    // 触屏开镜：按住开镜，松开收镜
+    if (ui.btnAim) {
+      bindHold(ui.btnAim, () => { this.touchAim = true; ui.btnAim.classList.add('is-aim'); }, () => { this.touchAim = false; ui.btnAim.classList.remove('is-aim'); });
+    }
   }
 
   _blurAll() {
@@ -958,7 +993,7 @@ export class LostMode {
   // ---------------------------------------------------------------------------
   // 输入（全部在 window 捕获阶段拦下：进入落失校园期间主站热键/指针锁一律不生效）
   // ---------------------------------------------------------------------------
-  _lookSens() { return this.isCoarse ? 0.0046 : 0.0023; }
+  _lookSens() { const base = this.isCoarse ? 0.0046 : 0.0023; return base * (1 - 0.45 * (this.aimK || 0)); }
 
   _isUiTarget(t) {
     return !!(t && t.closest && t.closest('#lost-ui'));
@@ -981,10 +1016,13 @@ export class LostMode {
         return;
       }
       if (st === STATE.PLAYING) {
-        if (e.code === 'Digit1') { this._castSkill('nova', true); return; }
-        if (e.code === 'Digit2') { this._castSkill('volley', true); return; }
-        if (e.code === 'Digit3') { this._castSkill('shield', true); return; }
-        if (e.code === 'Digit4') { this._castSkill('freeze', true); return; }
+        const dm = /^Digit([1-9])$/.exec(e.code);
+        if (dm) {
+          // 槽位按习得顺序动态排：1..N 对应 P.skillOrder[0..N-1]
+          const sid = this.P.skillOrder[Number(dm[1]) - 1];
+          if (sid) this._castSkill(sid, true);
+          return;
+        }
       }
       if (e.code === 'KeyR') { if (st === STATE.PLAYING) this._startReload(true); return; }
       if (e.code === 'KeyQ') { if (st === STATE.PLAYING) this._castSkill('nova', true); return; }
@@ -1012,6 +1050,8 @@ export class LostMode {
       this.keys.clear();
       this.mouseFire = false;
       this.touchFire = false;
+      this.mouseAim = false;
+      this.touchAim = false;
     });
 
     window.addEventListener('mousemove', (e) => {
@@ -1035,7 +1075,9 @@ export class LostMode {
         if (document.pointerLockElement === this.canvas) this.mouseFire = true;
         else this._lockPointer();
       } else if (e.button === 2) {
-        this._castSkill('nova', true);
+        // 右键按住 = 开镜（雾爆改走 Q / 槽位键 / 自动释放）
+        if (document.pointerLockElement === this.canvas) this.mouseAim = true;
+        else this._lockPointer();
       }
     }, true);
 
@@ -1044,6 +1086,7 @@ export class LostMode {
       if (this._isUiTarget(e.target)) return;
       e.stopImmediatePropagation();
       if (e.button === 0) this.mouseFire = false;
+      else if (e.button === 2) this.mouseAim = false;
     }, true);
 
     window.addEventListener('click', (e) => {
@@ -1149,6 +1192,7 @@ export class LostMode {
     if (this.state !== STATE.PLAYING) return;
     this.state = STATE.PAUSED;
     this.mouseFire = false; this.touchFire = false;
+    this.mouseAim = false; this.touchAim = false;
     this.keys.clear();
     this._blurAll();
     this._pauseAt = performance.now();
@@ -1349,6 +1393,7 @@ export class LostMode {
       fireCd: 1.0 + Math.random() * 1.4,
       chargeState: 0, chargeT: 0, chargeCd: 2 + Math.random() * 2.5, chargeDx: 0, chargeDz: 1,
       ringCd: 2.6, summonCd: 7.5, enraged: false,
+      orbitNext: 0,
     };
     e.mon.root.position.set(x, 0, z);
     e.mon.root.scale.setScalar(e.scale * 0.2);
@@ -1418,10 +1463,11 @@ export class LostMode {
     );
     w.vfx.muzzle(muzzle, 0.5);
     const n = P.bullets;
+    const spreadA = PLAYER_DEF.spread * (1 - 0.72 * (this.aimK || 0));   // 开镜收束散布
     for (let i = 0; i < n; i++) {
       const off = n > 1 ? (i - (n - 1) / 2) * 0.05 : 0;
-      const yawA = P.yaw + off + (Math.random() - 0.5) * PLAYER_DEF.spread * 2;
-      const pitchA = P.pitch + (Math.random() - 0.5) * PLAYER_DEF.spread * 2;
+      const yawA = P.yaw + off + (Math.random() - 0.5) * spreadA * 2;
+      const pitchA = P.pitch + (Math.random() - 0.5) * spreadA * 2;
       this._dir.set(-Math.sin(yawA) * Math.cos(pitchA), Math.sin(pitchA), -Math.cos(yawA) * Math.cos(pitchA)).normalize();
       this._castHitscan(eye, this._dir, muzzle);
     }
@@ -1580,20 +1626,53 @@ export class LostMode {
     }
   }
 
-  // ---- 技能槽（1 雾爆 / 2 追踪粉笔 / 3 净化护盾 / 4 凝雾领域）：手动键位 + 条件自动释放 ----
+  // ---- 技能：默认全部未学；升级三选一解锁 / 升级。HUD 槽位按习得顺序动态生成，键位 1..N 对应 ----
+  _buildSkillSlots() {
+    const ui = this.ui, P = this.P;
+    if (!ui || !ui.skillBar) return;
+    // 重建前清掉遗漏的 is-fire 动画状态由重建自然完成
+    ui.skillBar.innerHTML = '';
+    ui.skillSlots = {};
+    const order = (P && P.skillOrder) || [];
+    order.forEach((sid, i) => {
+      const sk = SKILLS_BY_ID[sid];
+      if (!sk) return;
+      const btn = h('button', 'kui-btn kui-btn--primary lv-skill');
+      btn.type = 'button';
+      btn.dataset.skill = sk.id;
+      const keyLabel = String(i + 1);
+      const lvNow = (P.skillLv && P.skillLv[sid]) || 1;
+      btn.title = sk.name + ' Lv.' + lvNow + '（键 ' + keyLabel + '）：' + sk.desc + ' · ' + sk.auto;
+      btn.appendChild(h('span', 'lv-skey', '', keyLabel));
+      btn.appendChild(h('b', '', '', sk.name));
+      const idle = sk.kind === 'orbit' ? '常驻' : '就绪';
+      const note = h('span', 'lv-snote', '', idle);
+      btn.appendChild(note);
+      btn.addEventListener('click', () => { this._castSkill(sk.id, true); btn.blur(); });
+      ui.skillBar.appendChild(btn);
+      ui.skillSlots[sid] = { btn, note, cool: false, txt: idle };
+    });
+    // 触屏雾爆键：只在学会雾爆后出现（CSS .is-locked 隐藏）
+    if (ui.btnNova) ui.btnNova.classList.toggle('is-locked', !(P && P.skillLv && P.skillLv.nova));
+  }
+
   _useNova() { return this._castSkill('nova', true); }
 
   _castSkill(id, manual) {
     const P = this.P, G = this.G, w = this.world;
     if (this.state !== STATE.PLAYING || !w) return false;
+    if (!P.skillLv[id]) return false;                 // 未学会不能放
+    if (SKILLS_BY_ID[id] && SKILLS_BY_ID[id].kind === 'orbit') return false;   // 环绕飞剑常驻，不走冷却释放
     if (G.time < (P.skillNext[id] || 0)) return false;
     let ok = false;
     if (id === 'nova') ok = this._castNova();
     else if (id === 'volley') ok = this._castVolley();
+    else if (id === 'missile') ok = this._castMissile();
     else if (id === 'shield') ok = this._castShield();
     else if (id === 'freeze') ok = this._castFreeze();
+    else if (id === 'thunder') ok = this._castThunder();
     if (!ok) {
-      if (manual && (id === 'volley' || id === 'freeze')) this._toast('附近没有目标', 800);
+      if (manual && (id === 'volley' || id === 'freeze' || id === 'thunder' || id === 'missile')) this._toast('附近没有目标', 800);
       return false;
     }
     P.skillNext[id] = G.time + (P.skillCd[id] || 8);
@@ -1662,30 +1741,63 @@ export class LostMode {
     return true;
   }
 
-  _spawnBolt(x, y, z, vx, vy, vz, target, dmg) {
+  _castMissile() {
+    const P = this.P, G = this.G, w = this.world;
+    const targets = this.enemies.filter((e) => !e.dead && e.spawnT <= 0.2);
+    if (!targets.length) return false;
+    // 优先射最近的怪
+    targets.sort((a, b) => Math.hypot(a.x - P.pos.x, a.z - P.pos.z) - Math.hypot(b.x - P.pos.x, b.z - P.pos.z));
+    const n = Math.min(targets.length, Math.max(1, P.missileCount | 0));
+    for (let i = 0; i < n; i++) {
+      const e = targets[i];
+      const a = (i / n) * Math.PI * 2 + Math.random() * 0.5;
+      const bx = P.pos.x + Math.cos(a) * 0.4, by = P.pos.y + 0.72, bz = P.pos.z + Math.sin(a) * 0.4;
+      this._spawnBolt(bx, by, bz, Math.cos(a) * 6.5, 5.2, Math.sin(a) * 6.5, e, P.missileDmg * P.damageMul, {
+        kind: 'missile', splash: P.missileSplash || PLAYER_DEF.missileSplash, life: 3.6, launch: 0.16,
+      });
+    }
+    w.vfx.shockwave(P.pos.x, 0.85, P.pos.z, 1.5, 0xffd27a, 0.2, 0.5);
+    G.shake = Math.max(G.shake, 0.1);
+    sfx('missile');
+    return true;
+  }
+
+  _spawnBolt(x, y, z, vx, vy, vz, target, dmg, opts = {}) {
     const w = this.world;
     if (!w) return;
+    const kind = opts.kind || 'bolt';
     if (!this._boltGeo) {
       this._boltGeo = new THREE.SphereGeometry(0.085, 8, 6);
       this._boltMat = new THREE.MeshBasicMaterial({ color: 0xd8fbff });
+      this._missileGeo = new THREE.SphereGeometry(0.13, 10, 8);
+      this._missileMat = new THREE.MeshBasicMaterial({ color: 0xffd883 });
     }
     let mesh = this.boltPool.pop();
     if (!mesh) {
       mesh = new THREE.Mesh(this._boltGeo, this._boltMat);
       mesh.frustumCulled = false;
     }
+    mesh.geometry = kind === 'missile' ? this._missileGeo : this._boltGeo;
+    mesh.material = kind === 'missile' ? this._missileMat : this._boltMat;
     mesh.position.set(x, y, z);
     mesh.visible = true;
     if (!mesh.parent) w.scene.add(mesh);
-    this.bolts.push({ x, y, z, vx, vy, vz, target, dmg, life: 2.6, mesh });
+    this.bolts.push({
+      x, y, z, vx, vy, vz, target, dmg, mesh, kind,
+      life: opts.life || (kind === 'missile' ? 3.6 : 2.6),
+      age: 0,
+      launch: opts.launch != null ? opts.launch : (kind === 'missile' ? 0.16 : 0),
+      splash: opts.splash || 0,
+    });
   }
 
   _updateBolts(dt) {
-    const w = this.world, G = this.G;
+    const w = this.world;
     if (!w) return;
     for (let i = this.bolts.length - 1; i >= 0; i--) {
       const b = this.bolts[i];
       b.life -= dt;
+      b.age += dt;
       let t = b.target;
       if (!t || t.dead) {
         let best = null, bd = 1e9;
@@ -1696,12 +1808,14 @@ export class LostMode {
         }
         t = b.target = best || null;
       }
-      const sp = Math.hypot(b.vx, b.vy, b.vz) || 26;
-      if (t) {
+      const curSp = Math.hypot(b.vx, b.vy, b.vz) || 1;
+      const homing = !!t && b.age >= (b.launch || 0);
+      const sp = b.kind === 'missile' ? (homing ? Math.min(21, curSp + dt * 36) : curSp) : Math.max(curSp, 24);
+      if (homing) {
         const ty = t.def.boss ? 3.6 : (t.def.hover > 0 ? t.def.hover : 1.0);
         const tx = t.x - b.x, tyy = ty - b.y, tz = t.z - b.z;
         const dl = Math.hypot(tx, tyy, tz) || 1;
-        const k = Math.min(1, dt * 9);
+        const k = Math.min(1, dt * (b.kind === 'missile' ? 7.5 : 9));
         b.vx += ((tx / dl) * sp - b.vx) * k;
         b.vy += ((tyy / dl) * sp - b.vy) * k;
         b.vz += ((tz / dl) * sp - b.vz) * k;
@@ -1710,19 +1824,35 @@ export class LostMode {
       }
       b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
       b.mesh.position.set(b.x, b.y, b.z);
+      const isMis = b.kind === 'missile';
       w.vfx.glow.emit({
-        x: b.x, y: b.y, z: b.z, vx: 0, vy: 0.2, vz: 0, life: 0.16, size0: 0.32, size1: 0.04,
-        color: [0.6, 0.95, 1], alpha: 0.8, drag: 1,
+        x: b.x, y: b.y, z: b.z, vx: 0, vy: isMis ? -0.2 : 0.2, vz: 0,
+        life: isMis ? 0.24 : 0.16, size0: isMis ? 0.46 : 0.32, size1: 0.04,
+        color: isMis ? [1, 0.82, 0.45] : [0.6, 0.95, 1], alpha: isMis ? 0.85 : 0.8, drag: 1,
       });
       let hit = false;
       if (t && !t.dead) {
         const ty = t.def.boss ? 3.2 : (t.def.hover > 0 ? t.def.hover : 0.9);
-        const rr = t.radius * 0.85 + 0.35;
+        const rr = t.radius * 0.85 + (isMis ? 0.5 : 0.35);
         const ddx = t.x - b.x, ddz = t.z - b.z;
-        if (ddx * ddx + ddz * ddz <= rr * rr && Math.abs(ty - b.y) <= 1.7) {
-          this._applyDamage(t, b.dmg, false, b.x, b.y, b.z);
-          w.vfx.burst(b.x, b.y, b.z, [0.65, 0.95, 1], 5, 3, 0.28, 0.24);
+        if (ddx * ddx + ddz * ddz <= rr * rr && Math.abs(ty - b.y) <= 1.8) {
           hit = true;
+          if (isMis) {
+            // 爆炸：主目标全额，范围内其他怪 60% 溅射（先取名单，伤害可能把怪打死摘除）
+            const side = b.splash > 0
+              ? this.enemies.filter((e) => !e.dead && e !== t && Math.hypot(e.x - t.x, e.z - t.z) <= b.splash + e.radius)
+              : [];
+            w.vfx.shockwave(t.x, ty, t.z, b.splash || 1.4, 0xffd27a, 0.36, 0.4);
+            w.vfx.burst(b.x, b.y, b.z, [1, 0.82, 0.45], 10, 4.5, 0.42, 0.34);
+            this._applyDamage(t, b.dmg, false, b.x, b.y, b.z);
+            for (const e of side) {
+              if (e.dead) continue;
+              this._applyDamage(e, b.dmg * 0.6, false, e.x, e.def.hover > 0 ? e.def.hover : 1.0, e.z);
+            }
+          } else {
+            this._applyDamage(t, b.dmg, false, b.x, b.y, b.z);
+            w.vfx.burst(b.x, b.y, b.z, [0.65, 0.95, 1], 5, 3, 0.28, 0.24);
+          }
         }
       }
       if (hit || b.life <= 0) {
@@ -1738,7 +1868,7 @@ export class LostMode {
     const P = this.P, G = this.G, w = this.world;
     P.shieldMax = P.shieldAmt;
     P.shield = P.shieldAmt;
-    P.shieldT = PLAYER_DEF.shieldTime;
+    P.shieldT = P.shieldTime || PLAYER_DEF.shieldTime;
     P.hp = Math.min(P.maxHp, P.hp + P.shieldHeal);
     const px = P.pos.x, pz = P.pos.z;
     w.vfx.shockwave(px, 0.9, pz, 2.4, 0x8dffc4, 0.5, 0.5);
@@ -1797,6 +1927,114 @@ export class LostMode {
     return true;
   }
 
+  _castThunder() {
+    const P = this.P, G = this.G, w = this.world;
+    const targets = this.enemies.filter((e) => !e.dead && e.spawnT <= 0.2);
+    if (!targets.length) return false;
+    // 优先劈当前血量最多的（Boss / 课桌怪），3 道雷不会重复劈同一目标
+    targets.sort((a, b) => b.hp - a.hp);
+    const n = Math.min(targets.length, P.thunderCount);
+    const radius = PLAYER_DEF.thunderRadius, splash = PLAYER_DEF.thunderSplash;
+    for (let i = 0; i < n; i++) {
+      const t = targets[i];
+      if (t.dead) continue;
+      const ty = t.def.boss ? 3.4 : (t.def.hover > 0 ? t.def.hover : 1.0);
+      // 落雷光柱：从 7m 高处垂直砸到目标，再叠地面冲击环
+      for (let k = 0; k < 14; k++) {
+        const yy = ty + 0.3 + (k / 13) * 7;
+        w.vfx.glow.emit({
+          x: t.x + (Math.random() - 0.5) * 0.22, y: yy, z: t.z + (Math.random() - 0.5) * 0.22,
+          vx: 0, vy: -9, vz: 0, life: 0.1 + k * 0.006, size0: 0.5, size1: 0.12,
+          color: [0.78, 0.9, 1], alpha: 0.95, drag: 0.4,
+        });
+      }
+      w.vfx.shockwave(t.x, ty - 0.4, t.z, radius, 0xcfe6ff, 0.42, 0.7);
+      // 溅射列表先取好（_applyDamage 可能击杀并把怪从 enemies 里摘掉）
+      const side = this.enemies.filter((e) => !e.dead && e !== t &&
+        Math.hypot(e.x - t.x, e.z - t.z) <= radius + e.radius);
+      this._applyDamage(t, P.thunderDmg * P.damageMul, false, t.x, ty, t.z);
+      for (const e of side) {
+        if (e.dead) continue;
+        this._applyDamage(e, P.thunderDmg * splash * P.damageMul, false, e.x, e.def.hover > 0 ? e.def.hover : 1.0, e.z);
+      }
+    }
+    sfx('thunder');
+    G.shake = Math.max(G.shake, 0.34);
+    return true;
+  }
+
+  _ensureOrbit() {
+    const w = this.world;
+    if (!w) return null;
+    if (!this._bladeGeo) {
+      const g = new THREE.ConeGeometry(0.09, 1.2, 4, 1);
+      g.rotateZ(-Math.PI / 2);      // 剑尖朝本地 +X
+      g.translate(0.42, 0, 0);
+      this._bladeGeo = g;
+      this._bladeMat = new THREE.MeshBasicMaterial({
+        color: 0xc8f6ff, transparent: true, opacity: 0.96,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+      });
+    }
+    if (!this._orbitGroup) {
+      this._orbitGroup = new THREE.Group();
+      this._orbitGroup.frustumCulled = false;
+    }
+    if (this._orbitGroup.parent !== w.scene) w.scene.add(this._orbitGroup);
+    return this._orbitGroup;
+  }
+
+  // 环绕飞剑：常驻绕身旋转，触碰怪物按 0.45s/只的间隔切割（每只怪单独记 orbitNext）
+  _updateOrbit(dt) {
+    const P = this.P, G = this.G, w = this.world;
+    if (!w) return;
+    if (!(P.skillLv && P.skillLv.orbit)) {
+      if (this._orbitGroup) this._orbitGroup.visible = false;
+      return;
+    }
+    const g = this._ensureOrbit();
+    if (!g) return;
+    g.visible = true;
+    const n = Math.max(1, P.orbitCount | 0);
+    while (this._orbitBlades.length < n) {
+      const m = new THREE.Mesh(this._bladeGeo, this._bladeMat);
+      m.frustumCulled = false;
+      g.add(m);
+      this._orbitBlades.push(m);
+    }
+    this._orbitPhase += dt * P.orbitSpeed;
+    const es = this.enemies.slice();
+    const r = P.orbitRadius;
+    for (let i = 0; i < this._orbitBlades.length; i++) {
+      const m = this._orbitBlades[i];
+      m.visible = i < n;
+      if (i >= n) continue;
+      const th = this._orbitPhase + (i / n) * Math.PI * 2;
+      const px = P.pos.x + Math.cos(th) * r;
+      const pz = P.pos.z + Math.sin(th) * r;
+      const py = P.pos.y + 0.62 + Math.sin(G.time * 2.6 + i * 1.3) * 0.1;
+      m.position.set(px, py, pz);
+      m.rotation.set(0, -(th + Math.PI / 2), 0);
+      if (Math.random() < dt * 12) {
+        w.vfx.glow.emit({
+          x: px, y: py, z: pz, vx: -Math.cos(th) * 1.4, vy: 0.15, vz: -Math.sin(th) * 1.4,
+          life: 0.24, size0: 0.34, size1: 0.04, color: [0.6, 0.95, 1], alpha: 0.7, drag: 1.6,
+        });
+      }
+      for (const e of es) {
+        if (e.dead) continue;
+        if (G.time < (e.orbitNext || 0)) continue;
+        const ey = e.def.hover > 0 ? e.def.hover : (e.type === 'desk' ? 1.0 : 0.9);
+        const dx = e.x - px, dz = e.z - pz;
+        const rr = e.radius + 0.62;
+        if (dx * dx + dz * dz <= rr * rr && Math.abs(ey - py) < 2.4) {
+          e.orbitNext = G.time + 0.45;
+          this._applyDamage(e, P.orbitDmg * P.damageMul, false, e.x, ey, e.z);
+        }
+      }
+    }
+  }
+
   _updateSkills(dt) {
     const G = this.G, P = this.P, w = this.world, ui = this.ui;
     if (!w) return;
@@ -1839,15 +2077,18 @@ export class LostMode {
     const px = P.pos.x, pz = P.pos.z;
     const nearNova = P.novaRadius * 0.9;
     const nearFreeze = P.freezeRadius * 0.8;
-    let nNova = 0, nFreeze = 0, nearAny = false, bossNear = false;
+    let nAlive = 0, nNova = 0, nFreeze = 0, nearAny = false, bossNear = false;
     for (const e of es) {
       if (e.dead || e.spawnT > 0.15) continue;
+      nAlive++;
       const d = Math.hypot(e.x - px, e.z - pz) - e.radius;
       if (d < nearNova) nNova++;
       if (d < nearFreeze) nFreeze++;
       if (d < 30) nearAny = true;
       if (e.def.boss && d < 16) bossNear = true;
     }
+    if (nAlive >= 2) this._castSkill('thunder', false);
+    if (nAlive >= 1) this._castSkill('missile', false);
     if (nearAny) {
       this._castSkill('volley', false);
       if (P.hp <= P.maxHp * 0.65) this._castSkill('shield', false);
@@ -2235,21 +2476,38 @@ export class LostMode {
     const weapon = w && w.weapon;
     if (!weapon) return;
     if (weapon.mixer) weapon.mixer.update(dt);
+    // 开镜（右键 / 触屏开镜键按住）：aimK 0..1 平滑过渡 → FOV 收窄、武器居中贴近、准星收束
+    const wantAim = (this.mouseAim || this.touchAim) && !P.reloading;
+    this.aimK += ((wantAim ? 1 : 0) - this.aimK) * Math.min(1, dt * 14);
+    if (this.aimK < 0.002) this.aimK = 0;
+    if (this.aimK > 0.998) this.aimK = 1;
+    const k = this.aimK;
+    const cam = w.camera;
+    const fov = 74 - 26 * k;
+    if (Math.abs(cam.fov - fov) > 0.02) { cam.fov = fov; cam.updateProjectionMatrix(); }
+    const ui = this.ui;
+    if (ui.scope) {
+      const op = k <= 0.001 ? '0' : (k * 0.96).toFixed(2);
+      if (ui.scope.style.opacity !== op) ui.scope.style.opacity = op;
+      ui.cross.classList.toggle('is-aim', k > 0.5);
+    }
     G.recoil = Math.max(0, G.recoil - dt * 8);
     const moving = P.grounded && Math.hypot(P.pos.vx, P.pos.vz) > 1;
+    const damp = 1 - 0.72 * k;              // 开镜后呼吸/晃动/后坐的视觉幅度收小
     const bx = moving ? Math.sin(P.bob) * 0.012 : 0;
     const by = moving ? Math.abs(Math.cos(P.bob)) * 0.012 : 0;
     const swx = clamp(-G.lookDx * 0.0012, -0.05, 0.05);
     const swy = clamp(G.lookDy * 0.0012, -0.04, 0.04);
+    // 腰射位 (0.24, -0.2, -0.45) → 开镜位 (0, -0.168, -0.355)
     weapon.group.position.set(
-      0.24 + bx + swx * 0.3,
-      -0.2 + by - G.recoil * 0.02 + swy * 0.15,
-      -0.45 + G.recoil * 0.085,
+      0.24 * (1 - k) + (bx + swx * 0.3) * damp,
+      -0.2 + 0.032 * k + (by - G.recoil * 0.02 + swy * 0.15) * damp,
+      -0.45 + 0.095 * k + G.recoil * 0.085 * (1 - 0.4 * k),
     );
     weapon.group.rotation.set(
-      -G.recoil * 0.26 + swy * 0.5,
-      swx * 0.8 + 0.02,
-      swx * 0.4,
+      -G.recoil * 0.26 * (1 - 0.4 * k) + swy * 0.5 * damp,
+      swx * 0.8 * damp + 0.02 * (1 - k),
+      swx * 0.4 * damp,
     );
   }
 
@@ -2268,20 +2526,35 @@ export class LostMode {
     P.pierce = PLAYER_DEF.pierce + (s.pierce || 0);
     P.magnet = PLAYER_DEF.magnet + 2.5 * (s.magnet || 0);
     P.xpMult = 1 + 0.25 * (s.xp || 0);
-    P.novaCd = PLAYER_DEF.novaCd * Math.pow(0.8, s.nova_cd || 0);
-    P.novaDmg = PLAYER_DEF.novaDmg + 35 * (s.nova_dmg || 0);
-    P.novaRadius = PLAYER_DEF.novaRadius + 1.5 * (s.nova_dmg || 0);
+    // ---- 技能数值：按技能等级成长（skillLv=0 未学；Lv.1 为配置基础值，每升 1 级按公式加强）----
+    const slv = (id) => (P.skillLv && P.skillLv[id]) || 0;
+    const sup = (id) => Math.max(0, slv(id) - 1);
+    P.novaCd = PLAYER_DEF.novaCd * Math.pow(0.93, sup('nova'));
+    P.novaDmg = PLAYER_DEF.novaDmg + 14 * sup('nova');
+    P.novaRadius = PLAYER_DEF.novaRadius + 0.7 * sup('nova');
     P.skillCd.nova = P.novaCd;
-    P.skillCd.volley = PLAYER_DEF.volleyCd * Math.pow(0.9, s.volley || 0);
-    P.skillCd.shield = PLAYER_DEF.shieldCd;
-    P.skillCd.freeze = PLAYER_DEF.freezeCd;
-    P.volleyCount = PLAYER_DEF.volleyCount + 2 * (s.volley || 0);
-    P.volleyDmg = PLAYER_DEF.volleyDmg;
-    P.shieldAmt = PLAYER_DEF.shieldAmt + 25 * (s.shield_up || 0);
-    P.shieldHeal = PLAYER_DEF.shieldHeal + 6 * (s.shield_up || 0);
-    P.freezeRadius = PLAYER_DEF.freezeRadius + 1.5 * (s.freeze_up || 0);
-    P.freezeTime = PLAYER_DEF.freezeTime + 0.6 * (s.freeze_up || 0);
-    P.freezeDmg = PLAYER_DEF.freezeDmg + 10 * (s.freeze_up || 0);
+    P.volleyCount = PLAYER_DEF.volleyCount + 2 * sup('volley');
+    P.volleyDmg = PLAYER_DEF.volleyDmg + 3 * sup('volley');
+    P.skillCd.volley = PLAYER_DEF.volleyCd * Math.pow(0.94, sup('volley'));
+    P.orbitCount = PLAYER_DEF.orbitCount + 1 * sup('orbit');
+    P.orbitDmg = PLAYER_DEF.orbitDmg + 8 * sup('orbit');
+    P.orbitRadius = PLAYER_DEF.orbitRadius + 0.25 * sup('orbit');
+    P.orbitSpeed = PLAYER_DEF.orbitSpeed + 0.18 * sup('orbit');
+    P.missileCount = PLAYER_DEF.missileCount + 1 * sup('missile');
+    P.missileDmg = PLAYER_DEF.missileDmg + 8 * sup('missile');
+    P.missileSplash = PLAYER_DEF.missileSplash + 0.18 * sup('missile');
+    P.skillCd.missile = PLAYER_DEF.missileCd * Math.pow(0.93, sup('missile'));
+    P.shieldAmt = PLAYER_DEF.shieldAmt + 22 * sup('shield');
+    P.shieldHeal = PLAYER_DEF.shieldHeal + 6 * sup('shield');
+    P.shieldTime = PLAYER_DEF.shieldTime + 0.5 * sup('shield');
+    P.skillCd.shield = PLAYER_DEF.shieldCd * Math.pow(0.96, sup('shield'));
+    P.freezeRadius = PLAYER_DEF.freezeRadius + 1.2 * sup('freeze');
+    P.freezeTime = PLAYER_DEF.freezeTime + 0.35 * sup('freeze');
+    P.freezeDmg = PLAYER_DEF.freezeDmg + 9 * sup('freeze');
+    P.skillCd.freeze = PLAYER_DEF.freezeCd * Math.pow(0.96, sup('freeze'));
+    P.thunderCount = PLAYER_DEF.thunderCount + 1 * sup('thunder');
+    P.thunderDmg = PLAYER_DEF.thunderDmg + 10 * sup('thunder');
+    P.skillCd.thunder = PLAYER_DEF.thunderCd * Math.pow(0.95, sup('thunder'));
     P.regen = 1.5 * (s.regen || 0);
     P.killHeal = 3 * (s.heal || 0);
     if (P.hp > P.maxHp) P.hp = P.maxHp;
@@ -2295,7 +2568,33 @@ export class LostMode {
     this.keys.clear();
     if (document.pointerLockElement) document.exitPointerLock();
     this.ui.luTitle.textContent = '升级 · Lv.' + P.level;
-    const cands = UPGRADES.filter((u) => (P.stacks[u.id] || 0) < u.max);
+    // 候选池 = 通用强化 + 技能卡（未学→解锁；已学未满级→强化）
+    const cands = [];
+    for (const u of UPGRADES) {
+      const cur = P.stacks[u.id] || 0;
+      if (cur >= u.max) continue;
+      cands.push({
+        id: u.id, kind: 'passive', name: u.name, icon: u.icon, rarity: u.rarity, desc: u.desc,
+        cur, max: u.max, prefix: '', tag: cur > 0 ? ('已强化 ' + cur + ' / ' + u.max) : '新强化',
+      });
+    }
+    for (const sk of SKILLS) {
+      const lv0 = P.skillLv[sk.id] || 0;
+      if (lv0 >= sk.maxLv) continue;
+      const rule = SKILL_RULES[sk.id];
+      if (lv0 === 0) {
+        cands.push({
+          id: 'sk:' + sk.id, kind: 'skill', skillId: sk.id, name: sk.name, icon: sk.icon, rarity: sk.rarity || 2,
+          desc: sk.desc + '（' + sk.auto + '）', cur: 0, max: sk.maxLv, prefix: '解锁', tag: '新技能',
+        });
+      } else {
+        cands.push({
+          id: 'sk:' + sk.id, kind: 'skill', skillId: sk.id, name: sk.name, icon: sk.icon, rarity: sk.rarity || 2,
+          desc: rule ? rule.upDesc(lv0 + 1) : sk.desc, cur: lv0, max: sk.maxLv, prefix: '强化',
+          tag: 'Lv.' + lv0 + ' → Lv.' + (lv0 + 1),
+        });
+      }
+    }
     const weightOf = (u) => (u.rarity === 3 ? 1.5 : u.rarity === 2 ? 2.6 : 4.4);
     const picks = [];
     while (picks.length < 3 && cands.length) {
@@ -2316,7 +2615,6 @@ export class LostMode {
     picks.forEach((u, idx) => {
       const info = RARITY[u.rarity] || RARITY[1];
       const rc = info.color;
-      const cur = P.stacks[u.id] || 0;
       const card = h('div', 'kui-panel lv-card');
       card.style.setProperty('--rc', rc);
       const head = h('div', 'lv-cardhead');
@@ -2324,9 +2622,9 @@ export class LostMode {
       head.appendChild(rare);
       head.appendChild(h('span', 'lv-key', '', String(idx + 1)));
       const ico = h('div', 'lv-ico', 'color:' + rc + ';border-color:' + rc + ';background:color-mix(in srgb,' + rc + ' 10%,transparent);', u.icon);
-      const nm = h('div', 'lv-cname', '', u.name);
+      const nm = h('div', 'lv-cname', '', (u.prefix ? u.prefix + ' · ' : '') + u.name);
       const desc = h('div', 'lv-cdesc', '', u.desc);
-      const stack = h('div', 'lv-cstack', '', cur > 0 ? ('已强化 ' + cur + ' / ' + u.max) : '新强化');
+      const stack = h('div', 'lv-cstack', '', u.tag || '新强化');
       card.appendChild(head); card.appendChild(ico); card.appendChild(nm); card.appendChild(desc); card.appendChild(stack);
       card.addEventListener('click', () => this._chooseCard(idx));
       wrap.appendChild(card);
@@ -2340,9 +2638,19 @@ export class LostMode {
     const u = this._luChoices[idx];
     if (!u) return;
     const P = this.P;
-    P.stacks[u.id] = (P.stacks[u.id] || 0) + 1;
-    this._recomputeStats();
-    if (u.id === 'hp') P.hp = Math.min(P.maxHp, P.hp + 30);
+    if (u.kind === 'skill') {
+      const sid = u.skillId, sk = SKILLS_BY_ID[sid];
+      const prev = P.skillLv[sid] || 0;
+      P.skillLv[sid] = Math.min(sk.maxLv, prev + 1);
+      if (prev === 0) { P.skillOrder.push(sid); P.skillNext[sid] = 0; }
+      this._recomputeStats();
+      this._buildSkillSlots();
+      this._toast((prev === 0 ? '学会技能：' : '技能强化：') + sk.name + ' Lv.' + P.skillLv[sid], 1300);
+    } else {
+      P.stacks[u.id] = (P.stacks[u.id] || 0) + 1;
+      this._recomputeStats();
+      if (u.id === 'hp') P.hp = Math.min(P.maxHp, P.hp + 30);
+    }
     this._luChoices = [];
     this._updateHpHud();
     this._updateXpHud();
@@ -2407,10 +2715,11 @@ export class LostMode {
     if (kills !== c.kills) { c.kills = kills; ui.killsLabel.textContent = kills; }
     const dmg = String(Math.round(G.dmgDealt));
     if (dmg !== c.dmg) { c.dmg = dmg; ui.dmgLabel.textContent = dmg; }
-    for (const sk of SKILLS) {
-      const slot = ui.skillSlots[sk.id];
+    for (const sid of Object.keys(ui.skillSlots)) {
+      if (sid === 'orbit') continue;         // 环绕飞剑常驻，没有冷却读数
+      const slot = ui.skillSlots[sid];
       if (!slot) continue;
-      const left = (P.skillNext[sk.id] || 0) - G.time;
+      const left = (P.skillNext[sid] || 0) - G.time;
       if (left > 0.05) {
         const txt = (left < 10 ? left.toFixed(1) : String(Math.ceil(left))) + 's';
         if (slot.txt !== txt) {
@@ -2588,6 +2897,8 @@ export class LostMode {
     this._clearEntities();
     if (this.world && this.world.vfx) this.world.vfx.flush();
     P.stacks = {};
+    P.skillLv = {};
+    P.skillOrder = [];
     P.level = 1;
     P.xp = 0;
     P.xpNeed = xpNeedFor(1);
@@ -2600,6 +2911,12 @@ export class LostMode {
     P.yaw = 0; P.pitch = 0;
     P.nextShot = 0; P.nextNova = 0; P.hurtIframe = 0; P.bob = 0;
     for (const k of Object.keys(P.skillNext)) P.skillNext[k] = 0;
+    for (const k of Object.keys(P.skillCd)) P.skillCd[k] = 0;
+    this._orbitPhase = 0;
+    if (this._orbitGroup) this._orbitGroup.visible = false;
+    this.mouseAim = false; this.touchAim = false; this.aimK = 0;
+    if (ui.scope) ui.scope.style.opacity = '0';
+    if (ui.cross) ui.cross.classList.remove('is-aim');
     P.shield = 0; P.shieldT = 0; P.shieldMax = 0;
     if (this._shieldMesh) this._shieldMesh.visible = false;
     if (ui.shieldTag) { ui.shieldTag._on = false; ui.shieldTag.style.display = 'none'; }
@@ -2625,14 +2942,7 @@ export class LostMode {
     ui.lowhp.classList.remove('on');
     ui.hpFill.style.width = '100%';
     ui.xpFill.style.width = '0%';
-    for (const sk of SKILLS) {
-      const slot = ui.skillSlots[sk.id];
-      if (!slot) continue;
-      slot.cool = false; slot.txt = '就绪';
-      slot.btn.classList.remove('is-cool', 'kui-btn--grey', 'is-fire');
-      slot.btn.classList.add('kui-btn--primary');
-      slot.note.textContent = '就绪';
-    }
+    this._buildSkillSlots();          // 新一局技能清空 → 技能栏重建为空
     this._nextSkillScan = 0;
     ui.bossFill.style.width = '100%';
     ui.timeLabel.textContent = '00:00';
@@ -2668,6 +2978,7 @@ export class LostMode {
     } else if (st === STATE.PLAYING) {
       this._updatePlayer(dt);
       if (this.state === STATE.PLAYING) this._updateWaves(dt);
+      if (this.state === STATE.PLAYING) this._updateOrbit(dt);
       if (this.state === STATE.PLAYING) this._updateSkills(dt);
       if (this.state === STATE.PLAYING) this._updateWeapon(dt);
       if (this.state === STATE.PLAYING) this._updateShooting();
