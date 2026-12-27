@@ -72,6 +72,7 @@ import { startRenderSample, sampleFrame, waitRenderSample, report as reportTelem
 import { applyFragmentPrecisionToScene, applyFragmentPrecision } from '../world/FragmentPrecision.js';
 import { applyMipBiasToScene, mipBiasFor, setMipBias, getMipBias } from '../world/MipBias.js';
 import { installLightLoopOpts } from '../world/LightLoopOpt.js';
+import { LostMode } from '../lost/LostMode.js';
 
 // 在线同步辅助：拉取后端最新场景，成功则用其重建场景建筑并写入同一份碰撞体数组。
 // target 必须是 LocalPlayer 持有的那条共享数组：buildEditorBuildings 会把同步碰撞体与
@@ -946,7 +947,7 @@ export class Game {
     // 音游中屏蔽输入层（document.keydown 先于 Game 的 window 监听，不拦这里人物会跟着左右键走）
     if (this.input && this.input.setGate) {
       // 音游中 / 钓鱼中：移动键不进 _keys（否则人物会跟着走）
-      this.input.setGate(() => !!(this._danceStage && this._danceStage.isPlaying()) || !!this._fishLock);
+      this.input.setGate(() => !!(this._danceStage && this._danceStage.isPlaying()) || !!this._fishLock || !!(this._lost && this._lost.active));
     }
     this._danceHint = this._createDanceHint();
     // F 是统一互动键：准星/近处有学生时 → 长按蓄力扣分；否则走场景互动（上下车/索/球）。
@@ -7252,6 +7253,55 @@ export class Game {
     if (toast) this._toast(toast);
   }
 
+  // ---------- 落失校园（单机肉鸽刷怪，见 src/lost/LostMode.js）----------
+  // 运行时自带 scene / camera / 雾 / UI，只借用主站 renderer：进入前存好渲染器状态，退出时原样还原。
+  _enterLost() {
+    if (this._lost && this._lost.active) return;
+    if (this._combat) { this._toast('对战中不能进入落失校园'); return; }
+    if (!this._lost) {
+      this._lost = new LostMode({
+        game: this,
+        renderer: this.renderer,
+        coarse: !!this._coarsePointer,
+        onExit: () => this._exitLost(),
+      });
+    }
+    const r = this.renderer;
+    this._lostRendererSnap = {
+      exposure: r.toneMappingExposure,
+      toneMapping: r.toneMapping,
+      shadowEnabled: r.shadowMap.enabled,
+      shadowAuto: r.shadowMap.autoUpdate,
+      shadowType: r.shadowMap.type,
+    };
+    r.toneMapping = THREE.ACESFilmicToneMapping;
+    r.toneMappingExposure = 1.14;
+    r.shadowMap.enabled = true;
+    r.shadowMap.type = THREE.PCFShadowMap;
+    r.shadowMap.autoUpdate = false;
+    if (this.input) { this.input.clearKeys(); this.input.takeMouseDelta(); }
+    this._lost.enter();
+  }
+
+  // 落失校园退出回调：还原渲染器设置 + 主站分辨率/超分 + 窗户环境贴图（LostMode 已清掉自己的场景）
+  _exitLost() {
+    const r = this.renderer;
+    const snap = this._lostRendererSnap;
+    if (snap) {
+      r.toneMappingExposure = snap.exposure;
+      r.toneMapping = snap.toneMapping;
+      r.shadowMap.enabled = snap.shadowEnabled;
+      r.shadowMap.autoUpdate = snap.shadowAuto;
+      r.shadowMap.type = snap.shadowType;
+      r.shadowMap.needsUpdate = true;
+      this._lostRendererSnap = null;
+    }
+    this._applyRenderScale();
+    syncFakeWindowEnvs(this.scene);
+    if (this.input) { this.input.clearKeys(); this.input.takeMouseDelta(); }
+    this._toast('已离开落失校园，返回主世界');
+  }
+
   // 玩法选择（全屏）：顶部主推「校园狂飙」大卡；下面「更多玩法」放两个老玩法的小卡，
   // 每张小卡各带「训练场 / 玩家匹配」（这两件事成本完全不同：一个秒进、一个要等人）。
   _showModePicker() {
@@ -7358,6 +7408,29 @@ export class Game {
       };
       grid.appendChild(mkCard('meteor'));
       grid.appendChild(mkCard('grapple'));
+      // 落失校园：单机第一人称肉鸽刷怪（独立场景 + KUI 界面，见 src/lost/LostMode.js），不占联机房间
+      {
+        const c = document.createElement('div');
+        c.className = 'kui-panel';
+        c.style.cssText = 'padding:14px 16px;text-align:left;';
+        const n = document.createElement('div');
+        n.style.cssText = 'font-weight:700;font-size:15px;';
+        n.textContent = '落失校园';
+        const d = document.createElement('div');
+        d.style.cssText = 'font-size:12px;line-height:1.6;color:var(--kui-ink-soft);margin:5px 0 10px;';
+        d.textContent = '雾锁校园的第一人称肉鸽刷怪：挑一块失落地块，用雾光粉笔枪清六波怪，升级三选一，最后打倒 Boss「广播怪」。单机即开。';
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+        const bGo = document.createElement('button');
+        bGo.type = 'button';
+        bGo.className = 'kui-btn kui-btn--primary';
+        bGo.style.cssText = 'font:inherit;padding:6px 14px;';
+        bGo.textContent = '进入落失校园';
+        bGo.addEventListener('click', () => { el.style.display = 'none'; this._enterLost(); });
+        row.appendChild(bGo);
+        c.appendChild(n); c.appendChild(d); c.appendChild(row);
+        grid.appendChild(c);
+      }
       wrap.appendChild(grid);
 
       el.appendChild(wrap);
@@ -9937,6 +10010,8 @@ export class Game {
 
     // 计算本帧时间间隔；clamp 到 MAX_DELTA_TIME，防止切后台恢复时瞬间跳帧导致角色瞬移
     const dt = Math.min(this.clock.getDelta(), Config.MAX_DELTA_TIME);
+    // 落失校园模式：独立场景走自己的逻辑与渲染，主世界整套暂停（退出后无缝恢复）
+    if (this._lost && this._lost.active) { this._lost.frame(dt); return; }
     const _pt0 = performance.now(); // 帧分段起点：perf HUD 与遥测共用
     this._frameNo = (this._frameNo || 0) + 1; // 帧序号：遥测尖峰归因用（判断某帧是否重渲了阴影）
 
