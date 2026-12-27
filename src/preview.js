@@ -12,6 +12,7 @@ import {
 } from './world/EditorBuildings.js';
 import { loadSettings, computeSunOffset, DEFAULT_SETTINGS } from './ui/SettingsPanel.js';
 import { stats, quietFor } from './world/loadTracker.js';
+import { ADAPT, adaptScaleDecision } from './core/AdaptiveScale.js';
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
@@ -60,7 +61,14 @@ try {
   $('lg-stage').textContent = '当前浏览器不支持 WebGL，无法查看校园预览';
   throw e;
 }
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+// 弱机自适应分辨率：帧率不够就自动压低 drawingBuffer（0.5~1.0×），流畅后再慢慢升回。
+// 复用主站同一套决策（AdaptiveScale.js），弱机不再被写死的 1.75× 像素比烧显卡。
+const isCoarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+const DPR_CAP = 1.75;
+let dynScale = isCoarse ? 0.65 : 0.85;
+const baseDpr = () => Math.min(window.devicePixelRatio || 1, DPR_CAP);
+const applyPixelRatio = () => renderer.setPixelRatio(baseDpr() * dynScale);
+applyPixelRatio();
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.shadowMap.enabled = true;
@@ -90,7 +98,7 @@ let touchDown = false;
 let speed = 14; // 米/秒，滚轮可调
 const LOOK_SENS = 0.0034;
 
-if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) document.body.classList.add('touch');
+if (isCoarse) document.body.classList.add('touch');
 
 canvas.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -303,6 +311,10 @@ async function loadWorld() {
 // ---- 主循环 ----
 let ready = false;
 let lastFrame = performance.now();
+// FPS 统计（每 0.5s 一次）+ 分辨率自适应状态
+let fpsWinStart = 0;
+let fpsFrames = 0;
+let adaptState = { scale: dynScale, lastChange: 0, lastDrop: 0 };
 function frame(now) {
   const dt = Math.min(0.05, Math.max(0.001, (now - lastFrame) / 1000));
   lastFrame = now;
@@ -313,6 +325,20 @@ function frame(now) {
     timeSky.update(curTime, camera);
     updateSun();
     renderer.render(scene, camera);
+    // 自适应分辨率：用真实帧率判（决策内部自带 2s 最小间隔 / 降档冷却 / 死区）
+    fpsFrames++;
+    if (!fpsWinStart) fpsWinStart = now;
+    else if (now - fpsWinStart >= 500) {
+      const fps = (fpsFrames * 1000) / (now - fpsWinStart);
+      fpsFrames = 0;
+      fpsWinStart = now;
+      const next = adaptScaleDecision(adaptState, fps, now, { ceil: 1, floor: ADAPT.FLOOR });
+      if (next) {
+        adaptState = next;
+        dynScale = next.scale;
+        applyPixelRatio();
+      }
+    }
   }
   requestAnimationFrame(frame);
 }
@@ -320,7 +346,7 @@ function frame(now) {
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+  applyPixelRatio();
   renderer.setSize(window.innerWidth, window.innerHeight);
   shadowDirty = true;
 });
