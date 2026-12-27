@@ -26,7 +26,7 @@ export const ZONES = [
 export const DEFAULT_ZONE = ZONES[0];
 
 // 同时携带的技能上限（1..5 槽位，最多 5 个技能；满了以后升级卡池只出通用强化、被动与已学技能的强化）
-export const MAX_SKILL_SLOTS = 5;
+export const MAX_SKILL_SLOTS = 8;   // 技能槽：第二批技能加入后放宽到 8（键位 1-8）
 // 被动槽位：同时持有的不同被动数量上限（被动可继续叠层，已持有的不受槽位限制）
 export const MAX_PASSIVE_SLOTS = 8;
 
@@ -99,6 +99,44 @@ export const PLAYER_DEF = {
   bhRadius: 6.5,
   bhDur: 3.6,
   bhCd: 16,
+  // ---- 第二批技能（10 个）Lv.1 基础值 ----
+  bladeCount: 3,       // 万剑归宗：剑数 / 单剑伤害 / 落点半径 / 冷却
+  bladeDmg: 26,
+  bladeRadius: 5.5,
+  bladeCd: 9,
+  nukeDmg: 120,        // 核能粉笔：中心伤害 / 爆炸半径 / 冷却
+  nukeRadius: 11,
+  nukeCd: 26,
+  barrageCount: 8,     // 齐射火箭：每轮枚数 / 单枚伤害 / 爆炸半径 / 冷却
+  barrageDmg: 16,
+  barrageRadius: 1.7,
+  barrageCd: 7,
+  leechDmg: 20,        // 吸血粉笔：伤害 / 回血比例 / 冷却（回血比例随级成长）
+  leechRate: 0.25,
+  leechCd: 5,
+  turretDmg: 12,       // 自动炮台：伤害 / 射速 / 持续 / 冷却
+  turretRate: 2.4,
+  turretDur: 9,
+  turretCd: 18,
+  mirrorCount: 2,      // 镜像分身：分身数 / 伤害比例 / 持续 / 冷却
+  mirrorRatio: 0.35,
+  mirrorDur: 8,
+  mirrorCd: 22,
+  stormDmg: 10,        // 雷暴领域：每跳伤害 / 半径 / 持续 / 冷却
+  stormRadius: 7,
+  stormDur: 5,
+  stormCd: 14,
+  frostDmg: 8,         // 冰霜新星：伤害 / 减速幅度 / 持续 / 冷却（扩散波）
+  frostSlow: 0.45,
+  frostDur: 2.6,
+  frostCd: 11,
+  mineCount: 3,        // 地雷布设：颗数 / 单颗伤害 / 爆炸半径 / 冷却
+  mineDmg: 48,
+  mineRadius: 3.4,
+  mineCd: 12,
+  echoCount: 3,        // 回响弹幕：齐射次数 / 每次伤害比例 / 冷却（延迟复读射击）
+  echoRatio: 0.45,
+  echoCd: 10,
 };
 
 // 技能表：默认一个都没有（P.skillLv 为空），升级三选一抽到「解锁」才学会；
@@ -129,6 +167,27 @@ export const SKILLS = [
     auto: '自动：场上有怪时抛出', desc: '掷出回旋粉笔，飞出后折返，来回穿透沿途的怪。' },
   { id: 'blackhole', name: '引力黑洞', icon: '洞', rarity: 3, maxLv: 5, kind: 'active',
     auto: '自动：场上有 3 只以上怪时释放', desc: '在怪群中心撕开引力井，持续吸附并绞伤范围内的怪。' },
+  // ---- 第二批技能（10 个）：同样先抽到「解锁」，之后每级可继续强化 ----
+  { id: 'blade', name: '万剑归宗', icon: '剑', rarity: 3, maxLv: 5, kind: 'active',
+    auto: '自动：场上有 2 只以上怪时释放', desc: '以怪群中心为落点，万剑从天而降连续穿刺。' },
+  { id: 'nuke', name: '核能粉笔', icon: '核', rarity: 3, maxLv: 5, kind: 'active',
+    auto: '自动：场上有 4 只以上怪或 Boss 出现时释放', desc: '投掷一枚压缩粉笔核弹，落点延迟引爆，范围巨大。' },
+  { id: 'barrage', name: '齐射火箭', icon: '箭', rarity: 2, maxLv: 5, kind: 'active',
+    auto: '自动：场上有 2 只以上怪时释放', desc: '朝怪群方向连续齐射多枚火箭，各自小范围爆炸。' },
+  { id: 'leech', name: '吸血粉笔', icon: '吸', rarity: 2, maxLv: 5, kind: 'active',
+    auto: '自动：场上有怪时释放', desc: '射出一簇追踪血箭，造成伤害并按比例回复自身生命。' },
+  { id: 'turret', name: '自动炮台', icon: '炮', rarity: 2, maxLv: 5, kind: 'active',
+    auto: '自动：场上有 2 只以上怪时释放', desc: '在前方架设一座自动炮台，持续瞄准射击附近的怪。' },
+  { id: 'mirror', name: '镜像分身', icon: '影', rarity: 3, maxLv: 5, kind: 'active',
+    auto: '自动：场上有 3 只以上怪时释放', desc: '召唤镜像分身协同开火，持续一段时间。' },
+  { id: 'storm', name: '雷暴领域', icon: '雷', rarity: 2, maxLv: 5, kind: 'active',
+    auto: '自动：场上有 3 只以上怪时释放', desc: '在怪群间降下持续雷暴，周期性劈击范围内的怪。' },
+  { id: 'frost', name: '冰霜新星', icon: '冰', rarity: 2, maxLv: 5, kind: 'active',
+    auto: '自动：有怪贴近时释放', desc: '以自身为中心释放扩散冰环，伤害并大幅减速沿途的怪。' },
+  { id: 'mine', name: '地雷布设', icon: '雷', rarity: 2, maxLv: 5, kind: 'active',
+    auto: '自动：脚下有怪接近时释放', desc: '在周围埋下数颗感应地雷，怪靠近即引爆造成范围伤害。' },
+  { id: 'echo', name: '回响弹幕', icon: '响', rarity: 3, maxLv: 5, kind: 'active',
+    auto: '自动：开火后释放', desc: '记录当前 1.5s 的射击，延迟后朝原目标方向复射一轮弹幕。' },
 ];
 export const SKILLS_BY_ID = Object.fromEntries(SKILLS.map((sk) => [sk.id, sk]));
 

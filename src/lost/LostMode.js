@@ -52,6 +52,16 @@ const SKILL_RULES = {
   meteor: { upDesc: () => '伤害 +9，爆炸半径 +0.25m，冷却 -7%，每升 2 级多 1 颗陨石' },
   boomerang: { upDesc: () => '伤害 +6，飞行距离 +1.5m，冷却 -6%，每升 2 级多 1 把' },
   blackhole: { upDesc: () => '每跳伤害 +4，半径 +0.5m，持续 +0.3 秒，冷却 -5%' },
+  blade: { upDesc: (lv) => '剑 ' + (3 + (lv - 2)) + ' → ' + (3 + (lv - 1)) + ' 把，单剑伤害 +7，落点半径 +0.4m，冷却 -6%' },
+  nuke: { upDesc: () => '中心伤害 +45，爆炸半径 +1.2m，引信缩短 0.15s，冷却 -6%' },
+  barrage: { upDesc: (lv) => '火箭 ' + (8 + 2 * (lv - 2)) + ' → ' + (8 + 2 * (lv - 1)) + ' 枚，单枚伤害 +4，冷却 -6%' },
+  leech: { upDesc: (lv) => '伤害 +6，回血比例 ' + Math.round((25 + 6 * (lv - 2)) * 0.6) + '% → ' + Math.round((25 + 6 * (lv - 1)) * 0.6) + '%，冷却 -5%' },
+  turret: { upDesc: () => '伤害 +5，射速 +0.3 发/秒，持续 +1.2s，冷却 -5%' },
+  mirror: { upDesc: (lv) => '分身 ' + (2 + (lv - 2)) + ' → ' + (2 + (lv - 1)) + ' 个，伤害比例 +6%，持续 +1s，冷却 -5%' },
+  storm: { upDesc: () => '每跳伤害 +4，半径 +0.8m，持续 +0.5s，冷却 -5%' },
+  frost: { upDesc: () => '伤害 +5，减速 +8%，持续 +0.3s，冷却 -5%' },
+  mine: { upDesc: (lv) => '地雷 ' + (3 + (lv - 2)) + ' → ' + (3 + (lv - 1)) + ' 颗，单颗伤害 +10，爆炸半径 +0.3m，冷却 -5%' },
+  echo: { upDesc: (lv) => '回响齐射 ' + (3 + (lv - 2)) + ' → ' + (3 + (lv - 1)) + ' 次，每次伤害比例 +5%，冷却 -6%' },
 };
 
 // 小型 DOM 构造器
@@ -297,6 +307,7 @@ const CSS_TEXT = `
   #lost-ui.lv-touch .lv-touchonly{display:block!important;}
   #lost-ui.lv-touch .lv-tbtn.lv-touchonly{display:flex!important;}
   #lost-ui.lv-touch .lv-tbtn.lv-touchonly.is-locked{display:none!important;}
+  #lost-ui.lv-touch .lv-tbtn.lv-touchonly.lv-edit-show{display:flex!important;opacity:.55;}
   #lost-ui.lv-touch .lv-skillbar{display:none;}
   #lost-ui.lv-touch .lv-ammo{right:auto;left:calc(env(safe-area-inset-left,0px) + 12px);bottom:auto;top:calc(env(safe-area-inset-top,0px) + 68px);}
   #lost-ui .lv-joy{position:absolute;left:calc(env(safe-area-inset-left,0px) + 22px);bottom:calc(env(safe-area-inset-bottom,0px) + 26px);
@@ -321,6 +332,16 @@ const CSS_TEXT = `
     font:700 10px/1 var(--kui-font);color:#ffd66e;text-shadow:0 1px 2px #000;white-space:nowrap;}
   #lost-ui .lv-hudwrap.lv-layouting .lv-joy::after{content:'拖动摇杆';position:absolute;left:50%;top:-20px;transform:translateX(-50%);
     font:700 10px/1 var(--kui-font);color:#ffd66e;text-shadow:0 1px 2px #000;white-space:nowrap;}
+  /* 编辑模式顶部操作条：退出 / 缩放 */
+  #lost-ui .lv-layoutbar{position:absolute;left:50%;top:calc(env(safe-area-inset-top,0px) + 10px);transform:translateX(-50%);
+    display:none;align-items:center;gap:8px;padding:8px 12px;border-radius:12px;background:rgba(6,12,20,.82);
+    border:1px solid rgba(255,214,110,.5);box-shadow:0 4px 18px rgba(0,0,0,.45);pointer-events:auto;z-index:9;flex-wrap:wrap;justify-content:center;max-width:94vw;}
+  #lost-ui .lv-layoutbar.lv-show{display:flex;}
+  #lost-ui .lv-layoutbar .kui-btn{min-height:34px;font-size:12.5px;padding:0 14px;}
+  #lost-ui .lv-layoutbar .lv-lbsize{display:flex;align-items:center;gap:4px;font-size:11.5px;color:#ffe4a6;font-weight:700;}
+  #lost-ui .lv-layoutbar .lv-lbsize button{min-width:30px;min-height:30px;font-size:11.5px;padding:0 8px;border-radius:8px;
+    border:1px solid rgba(255,255,255,.28);background:rgba(11,21,34,.4);color:#ffe4a6;cursor:pointer;font-weight:800;}
+  #lost-ui .lv-layoutbar .lv-lbsize button.on{background:var(--kui-gold-hi-2);color:#1b1408;border-color:var(--kui-gold-hi-2);}
   /* 尺寸档位（1=小 2=中(默认) 3=大） */
   #lost-ui .lv-lsize-1{transform:scale(.8);}
   #lost-ui .lv-lsize-3{transform:scale(1.2);}
@@ -485,7 +506,15 @@ export class LostMode {
     // 新技能运行时容器
     this._delayed = [];       // 延迟生效的打击（天降陨石 / Boss 落雷雨 / 震地）
     this._booms = [];         // 回旋粉笔
-    this._bhs = [];           // 引力黑洞
+    this._bhs = [];
+    this._turrets = [];
+    this._mines = [];
+    this._mirrors = [];
+    this._storms = [];           // 引力黑洞
+    this._turrets = [];       // 自动炮台
+    this._mines = [];         // 感应地雷
+    this._mirrors = [];       // 镜像分身
+    this._storms = [];        // 雷暴领域
     this._droneGroup = null; this._drones = [];
     this._holo = null;        // 边界全息墙
     this._rearPool = [];      // 后方来袭方向箭头（DOM 池）
@@ -664,8 +693,20 @@ export class LostMode {
       this._showLayer('');
       ui.cross.style.display = 'none';
       this._bindLayoutDrag();
+      // 编辑期间临时显示隐藏控件（如未学会的雾爆键），退出时还原
+      this._layoutHidden = [];
+      if (ui.btnNova && ui.btnNova.classList.contains('is-locked')) {
+        ui.btnNova.classList.remove('is-locked');
+        ui.btnNova.classList.add('lv-edit-show');
+        this._layoutHidden.push(ui.btnNova);
+      }
       this._captureLayout();
+      this._buildLayoutBar();
+      ui.layoutBar.classList.add('lv-show');
     } else {
+      if (ui.layoutBar) ui.layoutBar.classList.remove('lv-show');
+      for (const el of this._layoutHidden || []) { el.classList.add('is-locked'); el.classList.remove('lv-edit-show'); }
+      this._layoutHidden = [];
       if (this.cfg.layout && !Object.keys(this.cfg.layout).length) this.cfg.layout = null;
       this._saveCfg();
       this._applyLayout();
@@ -674,6 +715,47 @@ export class LostMode {
       this._showLayer(this.state === STATE.PAUSED ? 'pause' : '');
     }
     this._renderSettings();
+  }
+
+  // 编辑模式顶部操作条：完成 / 布局重置 / 各控件大小三档循环
+  _buildLayoutBar() {
+    const ui = this.ui;
+    if (!ui || !ui.layoutBar) return;
+    const bar = ui.layoutBar;
+    bar.innerHTML = '';
+    const L = (this.cfg.layout = this.cfg.layout || {});
+    const mkBtn = (label, cls, fn) => {
+      const b = h('button', 'kui-btn ' + cls, '', label);
+      b.type = 'button';
+      b.addEventListener('click', (e) => { e.preventDefault(); fn(); });
+      return b;
+    };
+    bar.appendChild(mkBtn('完成调整', 'kui-btn--primary', () => this._setLayoutEdit(false)));
+    const sizeWrap = h('div', 'lv-lbsize');
+    sizeWrap.appendChild(h('span', '', '', '大小'));
+    const names = { joy: '摇杆', fire: '开火', jump: '跳', nova: '雾爆', aim: '开镜' };
+    for (const id of Object.keys(names)) {
+      const b = h('button', '', '', names[id]);
+      b.type = 'button';
+      const paint = () => {
+        const cur = (L[id] && L[id].size) || 0;
+        b.textContent = names[id] + ['·默认', '·小', '·中', '·大'][cur];
+        b.classList.toggle('on', cur > 0);
+      };
+      b.addEventListener('click', (e) => {
+        e.preventDefault();
+        const cur = (L[id] && L[id].size) || 0;
+        const nxt = cur >= 3 ? 0 : cur + 1;
+        if (!L[id]) this._captureLayout();
+        if (L[id]) L[id].size = nxt;
+        this._applyLayout();
+        this._captureLayout();
+        paint();
+      });
+      paint();
+      sizeWrap.appendChild(b);
+    }
+    bar.appendChild(sizeWrap);
   }
 
   // 把当前各控件位置读出来写进 cfg.layout
@@ -980,6 +1062,10 @@ export class LostMode {
 
     ui.passBar = h('div', 'lv-passbar');
     hud.appendChild(ui.passBar);
+
+    // 布局编辑操作条（仅编辑模式显示）
+    ui.layoutBar = h('div', 'lv-layoutbar');
+    hud.appendChild(ui.layoutBar);
 
     ui.ammo = h('div', 'lv-ammo');
     ui.ammoNum = h('b', 'kui-num', '', String(PLAYER_DEF.magSize));
@@ -2286,10 +2372,19 @@ export class LostMode {
     return null;
   }
 
+  // 准星方向单位向量（用于镜像/回响等衍生射击）
+  _aimDir() {
+    const P = this.P;
+    if (!P) return null;
+    const sinY = Math.sin(P.yaw), cosY = Math.cos(P.yaw), sinP = Math.sin(P.pitch), cosP = Math.cos(P.pitch);
+    return { x: -sinY * cosP, y: sinP, z: -cosY * cosP };
+  }
+
   _fireShot() {
     const G = this.G, P = this.P, w = this.world;
     if (!w || !w.vfx) return;
     P.stealthT = 0; P.stillT = 0;      // 攻击破除雾中隐匿
+    P.lastShotT = G.time;
     G.recoil = 1;
     G.shake = Math.max(G.shake, 0.1);
     sfx('shoot');
@@ -2662,6 +2757,16 @@ export class LostMode {
     else if (id === 'meteor') ok = this._castMeteor();
     else if (id === 'boomerang') ok = this._castBoomerang();
     else if (id === 'blackhole') ok = this._castBlackhole();
+    else if (id === 'blade') ok = this._castBlade();
+    else if (id === 'nuke') ok = this._castNuke();
+    else if (id === 'barrage') ok = this._castBarrage();
+    else if (id === 'leech') ok = this._castLeech();
+    else if (id === 'turret') ok = this._castTurret();
+    else if (id === 'mirror') ok = this._castMirror();
+    else if (id === 'storm') ok = this._castStorm();
+    else if (id === 'frost') ok = this._castFrost();
+    else if (id === 'mine') ok = this._castMine();
+    else if (id === 'echo') ok = this._castEcho();
     if (!ok) {
       if (manual && id !== 'nova' && id !== 'shield') this._toast('附近没有目标', 800);
       return false;
@@ -2869,6 +2974,12 @@ export class LostMode {
             this._applyDamage(t, b.dmg, false, b.x, b.y, b.z);
             w.vfx.burst(b.x, b.y, b.z, [0.65, 0.95, 1], 5, 3, 0.28, 0.24);
             if (b.kind === 'drone' && t.dead) this._groupBurst(t.x, t.def.hover > 0 ? t.def.hover : 0.9, t.z);
+            if (b.kind === 'leech') {
+              // 吸血粉笔：按本次伤害比例回血
+              const P2 = this.P;
+              const heal = Math.min(14, b.dmg * (P2.leechRate || 0.25)) * (P2.healMul || 1);
+              if (heal > 0 && P2.hp < P2.maxHp) { P2.hp = Math.min(P2.maxHp, P2.hp + heal); this._updateHpHud(); }
+            }
           }
         }
       }
@@ -3156,6 +3267,322 @@ export class LostMode {
     return true;
   }
 
+  // ===========================================================================
+  // 第二批技能（10 个）
+  // ===========================================================================
+  // ---- 万剑归宗：怪群中心上空连续落下剑雨 ----
+  _castBlade() {
+    const P = this.P, w = this.world;
+    const targets = this.enemies.filter((e) => !e.dead && e.spawnT <= 0.25 && Math.hypot(e.x - P.pos.x, e.z - P.pos.z) < 30);
+    if (targets.length < 2 && this.enemies.filter((e) => !e.dead).length < 2) return false;
+    // 怪群中心
+    let cx = 0, cz = 0;
+    for (const e of targets) { cx += e.x; cz += e.z; }
+    cx /= targets.length; cz /= targets.length;
+    const n = Math.max(1, P.bladeCount | 0);
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + Math.random() * 0.6;
+      const r = Math.random() * P.bladeRadius;
+      const tx = cx + Math.cos(a) * r, tz = cz + Math.sin(a) * r;
+      w.vfx.spawnMark(tx, tz, 0.55, 0.9, 0xd8fbff);
+      this._delayed.push({ kind: 'blade', t: 0.55 + i * 0.07, x: tx, z: tz, dmg: P.bladeDmg * P.damageMul });
+    }
+    sfx('volley');
+    this.G.shake = Math.max(this.G.shake, 0.12);
+    return true;
+  }
+
+  // ---- 核能粉笔：投掷核弹，引信后巨型爆炸 ----
+  _castNuke() {
+    const P = this.P, G = this.G, w = this.world;
+    const alive = this.enemies.filter((e) => !e.dead && e.spawnT <= 0.4);
+    const boss = alive.find((e) => e.def.boss);
+    if (alive.length < 4 && !boss) return false;
+    // 优先砸 Boss，否则砸怪最密集处
+    let cx, cz;
+    if (boss) { cx = boss.x; cz = boss.z; }
+    else {
+      let best = null, bestN = -1;
+      for (const e of alive) {
+        let n = 0;
+        for (const o of alive) if (Math.hypot(o.x - e.x, o.z - e.z) <= P.nukeRadius * 0.7) n++;
+        if (n > bestN) { bestN = n; best = e; }
+      }
+      cx = best.x; cz = best.z;
+    }
+    w.vfx.spawnMark(cx, cz, P.nukeFuse, P.nukeRadius, 0xfff1a6);
+    this._delayed.push({ kind: 'nuke', t: P.nukeFuse, x: cx, z: cz, r: P.nukeRadius, dmg: P.nukeDmg * P.damageMul });
+    sfx('meteor');
+    return true;
+  }
+
+  // ---- 齐射火箭：朝最近怪群扇形连射 ----
+  _castBarrage() {
+    const P = this.P, w = this.world;
+    const targets = this.enemies.filter((e) => !e.dead && e.spawnT <= 0.2);
+    if (targets.length < 2) return false;
+    targets.sort((a, b) => Math.hypot(a.x - P.pos.x, a.z - P.pos.z) - Math.hypot(b.x - P.pos.x, b.z - P.pos.z));
+    const n = Math.max(1, P.barrageCount | 0);
+    for (let i = 0; i < n; i++) {
+      const e = targets[i % Math.min(3, targets.length)];
+      const jx = (Math.random() - 0.5) * 3, jz = (Math.random() - 0.5) * 3;
+      const bx = P.pos.x + (Math.random() - 0.5) * 0.8, by = P.pos.y + 0.6 + Math.random() * 0.5, bz = P.pos.z + (Math.random() - 0.5) * 0.8;
+      this._spawnBolt(bx, by, bz, (e.x + jx - bx) * 1.1, 7.5, (e.z + jz - bz) * 1.1, null, P.barrageDmg * P.damageMul, {
+        kind: 'missile', splash: P.barrageRadius, life: 3.2, launch: 0.12,
+      });
+    }
+    sfx('missile');
+    this.G.shake = Math.max(this.G.shake, 0.1);
+    return true;
+  }
+
+  // ---- 吸血粉笔：追踪血箭，按伤害回血 ----
+  _castLeech() {
+    const P = this.P, w = this.world;
+    const targets = this.enemies.filter((e) => !e.dead && e.spawnT <= 0.2);
+    if (!targets.length) return false;
+    const n = 5;
+    for (let i = 0; i < n; i++) {
+      const e = targets[i % targets.length];
+      const ty = e.def.boss ? 3.4 : (e.def.hover > 0 ? e.def.hover : 1.0);
+      const a = (i / n) * Math.PI * 2;
+      const bx = P.pos.x + Math.cos(a) * 0.5, by = P.pos.y + 0.5, bz = P.pos.z + Math.sin(a) * 0.5;
+      const dx = e.x - bx, dy = ty - by, dz = e.z - bz;
+      const dl = Math.hypot(dx, dy, dz) || 1;
+      const sp = 22;
+      this._spawnBolt(bx, by, bz, (dx / dl) * sp, (dy / dl) * sp, (dz / dl) * sp, e, P.leechDmg * P.damageMul, { kind: 'leech', life: 2.4 });
+    }
+    sfx('volley');
+    return true;
+  }
+
+  // ---- 自动炮台：前方架设，持续点射 ----
+  _castTurret() {
+    const P = this.P, w = this.world;
+    if (this.enemies.filter((e) => !e.dead).length < 2) return false;
+    if (!this._turretGeo) {
+      this._turretGeo = new THREE.CylinderGeometry(0.32, 0.42, 0.55, 10);
+      this._turretMat = new THREE.MeshStandardMaterial({ color: 0x4b6b8a, roughness: 0.4, metalness: 0.6, emissive: 0x1c3a52, emissiveIntensity: 0.6 });
+      this._turretBarrelGeo = new THREE.CylinderGeometry(0.07, 0.09, 0.62, 8);
+      this._turretBarrelMat = new THREE.MeshBasicMaterial({ color: 0x9df3ff });
+    }
+    const a = P.yaw;
+    const tx = P.pos.x - Math.sin(a) * 2.4, tz = P.pos.z - Math.cos(a) * 2.4;
+    const grp = new THREE.Group();
+    const base = new THREE.Mesh(this._turretGeo, this._turretMat);
+    base.position.y = 0.28;
+    grp.add(base);
+    const barrel = new THREE.Mesh(this._turretBarrelGeo, this._turretBarrelMat);
+    barrel.rotation.x = Math.PI / 2;
+    barrel.position.set(0, 0.55, -0.3);
+    grp.add(barrel);
+    grp.position.set(tx, 0, tz);
+    w.scene.add(grp);
+    this._turrets.push({ x: tx, z: tz, grp, barrel, t: P.turretDur, cd: 0.3 });
+    sfx('shield');
+    return true;
+  }
+
+  _updateTurrets(dt) {
+    const P = this.P, w = this.world;
+    if (!w) return;
+    for (let i = this._turrets.length - 1; i >= 0; i--) {
+      const t = this._turrets[i];
+      t.t -= dt;
+      if (t.t <= 0) { if (t.grp.parent) t.grp.parent.remove(t.grp); this._turrets.splice(i, 1); continue; }
+      t.cd -= dt;
+      // 索敌
+      let tgt = null, bd = 18;
+      for (const e of this.enemies) {
+        if (e.dead || e.spawnT > 0.25) continue;
+        const d = Math.hypot(e.x - t.x, e.z - t.z);
+        if (d < bd) { bd = d; tgt = e; }
+      }
+      if (tgt) {
+        const ang = Math.atan2(tgt.x - t.x, tgt.z - t.z);
+        t.barrel.rotation.y = ang;
+        if (t.cd <= 0) {
+          t.cd = 1 / Math.max(0.4, P.turretRate);
+          const ty = tgt.def.boss ? 3.4 : (tgt.def.hover > 0 ? tgt.def.hover : 1.0);
+          const dx = tgt.x - t.x, dy = ty - 0.55, dz = tgt.z - t.z;
+          const dl = Math.hypot(dx, dy, dz) || 1;
+          const sp = 30;
+          this._spawnBolt(t.x, 0.55, t.z, (dx / dl) * sp, (dy / dl) * sp, (dz / dl) * sp, tgt, P.turretDmg * P.damageMul, { life: 1.4 });
+          w.vfx.glow.emit({ x: t.x, y: 0.6, z: t.z, vx: 0, vy: 0, vz: 0, life: 0.08, size0: 0.28, size1: 0.04, color: [0.62, 0.95, 1], alpha: 0.9, drag: 1 });
+        }
+      }
+    }
+  }
+
+  // ---- 镜像分身：两侧召唤分身同步开火 ----
+  _castMirror() {
+    const P = this.P, w = this.world;
+    if (this.enemies.filter((e) => !e.dead).length < 3) return false;
+    if (!this._mirrorGeo) {
+      this._mirrorGeo = new THREE.CapsuleGeometry(0.26, 0.9, 4, 10);
+      this._mirrorMat = new THREE.MeshBasicMaterial({ color: 0x9df3ff, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false });
+    }
+    const n = Math.max(1, P.mirrorCount | 0);
+    for (let i = 0; i < n; i++) {
+      const a = P.yaw + (i % 2 === 0 ? 1 : -1) * (0.9 + Math.floor(i / 2) * 0.7);
+      const mx = P.pos.x - Math.sin(a) * 1.7, mz = P.pos.z - Math.cos(a) * 1.7;
+      const grp = new THREE.Group();
+      const m = new THREE.Mesh(this._mirrorGeo, this._mirrorMat);
+      m.position.y = 0.95;
+      grp.add(m);
+      grp.position.set(mx, 0, mz);
+      w.scene.add(grp);
+      this._mirrors.push({ grp, t: P.mirrorDur, cd: 0, side: i });
+    }
+    sfx('shield');
+    return true;
+  }
+
+  _updateMirrors(dt) {
+    const P = this.P, w = this.world;
+    if (!w) return;
+    for (let i = this._mirrors.length - 1; i >= 0; i--) {
+      const m = this._mirrors[i];
+      m.t -= dt;
+      if (m.t <= 0) { if (m.grp.parent) m.grp.parent.remove(m.grp); this._mirrors.splice(i, 1); continue; }
+      // 跟随玩家两侧
+      const a = P.yaw + (m.side % 2 === 0 ? 1 : -1) * (0.9 + Math.floor(m.side / 2) * 0.7);
+      m.grp.position.set(P.pos.x - Math.sin(a) * 1.7, 0, P.pos.z - Math.cos(a) * 1.7);
+      m.grp.rotation.y = P.yaw;
+      m.cd -= dt;
+      if (m.cd <= 0 && !P.reloading && this.state === STATE.PLAYING) {
+        // 与玩家同目标：朝准星方向射击
+        m.cd = 1 / Math.max(0.2, P.fireRate * 0.8);
+        const dir = this._aimDir();
+        if (dir) {
+          const b = m.grp.position;
+          this._spawnBolt(b.x, 1.05, b.z, dir.x * 40, dir.y * 40, dir.z * 40, null, PLAYER_DEF.damage * P.mirrorRatio * P.damageMul, { life: 1.2 });
+        }
+      }
+    }
+  }
+
+  // ---- 雷暴领域：区域持续落雷 ----
+  _castStorm() {
+    const P = this.P, w = this.world;
+    const targets = this.enemies.filter((e) => !e.dead && e.spawnT <= 0.25 && Math.hypot(e.x - P.pos.x, e.z - P.pos.z) < 30);
+    if (targets.length < 3) return false;
+    let cx = 0, cz = 0;
+    for (const e of targets) { cx += e.x; cz += e.z; }
+    cx /= targets.length; cz /= targets.length;
+    if (!this._stormGeo) {
+      this._stormGeo = new THREE.TorusGeometry(1, 0.05, 6, 32);
+      this._stormMat = new THREE.MeshBasicMaterial({ color: 0xbfe8ff, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false });
+    }
+    const grp = new THREE.Group();
+    const ring = new THREE.Mesh(this._stormGeo, this._stormMat);
+    ring.rotation.x = Math.PI / 2;
+    ring.scale.setScalar(P.stormRadius);
+    grp.add(ring);
+    grp.position.set(cx, 0.12, cz);
+    w.scene.add(grp);
+    this._storms.push({ x: cx, z: cz, r: P.stormRadius, t: P.stormDur, tick: 0.45, grp, ring });
+    sfx('thunder');
+    return true;
+  }
+
+  _updateStorms(dt) {
+    const P = this.P, w = this.world;
+    if (!w) return;
+    for (let i = this._storms.length - 1; i >= 0; i--) {
+      const st = this._storms[i];
+      st.t -= dt;
+      if (st.t <= 0) { if (st.grp.parent) st.grp.parent.remove(st.grp); this._storms.splice(i, 1); continue; }
+      st.ring.rotation.z += dt * 1.6;
+      st.tick -= dt;
+      if (st.tick <= 0) {
+        st.tick = 0.45;
+        this._delayed.push({ kind: 'stormTick', t: 0.12, x: st.x, z: st.z, r: st.r, dmg: P.stormDmg * P.damageMul });
+      }
+    }
+  }
+
+  // ---- 冰霜新星：自身为中心扩散冰环，伤害 + 大幅减速 ----
+  _castFrost() {
+    const P = this.P, G = this.G, w = this.world;
+    const near = this.enemies.filter((e) => !e.dead && e.spawnT <= 0.3 && Math.hypot(e.x - P.pos.x, e.z - P.pos.z) < 11);
+    if (!near.length) return false;
+    const R = 11;
+    w.vfx.shockwave(P.pos.x, 0.5, P.pos.z, R, 0x9df3ff, 0.6, 0.5);
+    w.vfx.shockwave(P.pos.x, 0.55, P.pos.z, R * 0.66, 0xd8fbff, 0.45, 0.38);
+    for (let i = 0; i < 22; i++) {
+      const a = (i / 22) * Math.PI * 2;
+      w.vfx.glow.emit({ x: P.pos.x + Math.cos(a) * 0.6, y: 0.6, z: P.pos.z + Math.sin(a) * 0.6, vx: Math.cos(a) * 10, vy: 1.2, vz: Math.sin(a) * 10, life: 0.42, size0: 0.42, size1: 0.05, color: [0.62, 0.95, 1], alpha: 0.9, drag: 2.4 });
+    }
+    G.shake = Math.max(G.shake, 0.2);
+    sfx('freeze');
+    for (const e of this.enemies.slice()) {
+      if (e.dead) continue;
+      if (Math.hypot(e.x - P.pos.x, e.z - P.pos.z) <= R + e.radius) {
+        this._applyDamage(e, P.frostDmg * P.damageMul, false, e.x, e.def.hover > 0 ? e.def.hover : 1.0, e.z);
+        if (!e.dead) {
+          e.slowT = Math.max(e.slowT || 0, G.time + P.frostDur);
+          e.slowK = Math.min(e.slowK || 1, 1 - P.frostSlow);
+        }
+      }
+    }
+    return true;
+  }
+
+  // ---- 地雷布设：周围埋感应雷 ----
+  _castMine() {
+    const P = this.P, w = this.world;
+    if (!this._mineGeo) {
+      this._mineGeo = new THREE.CylinderGeometry(0.26, 0.3, 0.14, 10);
+      this._mineMat = new THREE.MeshStandardMaterial({ color: 0x6a5a2a, roughness: 0.5, metalness: 0.4, emissive: 0xff8c1a, emissiveIntensity: 0.35 });
+    }
+    const n = Math.max(1, P.mineCount | 0);
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2, r = 2 + Math.random() * 4.5;
+      const mx = P.pos.x + Math.cos(a) * r, mz = P.pos.z + Math.sin(a) * r;
+      const mesh = new THREE.Mesh(this._mineGeo, this._mineMat);
+      mesh.position.set(mx, 0.07, mz);
+      w.scene.add(mesh);
+      this._mines.push({ x: mx, z: mz, mesh, t: 18, r: P.mineRadius, dmg: P.mineDmg * P.damageMul });
+    }
+    sfx('empty');
+    return true;
+  }
+
+  _updateMines(dt) {
+    const w = this.world;
+    if (!w) return;
+    for (let i = this._mines.length - 1; i >= 0; i--) {
+      const m = this._mines[i];
+      m.t -= dt;
+      if (m.t <= 0) { if (m.mesh.parent) m.mesh.parent.remove(m.mesh); this._mines.splice(i, 1); continue; }
+      let hit = false;
+      for (const e of this.enemies) {
+        if (e.dead || e.spawnT > 0.3) continue;
+        if (Math.hypot(e.x - m.x, e.z - m.z) <= 1.4 + e.radius) { hit = true; break; }
+      }
+      if (hit) {
+        if (m.mesh.parent) m.mesh.parent.remove(m.mesh);
+        this._mines.splice(i, 1);
+        this._delayed.push({ kind: 'mine', t: 0.06, x: m.x, z: m.z, r: m.r, dmg: m.dmg });
+      }
+    }
+  }
+
+  // ---- 回响弹幕：复读最近 1.5s 的射击 ----
+  _castEcho() {
+    const P = this.P, G = this.G;
+    if (G.time - (P.lastShotT || -99) > 1.5) return false;
+    const dir = this._aimDir();
+    if (!dir) return false;
+    const n = Math.max(1, P.echoCount | 0);
+    for (let i = 0; i < n; i++) {
+      this._delayed.push({ kind: 'echoShot', t: 0.35 + i * 0.16, dmg: PLAYER_DEF.damage * P.echoRatio * P.damageMul });
+    }
+    sfx('volley');
+    return true;
+  }
+
   _updateBlackholes(dt) {
     const P = this.P, w = this.world;
     for (let i = this._bhs.length - 1; i >= 0; i--) {
@@ -3274,7 +3701,79 @@ export class LostMode {
       d.t -= dt;
       if (d.t > 0) continue;
       this._delayed.splice(i, 1);
-      if (d.kind === 'meteor') {
+      if (d.kind === 'nuke') {
+        // 核能粉笔：巨圈冲击 + 全屏震动 + 蘑菇云
+        w.vfx.shockwave(d.x, 0.3, d.z, d.r, 0xfff1a6, 0.9, 0.8);
+        w.vfx.shockwave(d.x, 0.32, d.z, d.r * 0.7, 0x7df9ff, 0.7, 0.55);
+        w.vfx.shockwave(d.x, 0.34, d.z, d.r * 0.4, 0xffffff, 0.5, 0.35);
+        w.vfx.burst(d.x, 0.8, d.z, [1, 0.9, 0.55], 34, 9, 0.8, 0.7);
+        w.vfx.puff(d.x, 0.6, d.z, [0.32, 0.3, 0.24], 16, 4.2, 2.2);
+        for (let k = 0; k < 26; k++) {
+          const a = (k / 26) * Math.PI * 2;
+          w.vfx.glow.emit({ x: d.x, y: 0.5, z: d.z, vx: Math.cos(a) * 13, vy: 6.5, vz: Math.sin(a) * 13, life: 0.55, size0: 0.7, size1: 0.08, color: [1, 0.88, 0.5], alpha: 0.95, drag: 2 });
+        }
+        this.G.shake = Math.max(this.G.shake, 0.95);
+        const list = this.enemies.slice();
+        for (const e of list) {
+          if (e.dead) continue;
+          const dd = Math.hypot(e.x - d.x, e.z - d.z);
+          if (dd <= d.r + e.radius) {
+            const fall = Math.max(0.45, 1 - dd / d.r * 0.55);   // 中心满伤，边缘 45%
+            this._applyDamage(e, d.dmg * fall * (e.def.boss ? 0.75 : 1), false, e.x, e.def.hover > 0 ? e.def.hover : 1.0, e.z);
+            if (!e.dead && !e.def.boss) {
+              const inv = 1 / (dd || 1);
+              const push = Math.min(5, 14 / (dd + 2));
+              const [nx2, nz2] = this._clampToZone(e.x + (e.x - d.x) * inv * push, e.z + (e.z - d.z) * inv * push);
+              e.x = nx2; e.z = nz2;
+            }
+          }
+        }
+      } else if (d.kind === 'blade') {
+        // 万剑归宗单剑落点
+        w.vfx.shockwave(d.x, 0.3, d.z, 1.1, 0xd8fbff, 0.5, 0.25);
+        w.vfx.burst(d.x, 1.2, d.z, [0.85, 0.98, 1], 6, 4, 0.34, 0.3);
+        const list = this.enemies.slice();
+        for (const e of list) {
+          if (e.dead) continue;
+          if (Math.hypot(e.x - d.x, e.z - d.z) <= 1.5 + e.radius) {
+            this._applyDamage(e, d.dmg, false, e.x, e.def.hover > 0 ? e.def.hover : 1.2, e.z);
+          }
+        }
+      } else if (d.kind === 'stormTick') {
+        // 雷暴领域：一次落雷
+        const tx = d.x + (Math.random() - 0.5) * d.r * 2, tz = d.z + (Math.random() - 0.5) * d.r * 2;
+        w.vfx.shockwave(tx, 1.5, tz, 0.9, 0xbfe8ff, 0.45, 0.18);
+        w.vfx.burst(tx, 2.2, tz, [0.72, 0.9, 1], 5, 6, 0.28, 0.2);
+        const list = this.enemies.slice();
+        for (const e of list) {
+          if (e.dead) continue;
+          if (Math.hypot(e.x - tx, e.z - tz) <= 1.6 + e.radius) {
+            this._applyDamage(e, d.dmg, false, e.x, e.def.hover > 0 ? e.def.hover : 1.2, e.z);
+          }
+        }
+        this.G.shake = Math.max(this.G.shake, 0.08);
+      } else if (d.kind === 'echoShot') {
+        // 回响弹幕：朝准星方向复射一发
+        const dir = this._aimDir();
+        if (dir) {
+          const eye = w.camera.position;
+          const mx = eye.x + dir.x * 0.7, my = eye.y + dir.y * 0.7 - 0.08, mz = eye.z + dir.z * 0.7;
+          this._spawnBolt(mx, my, mz, dir.x * 46, dir.y * 46, dir.z * 46, null, d.dmg, { life: 1.6 });
+          w.vfx.glow.emit({ x: mx, y: my, z: mz, vx: 0, vy: 0, vz: 0, life: 0.1, size0: 0.3, size1: 0.04, color: [0.85, 0.7, 1], alpha: 0.85, drag: 1 });
+        }
+      } else if (d.kind === 'mine') {
+        // 地雷引爆
+        w.vfx.shockwave(d.x, 0.25, d.z, d.r, 0xffc46b, 0.5, 0.3);
+        w.vfx.burst(d.x, 0.5, d.z, [1, 0.72, 0.35], 12, 5.5, 0.4, 0.35);
+        this.G.shake = Math.max(this.G.shake, 0.2);
+        const list = this.enemies.slice();
+        for (const e of list) {
+          if (e.dead) continue;
+          if (Math.hypot(e.x - d.x, e.z - d.z) <= d.r + e.radius) {
+            this._applyDamage(e, d.dmg, false, e.x, e.def.hover > 0 ? e.def.hover : 1.0, e.z);
+          }
+        }
+      } else if (d.kind === 'meteor') {
         w.vfx.shockwave(d.x, 0.35, d.z, d.r * 1.3, 0xffb347, 0.42, 0.35);
         w.vfx.shockwave(d.x, 0.3, d.z, d.r * 0.75, 0xffe0a0, 0.3, 0.2);
         w.vfx.burst(d.x, 0.6, d.z, [1, 0.62, 0.28], 14, 6, 0.5, 0.5);
@@ -3444,6 +3943,13 @@ export class LostMode {
     if (nAlive >= 3) this._castSkill('blackhole', false);
     if (nNova >= 1) this._castSkill('nova', false);
     if (nFreeze >= 3 || nNova >= 2 || bossNear) this._castSkill('freeze', false);
+    // 第二批技能自动释放
+    if (nAlive >= 2) { this._castSkill('blade', false); this._castSkill('barrage', false); this._castSkill('mine', false); }
+    if (nAlive >= 3) { this._castSkill('mirror', false); this._castSkill('storm', false); }
+    if (nAlive >= 4 || bossNear) this._castSkill('nuke', false);
+    if (nAlive >= 1) { this._castSkill('leech', false); this._castSkill('turret', false); }
+    if (nNova >= 1) this._castSkill('frost', false);
+    this._castSkill('echo', false);
   }
 
   // ---------------------------------------------------------------------------
@@ -3496,7 +4002,10 @@ export class LostMode {
         e.wasFrozen = false;
       }
       // 全校广播：所有敌人减速 2s；雾中行者：雾边敌人移速 -15%/层
-      if (e.slowT && G.time < e.slowT) spdK *= 0.55;
+      if (e.slowT && G.time < e.slowT) {
+        // 全校广播等通用减速 0.55；冰霜新星给独立 slowK（更慢）
+        spdK *= (e.slowK != null ? e.slowK : 0.55);
+      }
       const fwLv = (P.passives && P.passives.fogwalker) || 0;
       if (fwLv > 0 && this._edgeDist() <= 10) spdK *= Math.max(0.25, 1 - 0.15 * fwLv);
       e.speed = e.baseSpeed * spdK;
@@ -4200,6 +4709,44 @@ export class LostMode {
     P.bhRadius = PLAYER_DEF.bhRadius + 0.5 * sup('blackhole');
     P.bhDur = PLAYER_DEF.bhDur + 0.3 * sup('blackhole');
     P.skillCd.blackhole = PLAYER_DEF.bhCd * Math.pow(0.95, sup('blackhole'));
+    // ---- 第二批技能（10 个）数值成长 ----
+    P.bladeCount = PLAYER_DEF.bladeCount + sup('blade');
+    P.bladeDmg = PLAYER_DEF.bladeDmg + 7 * sup('blade');
+    P.bladeRadius = PLAYER_DEF.bladeRadius + 0.4 * sup('blade');
+    P.skillCd.blade = PLAYER_DEF.bladeCd * Math.pow(0.94, sup('blade'));
+    P.nukeDmg = PLAYER_DEF.nukeDmg + 45 * sup('nuke');
+    P.nukeRadius = PLAYER_DEF.nukeRadius + 1.2 * sup('nuke');
+    P.nukeFuse = Math.max(0.9, 1.6 - 0.15 * sup('nuke'));
+    P.skillCd.nuke = PLAYER_DEF.nukeCd * Math.pow(0.94, sup('nuke'));
+    P.barrageCount = PLAYER_DEF.barrageCount + 2 * sup('barrage');
+    P.barrageDmg = PLAYER_DEF.barrageDmg + 4 * sup('barrage');
+    P.skillCd.barrage = PLAYER_DEF.barrageCd * Math.pow(0.94, sup('barrage'));
+    P.leechDmg = PLAYER_DEF.leechDmg + 6 * sup('leech');
+    P.leechRate = PLAYER_DEF.leechRate + 0.06 * sup('leech');
+    P.skillCd.leech = PLAYER_DEF.leechCd * Math.pow(0.95, sup('leech'));
+    P.turretDmg = PLAYER_DEF.turretDmg + 5 * sup('turret');
+    P.turretRate = PLAYER_DEF.turretRate + 0.3 * sup('turret');
+    P.turretDur = PLAYER_DEF.turretDur + 1.2 * sup('turret');
+    P.skillCd.turret = PLAYER_DEF.turretCd * Math.pow(0.95, sup('turret'));
+    P.mirrorCount = PLAYER_DEF.mirrorCount + sup('mirror');
+    P.mirrorRatio = PLAYER_DEF.mirrorRatio + 0.06 * sup('mirror');
+    P.mirrorDur = PLAYER_DEF.mirrorDur + 1 * sup('mirror');
+    P.skillCd.mirror = PLAYER_DEF.mirrorCd * Math.pow(0.95, sup('mirror'));
+    P.stormDmg = PLAYER_DEF.stormDmg + 4 * sup('storm');
+    P.stormRadius = PLAYER_DEF.stormRadius + 0.8 * sup('storm');
+    P.stormDur = PLAYER_DEF.stormDur + 0.5 * sup('storm');
+    P.skillCd.storm = PLAYER_DEF.stormCd * Math.pow(0.95, sup('storm'));
+    P.frostDmg = PLAYER_DEF.frostDmg + 5 * sup('frost');
+    P.frostSlow = Math.min(0.85, PLAYER_DEF.frostSlow + 0.08 * sup('frost'));
+    P.frostDur = PLAYER_DEF.frostDur + 0.3 * sup('frost');
+    P.skillCd.frost = PLAYER_DEF.frostCd * Math.pow(0.95, sup('frost'));
+    P.mineCount = PLAYER_DEF.mineCount + sup('mine');
+    P.mineDmg = PLAYER_DEF.mineDmg + 10 * sup('mine');
+    P.mineRadius = PLAYER_DEF.mineRadius + 0.3 * sup('mine');
+    P.skillCd.mine = PLAYER_DEF.mineCd * Math.pow(0.95, sup('mine'));
+    P.echoCount = PLAYER_DEF.echoCount + sup('echo');
+    P.echoRatio = PLAYER_DEF.echoRatio + 0.05 * sup('echo');
+    P.skillCd.echo = PLAYER_DEF.echoCd * Math.pow(0.94, sup('echo'));
     P.regen = 1.5 * (s.regen || 0) * P.healMul;
     P.killHeal = 3 * (s.heal || 0) * P.healMul;
     // 复活 / 刷新次数上限（局内余量存在 P.revLeft / P.refreshLeft，由 _chooseCard 增补）
@@ -4713,6 +5260,14 @@ export class LostMode {
     this._booms.length = 0;
     for (const b of this._bhs) { if (b.grp.parent) b.grp.parent.remove(b.grp); }
     this._bhs.length = 0;
+    for (const t of this._turrets) { if (t.grp && t.grp.parent) t.grp.parent.remove(t.grp); }
+    this._turrets.length = 0;
+    for (const m of this._mines) { if (m.mesh && m.mesh.parent) m.mesh.parent.remove(m.mesh); }
+    this._mines.length = 0;
+    for (const m of this._mirrors) { if (m.grp && m.grp.parent) m.grp.parent.remove(m.grp); }
+    this._mirrors.length = 0;
+    for (const st of this._storms) { if (st.grp && st.grp.parent) st.grp.parent.remove(st.grp); }
+    this._storms.length = 0;
     if (this._droneGroup) this._droneGroup.visible = false;
     if (this.world && this.world.holo) this.world.holo.visible = false;
     this._regenOn = false;
@@ -4831,6 +5386,10 @@ export class LostMode {
       if (this.state === STATE.PLAYING) this._updateBolts(dt);
       if (this.state === STATE.PLAYING) this._updateBooms(dt);
       if (this.state === STATE.PLAYING) this._updateBlackholes(dt);
+      if (this.state === STATE.PLAYING) this._updateTurrets(dt);
+      if (this.state === STATE.PLAYING) this._updateMines(dt);
+      if (this.state === STATE.PLAYING) this._updateMirrors(dt);
+      if (this.state === STATE.PLAYING) this._updateStorms(dt);
       if (this.state === STATE.PLAYING) this._updateDelayed(dt);
       if (this.state === STATE.PLAYING) this._updateEnemies(dt);
       if (this.state === STATE.PLAYING) this._updateProjectiles(dt);
