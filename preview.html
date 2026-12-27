@@ -92,6 +92,27 @@
     #loading .lg-bar { margin-top: 26px; width: min(260px, 62vw); height: 4px; border-radius: 99px; background: rgba(255,255,255,.14); overflow: hidden; }
     #loading .lg-bar i { display: block; height: 100%; width: 8%; border-radius: 99px; background: linear-gradient(90deg, #5aa9ff, #9fd0ff); transition: width .25s; }
     #loading .lg-stage { margin-top: 12px; font-size: 12px; color: var(--ink-dim); min-height: 16px; }
+
+    /* 移动端适配：窄屏顶部条不打架、触屏提示换行、矮屏（横屏）压缩控件 */
+    body.touch #hint { white-space: normal; border-radius: 14px; line-height: 1.5; padding: 7px 14px; }
+    @media (max-width: 560px) {
+      #brand .title { font-size: 15px; letter-spacing: .5px; }
+      #brand .sub { font-size: 11px; }
+      #timebar { gap: 0; padding: 2px; }
+      #timebar button { font-size: 11.5px; padding: 6px 8px; }
+      #hint { font-size: 11.5px; }
+    }
+    @media (max-width: 400px) {
+      #brand .sub { display: none; }
+      #timebar button { font-size: 11px; padding: 6px 7px; }
+    }
+    @media (max-height: 460px) {
+      body.touch #touchpad { flex-direction: row; bottom: max(10px, env(safe-area-inset-bottom)); gap: 8px; }
+      #touchpad button { width: 46px; height: 46px; font-size: 16px; }
+      #hint { left: max(10px, env(safe-area-inset-left)); bottom: max(8px, env(safe-area-inset-bottom)); transform: none; text-align: left; max-width: calc(100vw - 200px); }
+      #loading .lg-title { font-size: 21px; }
+      #loading .lg-bar { margin-top: 16px; }
+    }
   </style>
 </head>
 <body>

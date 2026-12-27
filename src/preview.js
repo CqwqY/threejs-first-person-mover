@@ -52,20 +52,22 @@ function resetSpawn() {
 }
 resetSpawn();
 
-// 渲染器
+// 渲染器（移动端适配：高 DPR 触屏关 MSAA —— 手机像素已很密，MSAA 几乎是纯填充率开销）
+const isCoarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
 const container = $('app');
 let renderer;
+const wantAA = !(isCoarse && (window.devicePixelRatio || 1) >= 2);
 try {
-  renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  renderer = new THREE.WebGLRenderer({ antialias: wantAA, powerPreference: 'high-performance' });
 } catch (e) {
   $('lg-stage').textContent = '当前浏览器不支持 WebGL，无法查看校园预览';
   throw e;
 }
 // 弱机自适应分辨率：帧率不够就自动压低 drawingBuffer（0.5~1.0×），流畅后再慢慢升回。
 // 复用主站同一套决策（AdaptiveScale.js），弱机不再被写死的 1.75× 像素比烧显卡。
-const isCoarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-const DPR_CAP = 1.75;
-let dynScale = isCoarse ? 0.65 : 0.85;
+// 移动端 dpr 封顶更低（1.5，主站 mid 档同款）、起点 0.6（同主站移动端公式）。
+const DPR_CAP = isCoarse ? 1.5 : 1.75;
+let dynScale = isCoarse ? 0.6 : 0.85;
 const baseDpr = () => Math.min(window.devicePixelRatio || 1, DPR_CAP);
 const applyPixelRatio = () => renderer.setPixelRatio(baseDpr() * dynScale);
 applyPixelRatio();
@@ -277,7 +279,10 @@ async function loadWorld() {
   enableDynamicLighting(scene);
   lights = createLights();
   scene.add(lights.group);
-  lights.sun.shadow.mapSize.set(DEFAULT_SETTINGS.shadowSize, DEFAULT_SETTINGS.shadowSize);
+  lights.sun.shadow.mapSize.set(
+    isCoarse ? 1024 : DEFAULT_SETTINGS.shadowSize,
+    isCoarse ? 1024 : DEFAULT_SETTINGS.shadowSize,
+  );
 
   setProgress(0.15, '正在拉取校园场景…');
   let data = null;
