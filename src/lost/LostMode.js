@@ -3252,21 +3252,85 @@ export class LostMode {
     return true;
   }
 
-  // ---- 天降陨石：对怪群落点预警 0.8 秒后砸落范围爆炸 ----
+  // ---- 天降陨石：预警圈 0.8s 后，陨石从 28m 高空斜向砸落（带火尾 + 烟迹），落地爆炸 + 焦痕 + 碎石 ----
   _castMeteor() {
-    const P = this.P, w = this.world;
+    const P = this.P, G = this.G, w = this.world;
     const targets = this.enemies.filter((e) => !e.dead && e.spawnT <= 0.25);
     if (!targets.length) return false;
     targets.sort((a, b) => Math.hypot(a.x - P.pos.x, a.z - P.pos.z) - Math.hypot(b.x - P.pos.x, b.z - P.pos.z));
     const n = Math.min(targets.length, Math.max(1, P.meteorCount | 0));
+    const fuse = 0.8;
     for (let i = 0; i < n; i++) {
       const e = targets[i];
       const tx = e.x + (Math.random() - 0.5) * 1.3, tz = e.z + (Math.random() - 0.5) * 1.3;
-      w.vfx.spawnMark(tx, tz, 0.8, P.meteorRadius, 0xffb347);
-      this._delayed.push({ kind: 'meteor', t: 0.8, x: tx, z: tz, r: P.meteorRadius, dmg: P.meteorDmg * P.damageMul });
+      w.vfx.spawnMark(tx, tz, fuse, P.meteorRadius, 0xffb347);
+      // 入射方向：每颗随机方位；起点离落点水平 15m、高 28m，用单位方向向量 × 速率，保证 fuse 秒后恰好落到落点
+      const az = Math.random() * Math.PI * 2;
+      const hDist = 15, h0 = 28, yEnd = 0.6;
+      const sx = tx - Math.cos(az) * hDist, sz = tz - Math.sin(az) * hDist;
+      const L = Math.hypot(hDist, h0 - yEnd);
+      const speed = L / fuse;
+      const vx = (Math.cos(az) * hDist / L) * speed;
+      const vz = (Math.sin(az) * hDist / L) * speed;
+      const vy = (-(h0 - yEnd) / L) * speed;
+      const rock = this._fx({
+        kind: 'rock', mat: 'rockM', x: sx, y: h0, z: sz, vx, vy, vz,
+        sx: 0.55, sy: 0.55, sz: 0.55, life: fuse + 0.05, fadeAt: 0.02, spinX: 3.2, spinY: 4.1,
+        tick: (f, dt) => {
+          // 火尾：沿速度反方向喷
+          const sp = Math.hypot(f.vx, f.vy, f.vz) || 1;
+          const bx = -f.vx / sp, by = -f.vy / sp, bz = -f.vz / sp;
+          const jitter = () => (Math.random() - 0.5) * 0.35;
+          w.vfx.glow.emit({ x: f.x + jitter(), y: f.y + jitter(), z: f.z + jitter(), vx: bx * 3 + jitter(), vy: by * 3 + 0.4, vz: bz * 3 + jitter(), life: 0.42, size0: 0.75, size1: 0.08, color: [1, 0.62, 0.22], alpha: 0.95, drag: 1.6 });
+          w.vfx.glow.emit({ x: f.x + jitter(), y: f.y + jitter(), z: f.z + jitter(), vx: bx * 1.4 + jitter(), vy: by * 1.4 + 0.9, vz: bz * 1.4 + jitter(), life: 0.7, size0: 0.5, size1: 1.1, color: [0.36, 0.3, 0.26], alpha: 0.42, drag: 0.8 });
+          if (Math.random() < 0.5) w.vfx.glow.emit({ x: f.x, y: f.y, z: f.z, vx: jitter() * 2, vy: 1.5, vz: jitter() * 2, life: 0.3, size0: 0.28, size1: 0.02, color: [1, 0.92, 0.6], alpha: 1, drag: 2 });
+        },
+        onEnd: (f) => this._meteorImpact(tx, tz, P.meteorRadius, P.meteorDmg * P.damageMul),   // 用落点而非 f.x/f.z：帧步长不整除时会有残差
+      });
+      if (rock) {
+        // 入场瞬间天上一道亮线（提示来源方向）
+        w.vfx.tracer && w.vfx.tracer(sx, h0, sz, tx, 0.6, tz, 0xffd08a, 0.18, 0.55);
+      }
+      this._delayed.push({ kind: 'meteor', t: fuse, x: tx, z: tz, r: P.meteorRadius, dmg: P.meteorDmg * P.damageMul });
     }
     sfx('meteor');
     return true;
+  }
+
+  // 陨石落地：爆炸 + 焦痕 + 碎石飞溅（伤害仍走 _delayed 的 meteor 条目，这里只管画面）
+  _meteorImpact(x, z, r, dmg) {
+    const w = this.world, G = this.G;
+    if (!w) return;
+    const A = this._fxAssets();
+    // 焦痕（不透明贴地圆盘，慢淡）
+    const sc = new THREE.Mesh(A.scorch, A.scorchM.clone());
+    sc.rotation.x = -Math.PI / 2;
+    sc.position.set(x, 0.04, z);
+    sc.scale.setScalar(r * 1.25);
+    sc.renderOrder = 2;
+    w.scene.add(sc);
+    this._fxList.push({ mesh: sc, kind: 'scorch', x, y: 0.04, z, vx: 0, vy: 0, vz: 0, rx: -Math.PI / 2, ry: 0, rz: 0, spinX: 0, spinY: 0, spinZ: 0, sx: r * 1.25, sy: r * 1.25, sz: r * 1.25, grow: 0, life: 6, t: 6, fadeAt: 0.5, gravity: 0, onEnd: null, ground: null, tick: null, baseOpacity: 0.75 });
+    // 火柱 + 烟盖 + 三重冲击环
+    this._fx({ kind: 'pillar', mat: 'pillarWarm', x, y: 0.1, z, sx: r * 0.55, sy: 0.2, sz: r * 0.55, grow: 2.4, life: 0.55, fadeAt: 0.5 });
+    this._fx({ kind: 'cloud', mat: 'cloudOrange', x, y: 0.8, z, sx: r * 0.8, sy: r * 0.5, sz: r * 0.8, vy: 1.6, grow: 0.9, life: 0.9, fadeAt: 0.4 });
+    this._fx({ kind: 'cloud', mat: 'cloudM', x, y: 1.6, z, sx: r * 0.5, sy: r * 0.4, sz: r * 0.5, vy: 2.4, grow: 1.2, life: 1.2, fadeAt: 0.45 });
+    w.vfx.shockwave(x, 0.32, z, r * 1.4, 0xffb347, 0.5, 0.3);
+    w.vfx.shockwave(x, 0.28, z, r * 0.9, 0xffe6b0, 0.36, 0.2);
+    w.vfx.shockwave(x, 0.24, z, r * 2.0, 0xff8a3a, 0.7, 0.4);
+    w.vfx.burst(x, 0.5, z, [1, 0.6, 0.25], 22, 7, 0.6, 0.55);
+    w.vfx.puff(x, 0.5, z, [0.22, 0.16, 0.12], 9, 2.6, 1.2);
+    // 岩石碎片：8 片带重力的碎块向外弹开
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2 + Math.random() * 0.4;
+      const sp = 4 + Math.random() * 3;
+      this._fx({ kind: 'rock', mat: 'rockM', x, y: 0.5, z, vx: Math.cos(a) * sp, vy: 4 + Math.random() * 3, vz: Math.sin(a) * sp, sx: 0.14, sy: 0.14, sz: 0.14, gravity: 14, ground: 0.12, spinX: 6, spinY: 5, life: 1.1 + Math.random() * 0.3, fadeAt: 0.35 });
+    }
+    // 径向火星
+    for (let k = 0; k < 18; k++) {
+      const a = (k / 18) * Math.PI * 2;
+      w.vfx.glow.emit({ x, y: 0.5, z, vx: Math.cos(a) * 9, vy: 2.6 + Math.random() * 2, vz: Math.sin(a) * 9, life: 0.5, size0: 0.4, size1: 0.04, color: [1, 0.72, 0.3], alpha: 0.9, drag: 2.2 });
+    }
+    if (G) G.shake = Math.max(G.shake, 0.42);
   }
 
   // ---- 回旋粉笔：飞出到最大距离后折返追踪玩家，来回都能穿透伤害 ----
@@ -4128,15 +4192,7 @@ export class LostMode {
           }
         }
       } else if (d.kind === 'meteor') {
-        w.vfx.shockwave(d.x, 0.35, d.z, d.r * 1.3, 0xffb347, 0.42, 0.35);
-        w.vfx.shockwave(d.x, 0.3, d.z, d.r * 0.75, 0xffe0a0, 0.3, 0.2);
-        w.vfx.burst(d.x, 0.6, d.z, [1, 0.62, 0.28], 14, 6, 0.5, 0.5);
-        w.vfx.puff(d.x, 0.5, d.z, [0.2, 0.14, 0.1], 6, 2.2, 1.1);
-        for (let k = 0; k < 10; k++) {
-          const a = (k / 10) * Math.PI * 2;
-          w.vfx.glow.emit({ x: d.x, y: 0.4, z: d.z, vx: Math.cos(a) * 7, vy: 3.2, vz: Math.sin(a) * 7, life: 0.34, size0: 0.55, size1: 0.06, color: [1, 0.68, 0.32], alpha: 0.95, drag: 2.4 });
-        }
-        this.G.shake = Math.max(this.G.shake, 0.3);
+        // 画面（爆炸/焦痕/碎石）由陨石本体的 onEnd → _meteorImpact 负责，这里只做伤害
         const list = this.enemies.slice();
         for (const e of list) {
           if (e.dead) continue;
@@ -5678,6 +5734,10 @@ export class LostMode {
       ghostM: add(0x9df3ff, { opacity: 0.45 }),
       disc: new THREE.CircleGeometry(1, 28),
       discM: add(0xffffff, { opacity: 0.5, side: THREE.DoubleSide }),
+      rock: new THREE.DodecahedronGeometry(0.5, 0),
+      rockM: new THREE.MeshStandardMaterial({ color: 0x4a3a30, roughness: 0.92, metalness: 0.05, emissive: 0xff5a1a, emissiveIntensity: 0.9, flatShading: true }),
+      scorch: new THREE.CircleGeometry(1, 24),
+      scorchM: new THREE.MeshBasicMaterial({ color: 0x1a0f08, transparent: true, opacity: 0.75, depthWrite: false }),
     };
     return this._fxA;
   }
@@ -5686,7 +5746,7 @@ export class LostMode {
     const w = this.world;
     if (!w) return null;
     const A = this._fxAssets();
-    const geoMap = { sword: 'sword', pillar: 'pillar', cloud: 'cloud', shard: 'shard', ring: 'ring', ghost: 'ghost', disc: 'disc' };
+    const geoMap = { sword: 'sword', pillar: 'pillar', cloud: 'cloud', shard: 'shard', ring: 'ring', ghost: 'ghost', disc: 'disc', rock: 'rock', scorch: 'scorch' };
     const g = A[geoMap[o.kind] || 'shard'];
     const mat = o.mat && A[o.mat] ? A[o.mat] : A.shardM;
     const mesh = new THREE.Mesh(g, mat.clone());
@@ -5709,6 +5769,7 @@ export class LostMode {
       gravity: o.gravity || 0,
       onEnd: o.onEnd || null,
       ground: o.ground,                         // 落到该 y 停住（剑插地）
+      tick: o.tick || null,                     // 每帧回调 (f, dt)：用于沿速度方向持续喷尾迹
     };
     this._fxList.push(f);
     return f;
@@ -5728,6 +5789,7 @@ export class LostMode {
       f.mesh.position.set(f.x, f.y, f.z);
       f.mesh.rotation.set(f.rx, f.ry, f.rz);
       f.mesh.scale.set(Math.max(0.001, f.sx), Math.max(0.001, f.sy), Math.max(0.001, f.sz));
+      if (f.tick) { try { f.tick(f, dt); } catch (e) { console.warn('[lost] fx tick', e); } }
       const k = Math.max(0, f.t / f.life);
       f.mesh.material.opacity = (k < f.fadeAt ? k / f.fadeAt : 1) * (f.baseOpacity || 1);
       if (f.t <= 0) {
