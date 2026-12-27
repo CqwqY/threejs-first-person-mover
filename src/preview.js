@@ -329,8 +329,9 @@ function frame(now) {
     camera.rotation.set(pitch, yaw, 0);
     timeSky.update(curTime, camera);
     updateSun();
-    renderer.render(scene, camera);
-    // 自适应分辨率：用真实帧率判（决策内部自带 2s 最小间隔 / 降档冷却 / 死区）
+    // 自适应分辨率：用真实帧率判（决策内部自带 2s 最小间隔 / 降档冷却 / 死区）。
+    // ⚠ 必须在 render 之前改 pixelRatio：setPixelRatio 会重建 drawingBuffer 并清空画布，
+    //   放在 render 之后会把「全黑的一帧」直接交给合成器 → 每次调档闪黑一次。
     fpsFrames++;
     if (!fpsWinStart) fpsWinStart = now;
     else if (now - fpsWinStart >= 500) {
@@ -344,6 +345,7 @@ function frame(now) {
         applyPixelRatio();
       }
     }
+    renderer.render(scene, camera);
   }
   requestAnimationFrame(frame);
 }
