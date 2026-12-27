@@ -8,27 +8,22 @@ export const ZONES = [
     id: 'playground', name: '迷雾操场', sub: '失落地块 01',
     blurb: '塑胶跑道上的开阔失落地，范围最大。陨石与断墙散布其间，适合绕着障碍风筝成群雾尘。',
     x: 35, z: -52, r: 46, spawnX: 35, spawnZ: -45,
-    time: 0.82, fogColor: 0x152a3c, fogColor2: 0x1c3e52, fogDensity: 0.027, far: 112, loadR: 96, track: true,
+    time: 0.82, fogColor: 0x152a3c, fogColor2: 0x1c3e52, fogDensity: 0.040, far: 84, loadR: 72, track: true,
   },
   {
     id: 'plaza', name: '教学楼前', sub: '失落地块 02',
     blurb: '教学楼南侧的林荫空地，楼影压着雾。断墙与废墟把场地切成几块，回旋空间比操场小一圈。',
     x: 2, z: 24, r: 36, spawnX: 2, spawnZ: 20,
-    time: 0.86, fogColor: 0x132838, fogColor2: 0x183446, fogDensity: 0.031, far: 100, loadR: 74, track: false,
+    time: 0.86, fogColor: 0x132838, fogColor2: 0x183446, fogDensity: 0.046, far: 76, loadR: 60, track: false,
   },
   {
     id: 'pine', name: '松林小径', sub: '失落地块 03',
     blurb: '松树夹道的窄林带，雾最浓、场地最窄。贴脸雾尘与冲撞课桌的压迫感拉满。',
     x: 90, z: 22, r: 34, spawnX: 84, spawnZ: 22,
-    time: 0.9, fogColor: 0x10242e, fogColor2: 0x143240, fogDensity: 0.036, far: 94, loadR: 68, track: false,
+    time: 0.9, fogColor: 0x10242e, fogColor2: 0x143240, fogDensity: 0.052, far: 70, loadR: 56, track: false,
   },
 ];
 export const DEFAULT_ZONE = ZONES[0];
-
-// 同时携带的技能上限（1..5 槽位，最多 5 个技能；满了以后升级卡池只出通用强化、被动与已学技能的强化）
-export const MAX_SKILL_SLOTS = 8;   // 技能槽：第二批技能加入后放宽到 8（键位 1-8）
-// 被动槽位：同时持有的不同被动数量上限（被动可继续叠层，已持有的不受槽位限制）
-export const MAX_PASSIVE_SLOTS = 8;
 
 export const PLAYER_DEF = {
   maxHp: 100,
@@ -281,7 +276,7 @@ export const UPGRADES = [
   { id: 'heal', name: '嗜血铅笔', icon: '血', rarity: 2, max: 3, desc: '每击杀一个怪回复 3 点生命' },
 ];
 
-// 被动表（26 条）：升级三选一抽到即生效；占用 1 个被动槽位（上限 MAX_PASSIVE_SLOTS），同被动可继续叠层。
+// 被动表（26 条）：升级三选一抽到即生效；不限槽位，同被动可继续叠层。
 // max=可叠层数（r3 金色/诅咒类为单层）；desc=每层效果；full=满 max 层的质变（无质变则留空）。
 export const PASSIVES = [
   { id: 'fit', name: '体测达标', icon: '体', rarity: 1, max: 5,
