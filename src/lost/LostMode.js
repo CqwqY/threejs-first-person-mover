@@ -8,7 +8,7 @@
 //   UI：全部 .kui-panel / .kui-btn / .kui-bar / .kui-tabs / .kui-hud / .kui-tag，挂在 body 的 #lost-ui 下；
 //       进入期间给 body 加 kui-lost，把主站其余直属 UI 压掉，退出即恢复。
 import * as THREE from 'three';
-import { Config } from '../config.js';
+import { Config, API_BASE } from '../config.js';
 import { createTimeSky } from '../world/SkyBox.js';
 import { createLights, enableDynamicLighting } from '../world/Lights.js';
 import { buildScenery } from '../world/buildScenery.js';
@@ -21,14 +21,16 @@ import { stats, quietFor } from '../world/loadTracker.js';
 import { moveSphereWorld } from '../world/collision/worldQuery.js';
 import { ADAPT, adaptScaleDecision } from '../core/AdaptiveScale.js';
 import { isEditableTarget } from '../core/Input.js';
-import { ZONES, DEFAULT_ZONE, PLAYER_DEF, MONSTERS, WAVES, MAX_ALIVE, UPGRADES, RARITY, SKILLS, SKILLS_BY_ID } from './config.js';
+import { ZONES, DEFAULT_ZONE, PLAYER_DEF, MONSTERS, WAVES, MAX_ALIVE, MAX_SKILL_SLOTS, MAX_PASSIVE_SLOTS, UPGRADES, PASSIVES, PASSIVES_BY_ID, RARITY, SKILLS, SKILLS_BY_ID } from './config.js';
 import { createMonster, animateMonster, createWeaponModel, preloadLostAssets } from './models.js';
 import { createVFX, createFogWall } from './vfx.js';
 import { initAudio, sfx, toggleMute } from './audio.js';
+import { buildObstacles, obsResolve, obsRay, obsLineBlocked, steerAvoid, obsPointBlocked } from './obstacles.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const rand = (a, b) => a + Math.random() * (b - a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const wrapPi = (a) => { while (a > Math.PI) a -= Math.PI * 2; while (a < -Math.PI) a += Math.PI * 2; return a; };
 
 const STATE = {
   OFF: 'off', MENU: 'menu', READY: 'ready', LOADING: 'loading',
@@ -45,6 +47,11 @@ const SKILL_RULES = {
   shield: { upDesc: () => '护盾 +22，回血 +6，持续 +0.5 秒，冷却 -4%' },
   freeze: { upDesc: () => '范围 +1.2m，冻结 +0.35 秒，伤害 +9，冷却 -4%' },
   thunder: { upDesc: (lv) => '落雷 ' + (3 + (lv - 2)) + ' → ' + (3 + (lv - 1)) + ' 道，伤害 +10，冷却 -5%' },
+  chain: { upDesc: (lv) => '弹跳 ' + (4 + (lv - 2)) + ' → ' + (4 + (lv - 1)) + ' 只，单跳伤害 +6，弹跳距离 +0.5m，冷却 -6%' },
+  meteor: { upDesc: () => '伤害 +9，爆炸半径 +0.25m，冷却 -7%，每升 2 级多 1 颗陨石' },
+  drone: { upDesc: () => '浮游灯伤害 +3，射速 +12%，射程 +1.5m，每升 2 级多 1 台' },
+  boomerang: { upDesc: () => '伤害 +6，飞行距离 +1.5m，冷却 -6%，每升 2 级多 1 把' },
+  blackhole: { upDesc: () => '每跳伤害 +4，半径 +0.5m，持续 +0.3 秒，冷却 -5%' },
 };
 
 // 小型 DOM 构造器
@@ -61,7 +68,39 @@ function fmtTime(sec) {
   return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
 }
 
-function xpNeedFor(lv) { return 12 + (lv - 1) * 8; }
+// 升级经验：前期快、后期缓（每级增量递减的成长曲线：1→2 级 12，2→3 级 21，之后每级 +7~16 递增幅度放缓）
+function xpNeedFor(lv) { return Math.round(12 + 9 * (lv - 1) + 0.6 * (lv - 1) * (lv - 1)); }
+
+// 辅助瞄准档位（0 关 / 1 弱 / 2 标准 / 3 强）：夹角锥（弧度）与吸附强度
+const AIM_ASSIST = [
+  { name: '关闭', cone: 0, k: 0 },
+  { name: '弱', cone: 0.075, k: 0.45 },
+  { name: '标准', cone: 0.105, k: 0.66 },
+  { name: '强', cone: 0.15, k: 0.86 },
+];
+const LOCK_CONE = 0.42;          // 目标锁定：偏离锁定目标超过 ~24° 才脱锁
+const DEFAULT_LOST_CFG = {
+  sens: 1, assist: 1, lock: true,
+  keys: { up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD', jump: 'Space', sprint: 'ShiftLeft', reload: 'KeyR' },
+};
+const KEY_LABEL = (code) => {
+  if (!code) return '未设置';
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  if (code.startsWith('Arrow')) return ({ Up: '↑', Down: '↓', Left: '←', Right: '→' })[code.slice(5)] || code;
+  if (code === 'Space') return '空格';
+  if (code === 'ShiftLeft') return '左Shift';
+  if (code === 'ShiftRight') return '右Shift';
+  if (code === 'ControlLeft') return '左Ctrl';
+  if (code === 'ControlRight') return '右Ctrl';
+  if (code === 'AltLeft') return '左Alt';
+  if (code === 'AltRight') return '右Alt';
+  return code.replace(/^Mouse/, '鼠标').replace(/^Key/, '');
+};
+const KEY_ROWS = [
+  ['up', '前进'], ['down', '后退'], ['left', '左移'], ['right', '右移'],
+  ['jump', '跳跃'], ['sprint', '冲刺'], ['reload', '换弹'],
+];
 
 // 只保留地块附近的一小片布置（+ 必要时保留整块地面/跑道），其余不实例化 → 加载轻、跑得动
 function keepPlaced(it, zone) {
@@ -94,6 +133,7 @@ const CSS_TEXT = `
   #lost-ui .lv-levelup{background:rgba(6,12,20,.62);}
   #lost-ui .lv-pause{background:rgba(6,12,20,.62);}
   #lost-ui .lv-end{background:rgba(6,12,20,.55);}
+  #lost-ui .lv-endlessask{background:rgba(6,12,20,.6);}
   #lost-ui .lv-menupanel{width:min(600px,94vw);max-height:92vh;overflow:auto;padding:16px 20px 14px;}
   #lost-ui .lv-loadpanel{width:min(390px,90vw);padding:20px 22px;}
   #lost-ui .lv-readypanel{width:min(580px,94vw);padding:14px 18px;}
@@ -280,6 +320,57 @@ const CSS_TEXT = `
     #lost-ui .lv-tnova{width:48px;height:48px;right:calc(env(safe-area-inset-right,0px) + 20px);bottom:calc(env(safe-area-inset-bottom,0px) + 88px);}
     #lost-ui .lv-taim{width:48px;height:48px;right:calc(env(safe-area-inset-right,0px) + 88px);bottom:calc(env(safe-area-inset-bottom,0px) + 76px);}
   }
+
+  /* ---- 脱战回血提示 ---- */
+  #lost-ui .lv-regentag{font-size:10px;line-height:1.4;padding:1px 6px;display:none;color:#8dffc4;border-color:rgba(141,255,196,.55);}
+  #lost-ui .lv-regentag.on{display:inline-block;}
+
+  /* ---- 后方来袭方向指示（屏幕边缘箭头，跟随相对方位角） ---- */
+  #lost-ui .lv-rear{position:absolute;inset:0;pointer-events:none;overflow:hidden;}
+  #lost-ui .lv-rear-i{position:absolute;left:50%;top:50%;width:0;height:0;margin:0;opacity:0;transition:opacity .12s;}
+  #lost-ui .lv-rear-i.on{opacity:1;}
+  #lost-ui .lv-rear-i i{position:absolute;left:-11px;top:-11px;width:22px;height:22px;display:flex;align-items:center;justify-content:center;}
+  #lost-ui .lv-rear-i i::before{content:'';width:0;height:0;border-left:8px solid transparent;border-right:8px solid transparent;
+    border-bottom:14px solid #ff5a6e;filter:drop-shadow(0 0 6px rgba(255,90,110,.85));}
+  #lost-ui .lv-rear-i.is-boss i::before{border-bottom-color:#e45cff;filter:drop-shadow(0 0 8px rgba(228,92,255,.9));}
+  #lost-ui .lv-rear-i.is-soft i::before{opacity:.55;transform:scale(.8);}
+
+  /* ---- 设置面板（灵敏度 / 辅助瞄准 / 键位） ---- */
+  #lost-ui .lv-set{background:rgba(6,12,20,.86);}
+  #lost-ui .lv-setpanel{width:min(520px,94vw);max-height:92vh;overflow:auto;padding:16px 20px 14px;}
+  #lost-ui .lv-setsec{margin:10px 0 4px;font-size:12px;font-weight:800;color:var(--kui-ink-soft);letter-spacing:1px;}
+  #lost-ui .lv-setrow{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px dashed rgba(11,21,34,.16);font-size:12.5px;}
+  #lost-ui .lv-setrow .lv-setk{flex:0 0 92px;font-weight:700;}
+  #lost-ui .lv-setrow .lv-setv{flex:1 1 auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+  #lost-ui .lv-setrow input[type=range]{flex:1 1 90px;min-width:80px;accent-color:var(--kui-blue);}
+  #lost-ui .lv-setnum{font:700 11.5px/1 var(--kui-font-num);color:var(--kui-ink-soft);min-width:38px;text-align:right;}
+  #lost-ui .lv-seg{display:flex;gap:4px;flex-wrap:wrap;}
+  #lost-ui .lv-seg button{padding:3px 9px;min-height:26px;font-size:11.5px;border-radius:6px;border:1px solid rgba(11,21,34,.26);
+    background:rgba(11,21,34,.05);color:var(--kui-ink-soft);cursor:pointer;font-weight:700;}
+  #lost-ui .lv-seg button.on{background:var(--kui-blue);border-color:var(--kui-blue);color:#fff;}
+  #lost-ui .lv-keygrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px;}
+  #lost-ui .lv-keyrow{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12.5px;padding:3px 0;}
+  #lost-ui .lv-keybtn{min-width:74px;padding:3px 10px;min-height:28px;font:700 11.5px/1 var(--kui-font-num);border-radius:6px;
+    border:1px solid rgba(11,21,34,.28);background:rgba(11,21,34,.05);color:var(--kui-ink);cursor:pointer;}
+  #lost-ui .lv-keybtn.is-wait{background:var(--kui-gold-hi-2);border-color:var(--kui-gold-hi-2);color:var(--kui-ink);animation:lvKeyWait .8s ease-in-out infinite alternate;}
+  @keyframes lvKeyWait{from{filter:brightness(1);}to{filter:brightness(1.18);}}
+  @media (max-width:520px){ #lost-ui .lv-keygrid{grid-template-columns:1fr;} }
+  /* ---- 被动栏：持有被动的小方块（图标 + 层数） ---- */
+  #lost-ui .lv-passbar{position:absolute;left:14px;top:96px;display:flex;flex-direction:column;gap:4px;pointer-events:none;z-index:6;}
+  #lost-ui .lv-pass{display:flex;align-items:center;gap:5px;padding:2px 6px 2px 3px;border-radius:6px;
+    background:rgba(8,18,30,.62);border:1px solid rgba(140,220,255,.26);color:#d8f2ff;font-size:11px;font-weight:800;line-height:1;}
+  #lost-ui .lv-pass b{width:19px;height:19px;border-radius:4px;display:flex;align-items:center;justify-content:center;
+    font-size:11px;background:rgba(90,190,255,.2);color:#bfeaff;}
+  #lost-ui .lv-pass.r2 b{background:rgba(170,110,255,.26);color:#e2ccff;}
+  #lost-ui .lv-pass.r3 b{background:rgba(255,200,90,.26);color:#ffe4a6;}
+  #lost-ui .lv-pass i{font-style:normal;font-family:var(--kui-font-num);opacity:.92;}
+  #lost-ui .lv-pass.is-full{border-color:rgba(255,214,110,.65);box-shadow:0 0 8px rgba(255,200,90,.25);}
+  #lost-ui .lv-passmore{font-size:10.5px;color:var(--kui-ink-soft);padding-left:2px;}
+  #lost-ui .lv-lu-foot{display:flex;justify-content:center;margin-top:10px;}
+  #lost-ui .lv-refreshbtn{padding:0 16px;min-height:34px;font-size:12.5px;}
+  #lost-ui .lv-refreshbtn:disabled{opacity:.45;cursor:default;}
+  #lost-ui .lv-endrow{display:flex;gap:8px;justify-content:center;margin-top:12px;flex-wrap:wrap;}
+  #lost-ui .lv-endnote{font-size:12px;color:var(--kui-ink-soft);text-align:center;margin-top:6px;line-height:1.6;}
 `;
 
 export class LostMode {
@@ -296,6 +387,12 @@ export class LostMode {
     this.worldReady = false;
     this.loadToken = 0;
     this.zoneId = DEFAULT_ZONE.id;
+    // 玩家设置（灵敏度 / 辅助瞄准 / 键位），localStorage 持久化
+    this.cfg = this._loadCfg();
+    this._rebind = null;
+    this._setFrom = 'menu';
+    this._lockTarget = null;
+    this._obsOut = [0, 0, false, 0, 0];
 
     // 自适应分辨率（与预览页同源：在 render 之前改 pixelRatio，绝不在 render 之后改 → 不闪黑）
     this._lsDprCap = this.isCoarse ? 1.5 : 1.75;
@@ -310,14 +407,22 @@ export class LostMode {
       time: 0, kills: 0, waveIdx: -1, waveTime: 0, waveSpawned: 0, waveAcc: 0, boss: null,
       dmgDealt: 0, dmgFlash: 0, shake: 0, recoil: 0, endTimer: 0, endShown: false,
       lastWallToast: -9, lastPickupSfx: -9, ambientAcc: 0, lookDx: 0, lookDy: 0, menuT: 0,
+      endless: false, endlessWave: 0,        // 无尽模式：是否已进入 / 已通过的无尽波数
     };
     this.P = {
       pos: { x: DEFAULT_ZONE.spawnX, y: 1.3, z: DEFAULT_ZONE.spawnZ, vx: 0, vy: 0, vz: 0 },
       grounded: false, yaw: 0, pitch: 0, hp: 100, maxHp: 100,
-      level: 1, xp: 0, xpNeed: xpNeedFor(1), stacks: {},
-      speed: 6, damageMul: 1, fireRate: 5, critChance: 0.08, critMult: 1.8,
-      bullets: 1, pierce: 0, magnet: 4.2, xpMult: 1, novaCd: 8, novaDmg: 34, novaRadius: 6.5,
+      level: 1, xp: 0, xpNeed: xpNeedFor(1), stacks: {}, passives: {},
+      speed: 6, baseSpeed: 6, damageMul: 1, baseDmgMul: 1, fireRate: 5,
+      critChance: 0.08, baseCritChance: 0.08, critMult: 1.8,
+      bullets: 1, pierce: 0, magnet: 4.2, xpMult: 1, healMul: 1, novaCd: 8, novaDmg: 34, novaRadius: 6.5,
       regen: 0, killHeal: 0, nextShot: 0, nextNova: 0, hurtIframe: 0, bob: 0,
+      // 被动运行时状态
+      refreshLeft: 0, revLeft: 0, counterT: 0, counterCd: 0, counterK: 0,
+      rushInvulnT: 0, rushInvulnCd: 0, godT: 0, echoCd: 0, echoGuardT: 0,
+      wallT: 0, wallCd: 0, wallNext: 0, castBuffT: 0, castBuffFrom: '',
+      nightReadT: 0, shockNext: 0, stealthT: 0, stillT: 0, inFogEdge: false,
+      pickupBuffT: 0, lampHealAcc: 0,
       ammo: PLAYER_DEF.magSize, magSize: PLAYER_DEF.magSize, reloading: false, reloadEnd: 0,
       // 技能：默认一个都没有（skillLv 为空），升级三选一解锁；skillOrder=习得顺序（决定 HUD 槽位与 1..N 键位）
       skillLv: {}, skillOrder: [],
@@ -331,6 +436,12 @@ export class LostMode {
       shieldAmt: PLAYER_DEF.shieldAmt, shieldHeal: PLAYER_DEF.shieldHeal,
       freezeRadius: PLAYER_DEF.freezeRadius, freezeTime: PLAYER_DEF.freezeTime, freezeDmg: PLAYER_DEF.freezeDmg,
       thunderCount: PLAYER_DEF.thunderCount, thunderDmg: PLAYER_DEF.thunderDmg,
+      chainCount: PLAYER_DEF.chainCount, chainDmg: PLAYER_DEF.chainDmg, chainRange: PLAYER_DEF.chainRange,
+      meteorCount: PLAYER_DEF.meteorCount, meteorDmg: PLAYER_DEF.meteorDmg, meteorRadius: PLAYER_DEF.meteorRadius,
+      droneCount: PLAYER_DEF.droneCount, droneDmg: PLAYER_DEF.droneDmg, droneRate: PLAYER_DEF.droneRate, droneRange: PLAYER_DEF.droneRange,
+      boomCount: PLAYER_DEF.boomCount, boomDmg: PLAYER_DEF.boomDmg, boomRange: PLAYER_DEF.boomRange,
+      bhDmg: PLAYER_DEF.bhDmg, bhRadius: PLAYER_DEF.bhRadius, bhDur: PLAYER_DEF.bhDur,
+      lastHurtT: -99,
     };
 
     // 实体容器与对象池
@@ -338,7 +449,7 @@ export class LostMode {
     this.dying = [];
     this.orbs = [];
     this.projectiles = [];
-    this.pools = { wisp: [], paper: [], desk: [], boss: [] };
+    this.pools = { wisp: [], paper: [], desk: [], boss: [], broom: [], eraser: [], bucket: [] };
     this.orbPool = [];
     this.projPool = [];
     this.bolts = [];        // 追踪粉笔 / 铃音飞弹（玩家技能弹道）
@@ -351,6 +462,16 @@ export class LostMode {
     this._nextSkillScan = 0;
     this._orbGeo = null; this._orbMat = null; this._projGeo = null;
     this._projMats = new Map();
+    // 新技能运行时容器
+    this._delayed = [];       // 延迟生效的打击（天降陨石 / Boss 落雷雨 / 震地）
+    this._booms = [];         // 回旋粉笔
+    this._bhs = [];           // 引力黑洞
+    this._droneGroup = null; this._drones = [];
+    this._holo = null;        // 边界全息墙
+    this._rearPool = [];      // 后方来袭方向箭头（DOM 池）
+    this._regenOn = false;
+    this._cloud = null;       // 云端战绩（GET /api/lost/record）
+    this._passSig = '';       // 被动栏渲染签名（变更才重建 DOM）
 
     // 输入状态
     this.keys = new Set();
@@ -388,6 +509,77 @@ export class LostMode {
       this.world.shadowDirty = true;
       this._applyPixelRatio();
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 设置（灵敏度 / 辅助瞄准 / 键位）
+  // ---------------------------------------------------------------------------
+  _loadCfg() {
+    const base = { ...DEFAULT_LOST_CFG, keys: { ...DEFAULT_LOST_CFG.keys } };
+    try {
+      const raw = JSON.parse(localStorage.getItem('fp_lost_cfg_v1') || 'null');
+      if (raw && typeof raw === 'object') {
+        if (Number.isFinite(+raw.sens)) base.sens = clamp(+raw.sens, 0.2, 3);
+        if (Number.isFinite(+raw.assist)) base.assist = clamp(Math.round(+raw.assist), 0, 3);
+        base.lock = raw.lock !== false;
+        if (raw.keys && typeof raw.keys === 'object') {
+          for (const k of Object.keys(base.keys)) if (typeof raw.keys[k] === 'string' && raw.keys[k]) base.keys[k] = raw.keys[k];
+        }
+      }
+    } catch (e) { /* 隐私模式 / 脏数据：用默认 */ }
+    return base;
+  }
+
+  _saveCfg() {
+    try { localStorage.setItem('fp_lost_cfg_v1', JSON.stringify(this.cfg)); } catch (e) { /* 忽略 */ }
+  }
+
+  // 设置面板内容的刷新（读数、选中态、按下等待中的键位）
+  _renderSettings() {
+    const ui = this.ui;
+    if (!ui || !ui.setBody) return;
+    const cfg = this.cfg;
+    if (ui.setSens) { ui.setSens.value = String(cfg.sens); ui.setSensNum.textContent = (+cfg.sens).toFixed(2) + '×'; }
+    if (ui.setAssistBtns) {
+      ui.setAssistBtns.forEach((b, i) => b.classList.toggle('on', i === cfg.assist));
+    }
+    if (ui.setLockBtn) {
+      ui.setLockBtn.textContent = cfg.lock ? '开启' : '关闭';
+      ui.setLockBtn.classList.toggle('on', !!cfg.lock);
+    }
+    if (ui.setKeyBtns) {
+      for (const k of Object.keys(ui.setKeyBtns)) {
+        const b = ui.setKeyBtns[k];
+        const waiting = this._rebind === k;
+        b.textContent = waiting ? '按任意键…' : KEY_LABEL(cfg.keys[k]);
+        b.classList.toggle('is-wait', waiting);
+      }
+    }
+  }
+
+  _openSettings(from) {
+    this._setFrom = from || 'menu';
+    this._rebind = null;
+    this._renderSettings();
+    this._showLayer('settings');
+  }
+
+  _closeSettings() {
+    this._rebind = null;
+    this._renderSettings();
+    this._saveCfg();
+    if (this._setFrom === 'pause' && this.state === STATE.PAUSED) this._showLayer('pause');
+    else this._showLayer('menu');
+  }
+
+  _setKey(action, code) {
+    const keys = this.cfg.keys;
+    // 同一个键已绑定给别的动作 → 两边互换，避免冲突
+    for (const k of Object.keys(keys)) {
+      if (k !== action && keys[k] === code) keys[k] = keys[action];
+    }
+    keys[action] = code;
+    this._saveCfg();
   }
 
   // ---------------------------------------------------------------------------
@@ -464,7 +656,7 @@ export class LostMode {
     mHead.appendChild(h('span', 'kui-tag', '', '第一人称肉鸽 · 单机模式'));
     mp.appendChild(mHead);
     mp.appendChild(h('div', 'lv-desc', '',
-      '雾夜吞没了花草中学。选一块失落地块钻进浓雾：用雾光粉笔枪清掉六波怪，每次升级三选一强化自己，最后把「广播怪」按回广播室。'));
+      '雾夜吞没了花草中学。选一块失落地块钻进浓雾：用雾光粉笔枪清掉十波怪，每次升级三选一强化自己（通用强化 / 被动 / 技能），最后把「广播怪」按回广播室。十波打完还能进入无尽模式，成绩自动存云端。'));
     const tabs = h('div', 'kui-tabs lv-ztabs'); ui.zoneTabs = tabs;
     ZONES.forEach((z) => {
       const b = h('button', 'kui-tab', '', z.name);
@@ -490,7 +682,9 @@ export class LostMode {
     ui.btnEnter.type = 'button';
     ui.btnMenuExit = h('button', 'kui-btn kui-btn--grey', '', '退出');
     ui.btnMenuExit.type = 'button';
-    mRow.appendChild(ui.btnEnter); mRow.appendChild(ui.btnMenuExit);
+    ui.btnSettings = h('button', 'kui-btn kui-btn--grey', '', '设置');
+    ui.btnSettings.type = 'button';
+    mRow.appendChild(ui.btnEnter); mRow.appendChild(ui.btnSettings); mRow.appendChild(ui.btnMenuExit);
     mp.appendChild(mRow);
     mp.appendChild(h('div', 'lv-help', '',
       '操作：WASD 移动 · Shift 疾跑 · 空格 跳跃 · 左键 粉笔枪 · 右键按住 开镜 · 1-5 手动放技能 · M 静音 · Esc 暂停。技能默认没有：升级三选一里解锁与强化。手机端自动出现摇杆、开火与开镜键。'));
@@ -542,6 +736,7 @@ export class LostMode {
     ui.lowhp = h('div', 'lv-lowhp'); hud.appendChild(ui.lowhp);
     ui.dmgv = h('div', 'lv-dmgv'); hud.appendChild(ui.dmgv);
     ui.nums = h('div', 'lv-nums'); hud.appendChild(ui.nums);
+    ui.rear = h('div', 'lv-rear'); hud.appendChild(ui.rear);
 
     const wave = h('div', 'kui-hud lv-wave');
     const waveTop = h('div', 'kui-hud__title');
@@ -575,7 +770,8 @@ export class LostMode {
     ui.lvNum = h('span', 'kui-num', 'font-size:13px;', 'Lv.1');
     ui.hpNum = h('span', 'kui-num lv-hpnum', '', '100 / 100');
     ui.shieldTag = h('span', 'kui-tag kui-tag--ok lv-shieldtag', 'display:none;', '护盾 0');
-    vrow.appendChild(ui.lvNum); vrow.appendChild(ui.hpNum); vrow.appendChild(ui.shieldTag);
+    ui.regenTag = h('span', 'kui-tag lv-regentag', '', '回复中');
+    vrow.appendChild(ui.lvNum); vrow.appendChild(ui.hpNum); vrow.appendChild(ui.shieldTag); vrow.appendChild(ui.regenTag);
     vitals.appendChild(vrow);
     ui.hpBarWrap = h('div', 'kui-bar kui-bar--ok');
     ui.hpFill = h('div', 'kui-bar__fill', 'width:100%;');
@@ -593,6 +789,9 @@ export class LostMode {
     ui.skillBar = h('div', 'lv-skillbar');
     ui.skillSlots = {};
     hud.appendChild(ui.skillBar);
+
+    ui.passBar = h('div', 'lv-passbar');
+    hud.appendChild(ui.passBar);
 
     ui.ammo = h('div', 'lv-ammo');
     ui.ammoNum = h('b', 'kui-num', '', String(PLAYER_DEF.magSize));
@@ -641,9 +840,15 @@ export class LostMode {
     const levelup = h('div', 'lv-layer lv-levelup'); layers.levelup = levelup;
     ui.luTitle = h('div', 'lv-lu-title', '', '升级 · Lv.1');
     levelup.appendChild(ui.luTitle);
-    levelup.appendChild(h('div', 'lv-lu-sub', '', '选择一项强化（按 1 / 2 / 3）'));
+    ui.luSub = h('div', 'lv-lu-sub', '', '选择一项强化（按 1 / 2 / 3）');
+    levelup.appendChild(ui.luSub);
     ui.cards = h('div', 'lv-cards');
     levelup.appendChild(ui.cards);
+    const luFoot = h('div', 'lv-lu-foot');
+    ui.btnRefresh = h('button', 'kui-btn kui-btn--grey lv-refreshbtn', '', '刷新（课代表）');
+    ui.btnRefresh.type = 'button';
+    luFoot.appendChild(ui.btnRefresh);
+    levelup.appendChild(luFoot);
     root.appendChild(levelup);
 
     // ================= 暂停 =================
@@ -661,11 +866,83 @@ export class LostMode {
     };
     ui.btnResume = mkP('继续净化', 'kui-btn--primary');
     ui.btnRestart = mkP('重新开始本局', 'kui-btn--grey');
+    ui.btnPauseSet = mkP('设置（灵敏度 / 辅助瞄准 / 键位）', 'kui-btn--grey');
     ui.btnPauseChange = mkP('换一块地', 'kui-btn--grey');
     ui.btnPauseExit = mkP('退出到校园', 'kui-btn--grey');
     pp.appendChild(pcol);
     pause.appendChild(pp);
     root.appendChild(pause);
+
+    // ================= 设置 =================
+    const set = h('div', 'lv-layer lv-set'); layers.settings = set;
+    const sp = h('div', 'kui-panel lv-setpanel lv-pop');
+    const sHead = h('div', 'lv-hrow');
+    sHead.appendChild(h('div', 'kui-title', 'font-size:18px;letter-spacing:3px;', '设置'));
+    sHead.appendChild(h('span', 'kui-tag', '', '落失校园'));
+    sp.appendChild(sHead);
+    ui.setBody = h('div', '', '');
+    sp.appendChild(ui.setBody);
+
+    ui.setBody.appendChild(h('div', 'lv-setsec', '', '视角'));
+    const rowSens = h('div', 'lv-setrow');
+    rowSens.appendChild(h('span', 'lv-setk', '', '视角灵敏度'));
+    const sensWrap = h('div', 'lv-setv');
+    ui.setSens = h('input', '');
+    ui.setSens.type = 'range'; ui.setSens.min = '0.2'; ui.setSens.max = '3'; ui.setSens.step = '0.05';
+    ui.setSensNum = h('span', 'lv-setnum', '', '1.00×');
+    sensWrap.appendChild(ui.setSens); sensWrap.appendChild(ui.setSensNum);
+    rowSens.appendChild(sensWrap);
+    ui.setBody.appendChild(rowSens);
+
+    const rowAssist = h('div', 'lv-setrow');
+    rowAssist.appendChild(h('span', 'lv-setk', '', '辅助瞄准'));
+    const seg = h('div', 'lv-setv lv-seg');
+    ui.setAssistBtns = AIM_ASSIST.map((a, i) => {
+      const b = h('button', '', '', a.name);
+      b.type = 'button';
+      b.addEventListener('click', () => { this.cfg.assist = i; this._saveCfg(); this._renderSettings(); });
+      seg.appendChild(b);
+      return b;
+    });
+    rowAssist.appendChild(seg);
+    ui.setBody.appendChild(rowAssist);
+
+    const rowLock = h('div', 'lv-setrow');
+    rowLock.appendChild(h('span', 'lv-setk', '', '目标锁定'));
+    const lockWrap = h('div', 'lv-setv');
+    ui.setLockBtn = h('button', 'lv-keybtn', '', '开启');
+    ui.setLockBtn.type = 'button';
+    ui.setLockBtn.addEventListener('click', () => { this.cfg.lock = !this.cfg.lock; this._lockTarget = null; this._saveCfg(); this._renderSettings(); });
+    lockWrap.appendChild(ui.setLockBtn);
+    lockWrap.appendChild(h('span', 'lv-soft', '', '准星靠近的怪会被"咬住"：小幅偏转也继续跟射'));
+    rowLock.appendChild(lockWrap);
+    ui.setBody.appendChild(rowLock);
+
+    ui.setBody.appendChild(h('div', 'lv-setsec', '', '键位（点击后按新键）'));
+    const kg = h('div', 'lv-keygrid');
+    ui.setKeyBtns = {};
+    for (const [act, label] of KEY_ROWS) {
+      const kr = h('div', 'lv-keyrow');
+      kr.appendChild(h('span', '', '', label));
+      const kb = h('button', 'lv-keybtn', '', '');
+      kb.type = 'button';
+      kb.addEventListener('click', () => { this._rebind = act; this._renderSettings(); });
+      kr.appendChild(kb);
+      kg.appendChild(kr);
+      ui.setKeyBtns[act] = kb;
+    }
+    ui.setBody.appendChild(kg);
+    ui.setBody.appendChild(h('div', 'lv-soft', 'margin-top:8px;', '常用操作固定：左键 开火 · 右键 开镜 · 数字键 1-5 技能 · Q 雾爆 · M 静音 · Esc 暂停'));
+
+    const sRow = h('div', 'lv-row', 'margin-top:12px;');
+    ui.btnSetBack = h('button', 'kui-btn kui-btn--primary', 'padding:0 18px;min-height:38px;font-size:13px;', '完成');
+    ui.btnSetBack.type = 'button';
+    ui.btnSetReset = h('button', 'kui-btn kui-btn--grey', 'padding:0 18px;min-height:38px;font-size:13px;', '恢复默认');
+    ui.btnSetReset.type = 'button';
+    sRow.appendChild(ui.btnSetBack); sRow.appendChild(ui.btnSetReset);
+    sp.appendChild(sRow);
+    set.appendChild(sp);
+    root.appendChild(set);
 
     // ================= 结算 =================
     const end = h('div', 'lv-layer lv-end'); layers.end = end;
@@ -690,6 +967,28 @@ export class LostMode {
     ep.appendChild(eRow);
     end.appendChild(ep);
     root.appendChild(end);
+
+    // ================= 十波通关 · 无尽模式询问 =================
+    const ask = h('div', 'lv-layer lv-endlessask'); layers.endlessAsk = ask;
+    const akp = h('div', 'kui-panel lv-endpanel lv-pop');
+    const akHead = h('div', 'lv-hrow');
+    akHead.appendChild(h('div', 'kui-title lv-endtitle', '', '十波已清空'));
+    akHead.appendChild(h('span', 'kui-tag kui-tag--ok', '', '净化完成'));
+    akp.appendChild(akHead);
+    ui.askSub = h('div', 'lv-soft lv-endsub', '', '广播怪已倒下，雾气正在退散。');
+    akp.appendChild(ui.askSub);
+    ui.askNote = h('div', 'lv-endnote', '', '');
+    akp.appendChild(ui.askNote);
+    const akRow = h('div', 'lv-endrow');
+    ui.btnEndlessGo = h('button', 'kui-btn kui-btn--primary', 'padding:0 18px;min-height:38px;font-size:13px;', '进入无尽模式');
+    ui.btnEndlessGo.type = 'button';
+    ui.btnEndlessStop = h('button', 'kui-btn kui-btn--grey', 'padding:0 18px;min-height:38px;font-size:13px;', '带着战绩离开');
+    ui.btnEndlessStop.type = 'button';
+    akRow.appendChild(ui.btnEndlessGo);
+    akRow.appendChild(ui.btnEndlessStop);
+    akp.appendChild(akRow);
+    ask.appendChild(akp);
+    root.appendChild(ask);
   }
 
   _wireUI() {
@@ -707,6 +1006,23 @@ export class LostMode {
     ui.btnAgain.addEventListener('click', () => { this._blurAll(); this._startRun(); });
     ui.btnEndChange.addEventListener('click', () => { this._blurAll(); this._backToMenu(); });
     ui.btnEndExit.addEventListener('click', () => { this._blurAll(); this.leave(); });
+    ui.btnRefresh.addEventListener('click', () => { this._refreshLevelUp(); ui.btnRefresh.blur(); });
+    ui.btnEndlessGo.addEventListener('click', () => { this._blurAll(); this._enterEndless(); });
+    ui.btnEndlessStop.addEventListener('click', () => { this._blurAll(); this._openEnd(true); });
+    // 设置面板
+    ui.btnSettings.addEventListener('click', () => this._openSettings('menu'));
+    ui.btnPauseSet.addEventListener('click', () => this._openSettings('pause'));
+    ui.btnSetBack.addEventListener('click', () => { this._blurAll(); this._closeSettings(); });
+    ui.btnSetReset.addEventListener('click', () => {
+      this.cfg = { ...DEFAULT_LOST_CFG, keys: { ...DEFAULT_LOST_CFG.keys } };
+      this._lockTarget = null; this._rebind = null; this._saveCfg(); this._renderSettings();
+    });
+    ui.setSens.addEventListener('input', () => {
+      this.cfg.sens = clamp(parseFloat(ui.setSens.value) || 1, 0.2, 3);
+      ui.setSensNum.textContent = this.cfg.sens.toFixed(2) + '×';
+    });
+    ui.setSens.addEventListener('change', () => this._saveCfg());
+    this._renderSettings();
 
     // 触屏：摇杆 + 三键
     const joyBase = ui.joyBase, joyKnob = ui.joyKnob;
@@ -771,6 +1087,8 @@ export class LostMode {
       ui.bossWrap.style.display = 'none';
       ui.bossWrap.classList.remove('is-enraged');
       ui.lockhint.style.display = 'none';
+      if (ui.regenTag) { ui.regenTag.classList.remove('on'); this._regenShown = false; }
+      if (this._rearPool) for (const el of this._rearPool) el.classList.remove('on', 'is-boss', 'is-soft');
     } else {
       ui.cross.style.display = 'block';
     }
@@ -810,14 +1128,73 @@ export class LostMode {
       const p = this._loadBest(this.world.zone.id) || {};
       const G = this.G;
       const wave = Math.max(0, G.waveIdx) + 1;
+      const endlessWave = G.endless ? Math.max(0, G.endlessWave || 0) : 0;
+      let endKills = Number(p.endKills) || 0;
+      if (endlessWave > 0) {
+        const prevEndless = Number(p.endless) || 0;
+        if (endlessWave > prevEndless) endKills = G.kills;
+        else if (endlessWave === prevEndless) endKills = Math.max(endKills, G.kills);
+      }
       const cur = {
         win: !!win || !!p.win,
         wave: Math.max(Number(p.wave) || 0, wave),
         kills: Math.max(Number(p.kills) || 0, G.kills),
         time: win ? (p.win && p.time ? Math.min(Number(p.time), G.time) : G.time) : (Number(p.time) || 0),
+        endless: Math.max(Number(p.endless) || 0, endlessWave),
+        endKills,
       };
       localStorage.setItem(key, JSON.stringify(cur));
     } catch (e) { /* 隐私模式忽略 */ }
+    this._postCloudRecord(!!win);
+  }
+
+  // 云端战绩：POST /api/lost/record（登录带 Bearer token，游客按 IP 归属；失败不影响本地记录）
+  _postCloudRecord(win) {
+    const w = this.world, G = this.G, P = this.P;
+    if (!w) return;
+    const base = String(API_BASE || '').replace(/\/+$/, '');
+    if (!base) return;
+    const token = (this.game && this.game._token) || '';
+    const payload = {
+      zoneId: w.zone.id,
+      win: !!win,
+      wave: Math.max(0, G.waveIdx) + 1,
+      kills: Math.max(0, Math.round(G.kills)),
+      time: Math.max(0, Math.round(G.time)),
+      level: Math.max(1, P.level | 0),
+      endlessWave: G.endless ? Math.max(0, G.endlessWave | 0) : 0,
+    };
+    try {
+      fetch(base + '/api/lost/record', {
+        method: 'POST',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, token ? { Authorization: 'Bearer ' + token } : {}),
+        body: JSON.stringify(payload),
+      }).then((r) => r.json()).then((j) => {
+        if (j && j.ok) {
+          this._cloud = this._cloud || { mine: null, top: [] };
+          if (j.record) this._cloud.mine = j.record;
+          if (Array.isArray(j.top)) this._cloud.top = j.top;
+        }
+      }).catch((e) => { console.warn('[lost] 云端战绩保存失败（已存本地）:', e && e.message); });
+    } catch (e) { console.warn('[lost] 云端战绩请求异常:', e && e.message); }
+  }
+
+  // 拉取云端最佳 + 无尽榜（进菜单时懒加载，30s 内不重复拉）
+  _loadCloud(force) {
+    const base = String(API_BASE || '').replace(/\/+$/, '');
+    if (!base) return;
+    const now = performance.now();
+    if (!force && this._cloudAt && now - this._cloudAt < 30000) return;
+    this._cloudAt = now;
+    const token = (this.game && this.game._token) || '';
+    fetch(base + '/api/lost/record', { headers: token ? { Authorization: 'Bearer ' + token } : {} })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (!j || !j.ok) return;
+        this._cloud = { mine: j.mine || null, top: Array.isArray(j.top) ? j.top : [] };
+        if (this.state === STATE.MENU) this._refreshMenu();
+      })
+      .catch((e) => { console.info('[lost] 云端战绩读取失败（用本地记录）:', e && e.message); });
   }
 
   _refreshMenu() {
@@ -827,23 +1204,44 @@ export class LostMode {
     ui.zoneName.textContent = z.name;
     ui.zoneSub.textContent = z.sub;
     ui.zoneBlurb.textContent = z.blurb;
-    ui.zoneMeta.textContent = '活动半径 ' + z.r + 'm · 视距 ' + z.far + 'm · 雾浓度 ' + z.fogDensity.toFixed(3) + ' · ' + WAVES.length + ' 波';
+    ui.zoneMeta.textContent = '活动半径 ' + z.r + 'm · 视距 ' + z.far + 'm · 雾浓度 ' + z.fogDensity.toFixed(3) + ' · ' + WAVES.length + ' 波 + 无尽';
+    // 本地最佳 + 云端最佳 / 无尽榜（云端由 GET /api/lost/record 懒加载，离线时只显示本地）
     const best = this._loadBest(z.id);
+    const cloud = this._cloud;
+    const cm = cloud && cloud.mine && cloud.mine.zones ? cloud.mine.zones[z.id] : null;
+    ui.zoneBest.innerHTML = '';
+    ui.zoneBest.appendChild(document.createTextNode('本地最佳：'));
     if (best) {
-      ui.zoneBest.innerHTML = '';
-      ui.zoneBest.appendChild(document.createTextNode('最佳战绩：'));
-      const b = h('b', '', '', (best.win ? '已净化' : '止步第 ' + best.wave + ' 波') + ' · 击杀 ' + best.kills + (best.time ? ' · 用时 ' + fmtTime(best.time) : ''));
+      const b = h('b', '', '', (best.win ? '已净化' : '止步第 ' + best.wave + ' 波') + ' · 击杀 ' + best.kills
+        + (best.time ? ' · 用时 ' + fmtTime(best.time) : '') + (best.endless ? ' · 无尽 ' + best.endless + ' 波' : ''));
       ui.zoneBest.appendChild(b);
     } else {
-      ui.zoneBest.textContent = '还没有战绩 —— 这块地还没人净化过。';
+      ui.zoneBest.appendChild(document.createTextNode('暂无纪录'));
     }
+    if (cm) {
+      const cw = cm.endless && cm.endless.wave ? (' · 无尽 ' + cm.endless.wave + ' 波') : '';
+      ui.zoneBest.appendChild(document.createElement('br'));
+      ui.zoneBest.appendChild(document.createTextNode('云端最佳：'));
+      ui.zoneBest.appendChild(h('b', '', '', (cm.normal && cm.normal.win ? '已净化' : ('第 ' + ((cm.normal && cm.normal.wave) || 0) + ' 波'))
+        + ' · 击杀 ' + ((cm.endless && cm.endless.kills) || (cm.normal && cm.normal.kills) || 0) + cw));
+    } else if (cloud) {
+      ui.zoneBest.appendChild(document.createElement('br'));
+      ui.zoneBest.appendChild(document.createTextNode('云端最佳：暂无云端纪录'));
+    }
+    if (cloud && cloud.top && cloud.top.length) {
+      const topTxt = cloud.top.slice(0, 3).map((r, i) => (i + 1) + '. ' + (r.name || '玩家') + ' 第 ' + r.wave + ' 波').join('  ');
+      ui.zoneBest.appendChild(document.createElement('br'));
+      ui.zoneBest.appendChild(document.createTextNode('无尽榜：'));
+      ui.zoneBest.appendChild(h('b', '', '', topTxt));
+    }
+    this._loadCloud(false);
   }
 
   _refreshReady() {
     const ui = this.ui;
     const z = this.world.zone;
     ui.readyTitle.textContent = z.sub + ' · ' + z.name;
-    ui.readyBlurb.textContent = z.blurb + ' 共 ' + WAVES.length + ' 波，最后一波是 Boss「广播怪」。';
+    ui.readyBlurb.textContent = z.blurb + ' 共 ' + WAVES.length + ' 波，最后一波是 Boss「广播怪」；打完 ' + WAVES.length + ' 波可选择进入无尽模式（波次不封顶，成绩存云端）。';
   }
 
   // ---------------------------------------------------------------------------
@@ -887,6 +1285,7 @@ export class LostMode {
         zone, scene, camera, design, lights: null, timeSky: null, fogWall: null, vfx: null,
         colliders: [], weapon: null, sunOffset: new THREE.Vector3(),
         shadowDirty: true, lastShadowX: NaN, lastShadowZ: NaN,
+        obstacles: null, obsItems: [], holo: null,
       };
       this.world = world;
       world.timeSky = createTimeSky(scene, renderer, {
@@ -933,14 +1332,22 @@ export class LostMode {
       try { await optimizeEditorScene(scene); } catch (e) { console.warn('[lost] 场景合并跳过:', e); }
       if (token !== this.loadToken || !this.active) return;
 
+      // 末日障碍（陨石 / 断墙 / 断柱）：同一地块固定布局；玩家、怪物、弹道、射线都按 2D 胶囊体处理
+      this._setProgress(0.93, '正在堆起残骸…');
+      try {
+        world.obstacles = buildObstacles(scene, zone, { spawnX: zone.spawnX, spawnZ: zone.spawnZ });
+        world.obsItems = world.obstacles.items || [];
+      } catch (e) { console.error('[lost] 障碍生成失败:', e); world.obstacles = null; world.obsItems = []; }
+
       this._setProgress(0.96, '正在起雾…');
       // 浓雾：雾墙圆柱 + 指数雾把远处吞掉（也是「场地只取一小块」的视觉理由）
       scene.fog = new THREE.FogExp2(zone.fogColor, zone.fogDensity);
       world.fogWall = createFogWall(scene, { radius: zone.r + 2.5, height: 34, color: zone.fogColor2 || 0x1c3e52 });
+      world.holo = this._makeHolo(scene, zone);
       world.vfx = createVFX(scene);
       if (!this._orbGeo) {
         this._orbGeo = new THREE.OctahedronGeometry(0.14, 0);
-        this._orbMat = new THREE.MeshBasicMaterial({ color: 0x7ff2ff });
+        this._orbMat = new THREE.MeshBasicMaterial({ color: 0xffd84a });   // 经验晶球：暖黄，雾里最醒目
         this._projGeo = new THREE.SphereGeometry(0.16, 8, 8);
       }
       await preloadLostAssets();
@@ -969,20 +1376,61 @@ export class LostMode {
     }
   }
 
+  // 边界全息墙：贴近雾墙边缘才显形的扫描线光幕（7.5m 高，圆柱面）
+  _makeHolo(scene, zone) {
+    let tex = this._holoTex;
+    if (!tex) {
+      const cv = document.createElement('canvas'); cv.width = 64; cv.height = 128;
+      const ctx = cv.getContext('2d');
+      ctx.clearRect(0, 0, 64, 128);
+      ctx.fillStyle = 'rgba(120,235,255,0.5)';
+      for (let y = 0; y < 128; y += 8) ctx.fillRect(0, y, 64, 2);
+      ctx.fillStyle = 'rgba(190,250,255,0.85)';
+      for (let x = 6; x < 64; x += 26) ctx.fillRect(x, 0, 2, 128);
+      tex = new THREE.CanvasTexture(cv);
+      tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(22, 2);
+      this._holoTex = tex;
+    }
+    const geo = new THREE.CylinderGeometry(zone.r + 0.15, zone.r + 0.15, 7.5, 96, 1, true);
+    const mat = new THREE.MeshBasicMaterial({
+      map: tex, color: 0x7de8ff, transparent: true, opacity: 0,
+      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false,
+    });
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(zone.x, 3.75, zone.z);
+    m.renderOrder = 5;
+    m.frustumCulled = false;
+    m.visible = false;
+    scene.add(m);
+    return m;
+  }
+
   // 拆掉当前世界（池里的怪/球/弹体先归池、脱离旧场景；共享模型几何/贴图不 dispose，避免误伤主世界）
   _teardownWorld() {
     if (!this.world) { this.worldReady = false; return; }
     this._clearEntities();
+    try { if (this.world.obstacles) this.world.obstacles.dispose(); } catch (e) { /* 场景整体丢弃，忽略 */ }
     this.world.vfx = null;
     this.world.fogWall = null;
     this.world.timeSky = null;
     this.world.weapon = null;
     this.world.lights = null;
+    this.world.obstacles = null;
+    this.world.obsItems = [];
+    this.world.holo = null;
     this.world = null;
     this.worldReady = false;
-    this.pools = { wisp: [], paper: [], desk: [], boss: [] };
+    this.pools = { wisp: [], paper: [], desk: [], boss: [], broom: [], eraser: [], bucket: [] };
     this.orbPool = [];
     this.projPool = [];
+    this._delayed = [];
+    this._booms = [];
+    this._bhs = [];
+    this._lockTarget = null;
+    this._droneGroup = null;
+    this._drones = [];
+    this._holo = null;
   }
 
   _lockPointer() {
@@ -996,7 +1444,7 @@ export class LostMode {
   // ---------------------------------------------------------------------------
   // 输入（全部在 window 捕获阶段拦下：进入落失校园期间主站热键/指针锁一律不生效）
   // ---------------------------------------------------------------------------
-  _lookSens() { const base = this.isCoarse ? 0.0046 : 0.0023; return base * (1 - 0.45 * (this.aimK || 0)); }
+  _lookSens() { const base = this.isCoarse ? 0.0046 : 0.0023; return base * (1 - 0.45 * (this.aimK || 0)) * (this.cfg && this.cfg.sens ? this.cfg.sens : 1); }
 
   _isUiTarget(t) {
     return !!(t && t.closest && t.closest('#lost-ui'));
@@ -1012,10 +1460,19 @@ export class LostMode {
         return;
       }
       const st = this.state;
+      // 改键模式：设置面板里点了某个键位按钮 → 下一个按下的键就是新键位（Esc 取消）
+      if (this._rebind) {
+        e.preventDefault();
+        if (e.code !== 'Escape') this._setKey(this._rebind, e.code);
+        this._rebind = null;
+        this._renderSettings();
+        return;
+      }
       if (st === STATE.LEVELUP) {
         if (e.code === 'Digit1') this._chooseCard(0);
         else if (e.code === 'Digit2') this._chooseCard(1);
         else if (e.code === 'Digit3') this._chooseCard(2);
+        else if (e.code === 'KeyR') this._refreshLevelUp();
         return;
       }
       if (st === STATE.PLAYING) {
@@ -1027,16 +1484,19 @@ export class LostMode {
           return;
         }
       }
-      if (e.code === 'KeyR') { if (st === STATE.PLAYING) this._startReload(true); return; }
+      if (e.code === this.cfg.keys.reload) { if (st === STATE.PLAYING) this._startReload(true); return; }
       if (e.code === 'KeyQ') { if (st === STATE.PLAYING) this._castSkill('nova', true); return; }
       if (e.code === 'KeyM') { const m = toggleMute(); this._toast(m ? '已静音' : '已开启音效'); return; }
       if (e.code === 'Escape') {
+        if (st === STATE.PAUSED && this.ui.layers.endlessAsk && this.ui.layers.endlessAsk.classList.contains('lv-show')) return;
         if (st === STATE.PAUSED && performance.now() - this._pauseAt > 250) this._resume(false);
         else if (st === STATE.MENU) this.leave();
         else if (st === STATE.READY) this._backToMenu();
         return;
       }
       if (st === STATE.PLAYING) {
+        const K = this.cfg.keys;
+        if (e.code === K.jump) this.wantJump = true;
         this.keys.add(e.code);
         if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
       }
@@ -1200,13 +1660,15 @@ export class LostMode {
     this._blurAll();
     this._pauseAt = performance.now();
     const z = this.world ? this.world.zone : null;
-    this.ui.pauseSub.textContent = (z ? z.name + ' · ' : '') + '第 ' + (Math.max(0, this.G.waveIdx) + 1) + ' / ' + WAVES.length + ' 波 · Lv.' + this.P.level;
+    const waveTxt = this.G.endless ? ('无尽 · 第 ' + (Math.max(0, this.G.waveIdx) + 1) + ' 波') : ('第 ' + (Math.max(0, this.G.waveIdx) + 1) + ' / ' + WAVES.length + ' 波');
+    this.ui.pauseSub.textContent = (z ? z.name + ' · ' : '') + waveTxt + ' · Lv.' + this.P.level;
     this._showLayer('pause');
     // 触屏丢焦点也能暂停；桌面指针锁被 Esc 解除时走到这里
   }
 
   _resume(alreadyLocked) {
     if (this.state !== STATE.PAUSED) return;
+    if (this.ui.layers.endlessAsk && this.ui.layers.endlessAsk.classList.contains('lv-show')) return;
     this._blurAll();
     this._showLayer('');
     this.state = STATE.PLAYING;
@@ -1284,49 +1746,86 @@ export class LostMode {
   // ---------------------------------------------------------------------------
   // 刷怪 / 波次
   // ---------------------------------------------------------------------------
+  // 波次定义：前 10 波来自配置 WAVES；之后是无尽波次（每 5 波一个 Boss，数量 / 血量 / 速度随波数抬升）
+  _waveDef(idx) {
+    if (idx < WAVES.length) return WAVES[idx] || WAVES[WAVES.length - 1];
+    const k = idx - WAVES.length + 1;                 // 无尽第 k 波（从 1 起）
+    if (k % 5 === 0) return { n: idx + 1, dur: 999, boss: true, bossCount: 1 + Math.floor((k - 5) / 10) };
+    const types = k <= 2
+      ? ['wisp', 'paper', 'broom', 'eraser', 'desk', 'bucket']
+      : ['wisp', 'broom', 'eraser', 'desk', 'bucket', 'bucket'];
+    return { n: idx + 1, dur: 24 + Math.min(12, k * 0.8), count: Math.min(46, 22 + k * 2), types };
+  }
+
   _startWave(idx, silent) {
     const G = this.G;
     G.waveIdx = idx;
     G.waveTime = 0;
     G.waveSpawned = 0;
     G.waveAcc = 0;
-    const w = WAVES[idx];
+    const w = this._waveDef(idx);
     if (!w) return;
     const ui = this.ui;
-    ui.waveLabel.textContent = w.boss ? '最终波 · 广播怪' : ('第 ' + (idx + 1) + ' / ' + WAVES.length + ' 波');
+    const endless = idx >= WAVES.length;
+    if (endless) {
+      G.endlessWave = Math.max(G.endlessWave || 0, idx - WAVES.length + 1);
+      ui.waveLabel.textContent = '无尽 · 第 ' + (idx + 1) + ' 波';
+      if (w.boss) {
+        if (!silent) { this._toast('无尽 · 第 ' + (idx + 1) + ' 波 · 广播怪', 2000); sfx('boss'); }
+      } else if (!silent) { this._toast('无尽 · 第 ' + (idx + 1) + ' 波', 1300); sfx('wave'); }
+    } else {
+      ui.waveLabel.textContent = w.boss ? '最终波 · 广播怪' : ('第 ' + (idx + 1) + ' / ' + WAVES.length + ' 波');
+      if (w.boss) { if (!silent) { this._toast('最终波 · 广播怪', 2200); sfx('boss'); } }
+      else if (!silent) { this._toast('第 ' + w.n + ' 波 来袭', 1500); sfx('wave'); }
+    }
+    // 全校广播：每波开始重置 20s 计时
+    if (this.P.passives && this.P.passives.broadcast) this.P.broadcastNext = G.time + 20;
     if (w.boss) {
-      if (!silent) { this._toast('最终波 · 广播怪', 2200); sfx('boss'); }
-      const pt = this._pickSpawnPoint(12, 15);
-      const boss = this._spawnEnemy('boss', pt.x, pt.z, { spawnT: 1.0 });
-      if (boss && this.world) {
-        this.world.vfx.shockwave(boss.x, 0.6, boss.z, 14, 0xe45cff, 0.9, 1);
-        this.world.vfx.puff(boss.x, 2.0, boss.z, [0.14, 0.08, 0.2], 14, 3.2, 1.4);
+      const n = Math.max(1, w.bossCount | 0 || 1);
+      for (let k = 0; k < n; k++) {
+        const pt = this._pickSpawnPoint(12, 15);
+        const boss = this._spawnEnemy('boss', pt.x, pt.z, { spawnT: 1.25 });
+        if (boss && this.world) {
+          this.world.vfx.shockwave(boss.x, 0.6, boss.z, 14, 0xe45cff, 0.9, 1);
+          this.world.vfx.puff(boss.x, 2.0, boss.z, [0.14, 0.08, 0.2], 14, 3.2, 1.4);
+        }
+      }
+      if (this.G.boss) {
         ui.bossWrap.style.display = 'block';
         ui.bossWrap.classList.remove('is-enraged');
         this._updateBossBar();
       }
-    } else if (!silent) {
-      this._toast('第 ' + w.n + ' 波 来袭', 1500);
-      sfx('wave');
     }
   }
 
+  // 波次推进：打完才进下一波（不看时间）。本波怪全部刷出、且场上清空 → 下一波
   _updateWaves(dt) {
     const G = this.G;
     G.time += dt;
-    const w = WAVES[G.waveIdx];
+    const w = this._waveDef(G.waveIdx);
     if (!w) return;
-    if (w.boss) return;
     G.waveTime += dt;
-    const interval = w.dur / w.count;
-    G.waveAcc += dt;
-    while (G.waveAcc >= interval && G.waveSpawned < w.count) {
-      if (this.enemies.length >= MAX_ALIVE) { G.waveAcc = interval; break; }
-      G.waveAcc -= interval;
-      G.waveSpawned++;
-      this._spawnRandom(w.types);
+    if (w.boss) {
+      // 无尽 Boss 波：Boss 全清后直接进下一无尽波（普通最终波由 Boss 死亡结算接管）
+      if (G.endless && this.enemies.length === 0 && G.waveTime > 1) {
+        G.endlessWave = Math.max(G.endlessWave || 0, G.waveIdx - WAVES.length + 1);
+        this._startWave(G.waveIdx + 1);
+      }
+      return;
     }
-    if (G.waveTime >= w.dur && G.waveIdx + 1 < WAVES.length) this._startWave(G.waveIdx + 1);
+    if (G.waveSpawned < w.count) {
+      const interval = w.dur / w.count;
+      G.waveAcc += dt;
+      while (G.waveAcc >= interval && G.waveSpawned < w.count) {
+        if (this.enemies.length >= MAX_ALIVE) { G.waveAcc = interval; break; }
+        G.waveAcc -= interval;
+        G.waveSpawned++;
+        this._spawnRandom(w.types);
+      }
+    }
+    if (G.waveSpawned >= w.count && this.enemies.length === 0) {
+      if (G.waveIdx + 1 < WAVES.length || G.endless) this._startWave(G.waveIdx + 1);
+    }
   }
 
   _clampToZone(x, z, pad = 1.2) {
@@ -1341,27 +1840,53 @@ export class LostMode {
     return [x, z];
   }
 
+  _obsBlocked(x, z, pad) {
+    const items = this.world && this.world.obsItems;
+    return !!(items && items.length && obsPointBlocked(items, x, z, pad));
+  }
+
+  _enemyCol(type) {
+    if (type === 'wisp') return { rgb: [0.55, 0.95, 1], hex: 0x8ef6ff };
+    if (type === 'paper') return { rgb: [1, 0.72, 0.42], hex: 0xffb05a };
+    if (type === 'broom') return { rgb: [1, 0.5, 0.55], hex: 0xff6a7a };
+    if (type === 'eraser') return { rgb: [0.95, 0.6, 0.85], hex: 0xf08ac8 };
+    if (type === 'desk') return { rgb: [0.9, 0.65, 0.4], hex: 0xe0a060 };
+    if (type === 'bucket') return { rgb: [0.55, 0.8, 1], hex: 0x6ac0ff };
+    return { rgb: [0.9, 0.4, 1], hex: 0xe45cff };
+  }
+
   _pickSpawnPoint(minD, maxD) {
     let best = null, bestD = 0;
     const P = this.P;
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 16; i++) {
       const a = Math.random() * Math.PI * 2;
       const d = rand(minD, maxD);
       let x = P.pos.x + Math.cos(a) * d;
       let z = P.pos.z + Math.sin(a) * d;
       [x, z] = this._clampToZone(x, z, 2.6);
+      if (this._obsBlocked(x, z, 1.0)) continue;
       const dp = Math.hypot(x - P.pos.x, z - P.pos.z);
       if (!best || dp > bestD) { best = [x, z]; bestD = dp; }
       if (dp >= Math.max(8, minD * 0.75)) return { x, z };
     }
-    return { x: best[0], z: best[1] };
+    if (best) return { x: best[0], z: best[1] };
+    // 极端情况（全被障碍挡着）：退回环上找空点
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2 + Math.random();
+      for (const d of [16, 12, 20, 9]) {
+        let x = P.pos.x + Math.cos(a) * d, z = P.pos.z + Math.sin(a) * d;
+        [x, z] = this._clampToZone(x, z, 2.6);
+        if (!this._obsBlocked(x, z, 0.9)) return { x, z };
+      }
+    }
+    return { x: this.world.zone.spawnX + 2, z: this.world.zone.spawnZ + 2 };
   }
 
   _spawnRandom(types) {
     const type = types[Math.floor(Math.random() * types.length)];
     const pt = this._pickSpawnPoint(15, 24);
-    this._spawnEnemy(type, pt.x, pt.z);
-    this.world.vfx.puff(pt.x, 0.8, pt.z, [0.14, 0.26, 0.34], 5, 1.4, 0.9);
+    const e = this._spawnEnemy(type, pt.x, pt.z);
+    if (e) this.world.vfx.puff(pt.x, 0.5, pt.z, [0.14, 0.26, 0.34], 3, 1.1, 0.8);
   }
 
   _acquireMonster(type) {
@@ -1380,23 +1905,35 @@ export class LostMode {
     const def = MONSTERS[type];
     if (!def || !this.world) return null;
     const G = this.G;
-    const hpMul = def.boss ? 1 : 1 + 0.06 * Math.max(0, G.waveIdx);
+    const wv = Math.max(0, G.waveIdx);
+    const over = Math.max(0, wv - (WAVES.length - 1));     // 无尽额外强度层数（第 11 波起 = 1）
+    const hpMul = def.boss ? (1 + 0.18 * over) : (1 + 0.06 * wv) * (1 + 0.14 * over);
+    const spdMul = (1 + 0.025 * wv) * (1 + Math.min(0.5, 0.015 * over));
+    const st0 = opts.spawnT != null ? opts.spawnT : (def.boss ? 1.25 : 0.85);
+    // 出生前地面预警圈（半径随怪体积 / Boss 放大；时长 = 出生无敌时长）
+    let mark = null;
+    try {
+      const col = this._enemyCol(type);
+      const mr = def.boss ? 4.6 : (def.radius * 1.7 + 0.55);
+      mark = this.world.vfx.spawnMark(x, z, st0 + 0.05, mr, col.hex);
+    } catch (e) { mark = null; }
     const e = {
       type, def, mon: this._acquireMonster(type),
       x, z,
       hp: def.hp * hpMul, maxHp: def.hp * hpMul,
       scale: def.scale, radius: def.radius,
-      speed: def.speed * (1 + 0.025 * Math.max(0, G.waveIdx)),
-      baseSpeed: def.speed * (1 + 0.025 * Math.max(0, G.waveIdx)),
+      speed: def.speed * spdMul,
+      baseSpeed: def.speed * spdMul,
       freezeT: 0, freezeSlow: 0.06, wasFrozen: false,
-      spawnT: opts.spawnT != null ? opts.spawnT : 0.45,
-      spawnDur: opts.spawnT != null ? opts.spawnT : 0.45,
+      spawnT: st0, spawnDur: st0, mark,
       flash: 0, dead: false, phase: Math.random() * 6.28,
       atkCd: 0.4 + Math.random() * 0.6,
       fireCd: 1.0 + Math.random() * 1.4,
       chargeState: 0, chargeT: 0, chargeCd: 2 + Math.random() * 2.5, chargeDx: 0, chargeDz: 1,
-      ringCd: 2.6, summonCd: 7.5, enraged: false,
-      orbitNext: 0,
+      lungeCd: 1.2 + Math.random() * 1.6,
+      ringCd: 2.6, summonCd: 7.5, rainCd: 6.5, fanCd: 4.0, slamCd: 6.0, enraged: false,
+      sideSeed: Math.random() < 0.5 ? 1 : 0,
+      orbitNext: 0, boomNext: 0,
     };
     e.mon.root.position.set(x, 0, z);
     e.mon.root.scale.setScalar(e.scale * 0.2);
@@ -1411,14 +1948,18 @@ export class LostMode {
   // 战斗：粉笔枪 hitscan / 伤害 / 击杀 / 雾爆
   // ---------------------------------------------------------------------------
   _castHitscan(origin, dir, muzzle) {
-    const P = this.P;
+    const P = this.P, G = this.G;
+    const items = this.world.obsItems;
+    // 障碍遮挡：射线先撞到陨石/断墙/断柱 → 后面的怪打不到，弹着点冒碎屑
+    const oh = (items && items.length) ? obsRay(items, origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, PLAYER_DEF.range, 0.06) : null;
+    const obsT = oh ? oh.t : Infinity;
     const hits = [];
     for (const e of this.enemies) {
       if (e.dead) continue;
       const ey = e.def.boss ? 4.1 : (e.def.hover > 0 ? e.def.hover : 1.0);
       const vx = e.x - origin.x, vy = ey - origin.y, vz = e.z - origin.z;
       const t = vx * dir.x + vy * dir.y + vz * dir.z;
-      if (t < 0.3 || t > PLAYER_DEF.range) continue;
+      if (t < 0.3 || t > PLAYER_DEF.range || t >= obsT) continue;
       const d2 = vx * vx + vy * vy + vz * vz - t * t;
       const rr = e.radius + 0.3;
       if (d2 <= rr * rr) hits.push({ t, e });
@@ -1434,22 +1975,89 @@ export class LostMode {
       used.add(h.e);
       const base = PLAYER_DEF.damage * P.damageMul;
       const crit = Math.random() < P.critChance;
-      const dmg = base * (crit ? P.critMult : 1);
+      let dmg = base * (crit ? P.critMult : 1);
+      // 反手举报：受击后 2s 内下一发增伤（满 5 层附带击退 + 沉默 1s）；雾墙穿行：贴墙后下一发 +30%
+      let counterHit = false;
+      if (G.time < (P.counterT || 0)) {
+        dmg *= 1 + (P.counterK || 0.4);
+        P.counterT = 0;
+        counterHit = ((P.passives && P.passives.counter) || 0) >= 5;
+      }
+      if (P.wallNext && G.time < (P.wallT || 0)) { dmg *= 1.30; P.wallNext = 0; }
       const hx = origin.x + dir.x * h.t, hy = origin.y + dir.y * h.t, hz = origin.z + dir.z * h.t;
       this._applyDamage(h.e, dmg, crit, hx, hy, hz);
+      if (counterHit && !h.e.dead) {
+        const kx = h.e.x - origin.x, kz = h.e.z - origin.z;
+        const kl = Math.hypot(kx, kz) || 1;
+        const [nx2, nz2] = this._clampToZone(h.e.x + (kx / kl) * 2.6, h.e.z + (kz / kl) * 2.6);
+        h.e.x = nx2; h.e.z = nz2;
+        h.e.silenceT = G.time + 1;
+        this.world.vfx.shockwave(h.e.x, 0.8, h.e.z, 1.6, 0x7df9ff, 0.26, 0.4);
+      }
       lastT = h.t;
       lastCrit = crit;
     }
     const end = this._tmpEnd.copy(origin);
     if (lastT > 0) end.addScaledVector(dir, lastT);
-    else end.addScaledVector(dir, Math.min(PLAYER_DEF.range, this.world.zone.far - 2));
+    else if (obsT < Infinity && obsT < PLAYER_DEF.range) {
+      end.addScaledVector(dir, obsT);
+      // 打在障碍上的火花（障碍确实挡子弹）
+      this.world.vfx.burst(end.x, end.y, end.z, [0.78, 0.82, 0.88], 4, 2.6, 0.26, 0.2);
+    } else end.addScaledVector(dir, Math.min(PLAYER_DEF.range, this.world.zone.far - 2));
     this.world.vfx.tracer(muzzle, end, 0x8ef6ff, 0.07, 0.9);
     if (lastT > 0) this._showHitmark(lastCrit);
+  }
+
+  // 辅助瞄准：在准星附近挑夹角最小的怪（开启锁定且已有锁定目标时优先保持"咬住"）
+  _aimAssist(origin) {
+    const cfg = this.cfg;
+    if (!cfg) return null;
+    const lv = AIM_ASSIST[cfg.assist | 0] || AIM_ASSIST[0];
+    if (!lv.k && !cfg.lock) return null;
+    const P = this.P;
+    const cand = (e) => {
+      if (!e || e.dead || e.spawnT > 0.25) return null;
+      if (this.enemies.indexOf(e) < 0) return null;
+      const ey = e.def.boss ? 4.1 : (e.def.hover > 0 ? e.def.hover : 1.0);
+      const dx = e.x - origin.x, dz = e.z - origin.z;
+      const hd = Math.hypot(dx, dz);
+      if (hd < 0.6 || hd > PLAYER_DEF.range) return null;
+      // 被障碍完全挡住的怪不吸
+      if (this.world.obsItems && this.world.obsItems.length && obsLineBlocked(this.world.obsItems, origin.x, origin.z, e.x, e.z, 0.05)) return null;
+      const yaw = Math.atan2(-dx, -dz);
+      const pitch = Math.atan2(ey - origin.y, hd);
+      const dy = wrapPi(yaw - P.yaw);
+      return { e, yaw, pitch, diff: Math.hypot(dy, pitch - P.pitch) };
+    };
+    let chosen = null;
+    let locked = null;
+    if (cfg.lock && this._lockTarget) {
+      const c = cand(this._lockTarget);
+      if (c && c.diff <= LOCK_CONE) locked = c;
+      else this._lockTarget = null;
+    }
+    if (lv.k) {
+      for (const e of this.enemies) {
+        const c = cand(e);
+        if (!c || c.diff > lv.cone) continue;
+        if (!chosen || c.diff < chosen.diff) chosen = c;
+      }
+    }
+    if (locked && (!chosen || locked.e === chosen.e || locked.diff < chosen.diff)) {
+      if (cfg.lock) this._lockTarget = locked.e;
+      return { yaw: locked.yaw, pitch: locked.pitch, k: Math.min(1, (lv.k || 0.4) + 0.22) };
+    }
+    if (chosen) {
+      if (cfg.lock) this._lockTarget = chosen.e;
+      return { yaw: chosen.yaw, pitch: chosen.pitch, k: lv.k };
+    }
+    return null;
   }
 
   _fireShot() {
     const G = this.G, P = this.P, w = this.world;
     if (!w || !w.vfx) return;
+    P.stealthT = 0; P.stillT = 0;      // 攻击破除雾中隐匿
     G.recoil = 1;
     G.shake = Math.max(G.shake, 0.1);
     sfx('shoot');
@@ -1465,12 +2073,19 @@ export class LostMode {
       eye.z + fz * 0.72 + rz * 0.15,
     );
     w.vfx.muzzle(muzzle, 0.5);
+    const assist = this._aimAssist(eye);
     const n = P.bullets;
     const spreadA = PLAYER_DEF.spread * (1 - 0.72 * (this.aimK || 0));   // 开镜收束散布
     for (let i = 0; i < n; i++) {
       const off = n > 1 ? (i - (n - 1) / 2) * 0.05 : 0;
-      const yawA = P.yaw + off + (Math.random() - 0.5) * spreadA * 2;
-      const pitchA = P.pitch + (Math.random() - 0.5) * spreadA * 2;
+      let yawA = P.yaw + off + (Math.random() - 0.5) * spreadA * 2;
+      let pitchA = P.pitch + (Math.random() - 0.5) * spreadA * 2;
+      if (assist) {
+        // 辅助射击：朝被咬住/准星附近的怪偏转一部分，带一点"锁"的吸附感
+        const dy = wrapPi(assist.yaw - yawA);
+        const dp = assist.pitch - pitchA;
+        if (Math.abs(dy) < 0.55 && Math.abs(dp) < 0.45) { yawA += dy * assist.k; pitchA += dp * assist.k; }
+      }
       this._dir.set(-Math.sin(yawA) * Math.cos(pitchA), Math.sin(pitchA), -Math.cos(yawA) * Math.cos(pitchA)).normalize();
       this._castHitscan(eye, this._dir, muzzle);
     }
@@ -1506,18 +2121,41 @@ export class LostMode {
     }
   }
 
-  _applyDamage(e, dmg, crit, hx, hy, hz) {
+  _applyDamage(e, dmg, crit, hx, hy, hz, opts) {
     if (!e || e.dead || !this.world) return;
-    const G = this.G;
+    const G = this.G, P = this.P, o = opts || {}, pl = P.passives || {};
+    // 错题重做：连续命中同一目标叠层增伤（换目标 / 2.5s 未命中重置）；满 5 层叠满时追加一次 150% 爆发
+    let redoBurst = false;
+    if ((pl.redo || 0) > 0 && !o.noRedo) {
+      if ((e.comboT || 0) < G.time) e.combo = 0;
+      const stack = Math.min(5, e.combo || 0);
+      dmg *= 1 + 0.04 * pl.redo * stack;
+      e.combo = stack + 1;
+      e.comboT = G.time + 2.5;
+      if (pl.redo >= 5 && e.combo >= 5) { redoBurst = true; e.combo = 0; }
+    }
+    e._lastHitDmg = dmg;
     e.hp -= dmg;
     e.flash = 1;
     G.dmgDealt += dmg;
     this._spawnDamageNumber(hx, hy, hz, Math.round(dmg), crit ? 'crit' : '');
-    const col = e.type === 'wisp' ? [0.55, 0.95, 1] : e.type === 'paper' ? [1, 0.72, 0.42] : e.type === 'desk' ? [0.9, 0.65, 0.4] : [0.95, 0.45, 1];
+    const col = this._enemyCol(e.type).rgb;
     this.world.vfx.burst(hx, hy, hz, col, crit ? 9 : 4, crit ? 5 : 3, crit ? 0.42 : 0.28, 0.28);
     sfx(crit ? 'crit' : 'hit');
     if (e.def.boss) this._updateBossBar();
-    if (e.hp <= 0) this._killEnemy(e);
+    // 夜读专注：暴击后 2s 内射速加成；满 5 层暴击附加 1s 感电（CD 2s）
+    if (crit && (pl.nightread || 0) > 0) {
+      P.nightReadT = G.time + 2;
+      if (pl.nightread >= 5 && G.time >= (P.shockNext || 0) && e.hp > 0) {
+        P.shockNext = G.time + 2;
+        e.shockT = Math.max(e.shockT || 0, 1.0);
+        e.shockTick = 0;
+      }
+    }
+    if (e.hp <= 0) { this._killEnemy(e); return; }
+    if (redoBurst && !e.dead) {
+      this._applyDamage(e, dmg * 1.5, true, hx, hy, hz, { noRedo: true });
+    }
   }
 
   _killEnemy(e) {
@@ -1531,28 +2169,56 @@ export class LostMode {
       P.hp = Math.min(P.maxHp, P.hp + P.killHeal);
       this._updateHpHud();
     }
+    const plk = P.passives || {};
+    // 连坐：击杀时对最近敌人溅射本次伤害 30%/层；满 5 层可连锁 2 次且范围 +50%
+    if ((plk.jointpunt || 0) > 0 && !e._noSplash) {
+      const jl = plk.jointpunt;
+      this._jointSplash(e.x, e.z, (e._lastHitDmg || e.def.hp) * 0.30 * jl, jl >= 5 ? 9 : 6, jl >= 5 ? 2 : 0);
+    }
     sfx('kill');
     const isBoss = !!e.def.boss;
-    const col = e.type === 'wisp' ? [0.55, 0.95, 1] : e.type === 'paper' ? [1, 0.72, 0.42] : e.type === 'desk' ? [0.88, 0.62, 0.36] : [0.95, 0.4, 1];
+    const col = this._enemyCol(e.type).rgb;
     const cy = e.def.hover > 0 ? e.def.hover : 1.0;
     if (w) {
       w.vfx.burst(e.x, cy, e.z, col, isBoss ? 40 : 12, isBoss ? 9 : 5, isBoss ? 1.1 : 0.55, isBoss ? 0.9 : 0.5);
       w.vfx.puff(e.x, cy, e.z, [0.12, 0.2, 0.28], isBoss ? 20 : 6, isBoss ? 3.2 : 1.4, 1.0);
     }
+    // 废纸篓怪：死亡分裂成 2 只雾尘（带出生预警）
+    if (e.def.split && w) {
+      for (let k = 0; k < e.def.split; k++) {
+        const a = Math.random() * Math.PI * 2;
+        let sx = e.x + Math.cos(a) * 1.3, sz = e.z + Math.sin(a) * 1.3;
+        [sx, sz] = this._clampToZone(sx, sz, 2.2);
+        if (this._obsBlocked(sx, sz, 0.4)) { sx = e.x; sz = e.z; }
+        this._spawnEnemy('wisp', sx, sz, { spawnT: 0.7 });
+      }
+    }
     if (isBoss) {
       if (w) w.vfx.shockwave(e.x, 0.7, e.z, 20, 0xe45cff, 0.9, 1);
       G.shake = 0.85;
-      this.ui.bossWrap.style.display = 'none';
-      this.ui.bossWrap.classList.remove('is-enraged');
-      G.boss = null;
-      if (this.state === STATE.PLAYING) {
+      // 无尽多 Boss 波：还有 Boss 活着 → 只更新血条；全清且非无尽最终波才进结算
+      const nextBoss = this.enemies.find((o) => !o.dead && o.def.boss) || null;
+      G.boss = nextBoss;
+      if (!nextBoss) {
+        this.ui.bossWrap.style.display = 'none';
+        this.ui.bossWrap.classList.remove('is-enraged');
+      } else {
+        this.ui.bossWrap.classList.remove('is-enraged');
+        this._updateBossBar();
+      }
+      if (!G.endless && !nextBoss && G.waveIdx >= WAVES.length - 1 && this.state === STATE.PLAYING) {
         this.state = STATE.ENDING;
         G.endTimer = 0.95;
         this.mouseFire = false; this.touchFire = false;
       }
     }
-    const orbN = isBoss ? 6 : e.type === 'desk' ? 3 : e.type === 'paper' ? 2 : 1;
-    for (let i = 0; i < orbN; i++) this._spawnOrb(e.x, e.z, e.def.xp / orbN);
+    let orbN = isBoss ? 6 : e.type === 'desk' ? 3 : (e.type === 'paper' || e.type === 'eraser' || e.type === 'bucket') ? 2 : 1;
+    // 学生证：击杀掉落经验 +10%/层（满 5 层精英/Boss 额外掉大晶球 → 该怪经验翻倍）
+    // 夜猫子：击杀经验 +12%/层
+    let orbVal = e.def.xp * (1 + 0.10 * (plk.studentcard || 0)) * (1 + 0.12 * (plk.nightowl || 0));
+    if ((plk.studentcard || 0) >= 5 && (isBoss || e.type === 'desk' || e.type === 'bucket')) { orbVal *= 2; orbN += 1; }
+    for (let i = 0; i < orbN; i++) this._spawnOrb(e.x, e.z, orbVal / orbN);
+    if (this._lockTarget === e) this._lockTarget = null;
     this.dying.push({ mon: e.mon, t: 0.2, dur: 0.2, scale: e.scale, type: e.type });
   }
 
@@ -1600,7 +2266,18 @@ export class LostMode {
   _hurtPlayer(dmg, nx = 0, nz = 0) {
     const G = this.G, P = this.P;
     if (this.state !== STATE.PLAYING || P.hurtIframe > 0) return;
+    if (G.time < (P.godT || 0) || G.time < (P.rushInvulnT || 0)) return;
+    const pl = P.passives || {};
+    if (pl.deangaze) dmg *= 1.10;        // 教导主任的凝视：自身受伤 +10%
     P.hurtIframe = 0.14;
+    P.lastHurtT = G.time;          // 脱战回血计时：每次受击都重置（需连续 5 秒未受伤）
+    P.stealthT = 0; P.stillT = 0;  // 受击破隐身
+    // 反手举报：受击后 2s 内下一发增伤（5s 内最多触发 1 次）
+    if (pl.counter && G.time >= (P.counterCd || 0)) {
+      P.counterCd = G.time + 5;
+      P.counterT = G.time + 2;
+      P.counterK = 0.40 + 0.10 * (pl.counter - 1);
+    }
     if (P.shield > 0) {
       const ab = Math.min(P.shield, dmg);
       P.shield -= ab;
@@ -1623,9 +2300,82 @@ export class LostMode {
     sfx('hurt');
     this._updateHpHud();
     if (P.hp <= 0) {
+      if (this._tryRevive()) return;
       P.hp = 0;
       this._updateHpHud();
       this._openEnd(false);
+    }
+  }
+
+  // 致死时的复活判定：体测达标（满 5 层，每局 1 次） / 补考勇气（每局 1 次，3 层起 2 次）
+  _tryRevive() {
+    const P = this.P, G = this.G, pl = P.passives || {};
+    if ((pl.fit || 0) >= 5 && !P.fitRevUsed) {
+      P.fitRevUsed = true;
+      P.hp = Math.round(P.maxHp * 0.30);
+      P.hurtIframe = 1.2; P.lastHurtT = G.time;
+      this._reviveFx('体测达标 · 复活');
+      return true;
+    }
+    if ((pl.retake || 0) > 0 && (P.revLeft || 0) > 0) {
+      P.revLeft--;
+      P.hp = Math.round(P.maxHp * 0.20);
+      P.hurtIframe = 1.2; P.lastHurtT = G.time;
+      if ((pl.retake || 0) >= 5) P.godT = G.time + 5;
+      this._reviveFx('补考勇气 · 复活');
+      return true;
+    }
+    return false;
+  }
+
+  _reviveFx(msg) {
+    const P = this.P, w = this.world;
+    if (w && w.vfx) {
+      w.vfx.shockwave(P.pos.x, 0.9, P.pos.z, 6.5, 0x9dffcf, 0.6, 0.7);
+      w.vfx.burst(P.pos.x, 1.2, P.pos.z, [0.6, 1, 0.82], 22, 6, 0.6, 0.6);
+    }
+    sfx('regen');
+    this._toast(msg, 1600);
+    this._updateHpHud();
+  }
+
+  // 连坐：对最近敌人溅射（chain=连锁次数，每跳 70% 衰减；源头在 x,z）
+  _jointSplash(x, z, dmg, radius, chain) {
+    const hit = new Set();
+    let cx = x, cz = z, curDmg = dmg;
+    for (let k = 0; k <= chain; k++) {
+      let best = null, bd = radius * radius;
+      for (const o of this.enemies) {
+        if (o.dead || hit.has(o)) continue;
+        const d2 = (o.x - cx) * (o.x - cx) + (o.z - cz) * (o.z - cz);
+        if (d2 <= bd) { bd = d2; best = o; }
+      }
+      if (!best) break;
+      hit.add(best);
+      best._noSplash = true;
+      this._applyDamage(best, curDmg, false, best.x, best.def.hover > 0 ? best.def.hover : 1.0, best.z);
+      best._noSplash = false;
+      cx = best.x; cz = best.z;
+      curDmg *= 0.7;
+    }
+  }
+
+  // 小组作业：浮游灯击杀目标时爆裂伤及周围（满 5 层范围 +50%）
+  _groupBurst(x, y, z) {
+    const P = this.P, w = this.world, lv = (P.passives && P.passives.groupwork) || 0;
+    if (!w || lv <= 0) return;
+    const r = 2.6 * (lv >= 5 ? 1.5 : 1);
+    const dmg = 10 + 6 * lv;
+    w.vfx.shockwave(x, 0.7, z, r, 0xffd27a, 0.32, 0.4);
+    w.vfx.burst(x, y || 0.9, z, [1, 0.82, 0.45], 8, 3.4, 0.32, 0.26);
+    const list = this.enemies.slice();
+    for (const e of list) {
+      if (e.dead) continue;
+      if (Math.hypot(e.x - x, e.z - z) <= r + e.radius) {
+        e._noSplash = true;
+        this._applyDamage(e, dmg * P.damageMul, false, e.x, e.def.hover > 0 ? e.def.hover : 1.0, e.z);
+        e._noSplash = false;
+      }
     }
   }
 
@@ -1648,7 +2398,7 @@ export class LostMode {
       btn.title = sk.name + ' Lv.' + lvNow + '（键 ' + keyLabel + '）：' + sk.desc + ' · ' + sk.auto;
       btn.appendChild(h('span', 'lv-skey', '', keyLabel));
       btn.appendChild(h('b', '', '', sk.name));
-      const idle = sk.kind === 'orbit' ? '常驻' : '就绪';
+      const idle = (sk.kind === 'orbit' || sk.kind === 'drone') ? '常驻' : '就绪';
       const note = h('span', 'lv-snote', '', idle);
       btn.appendChild(note);
       btn.addEventListener('click', () => { this._castSkill(sk.id, true); btn.blur(); });
@@ -1665,7 +2415,8 @@ export class LostMode {
     const P = this.P, G = this.G, w = this.world;
     if (this.state !== STATE.PLAYING || !w) return false;
     if (!P.skillLv[id]) return false;                 // 未学会不能放
-    if (SKILLS_BY_ID[id] && SKILLS_BY_ID[id].kind === 'orbit') return false;   // 环绕飞剑常驻，不走冷却释放
+    const skDef = SKILLS_BY_ID[id];
+    if (skDef && (skDef.kind === 'orbit' || skDef.kind === 'drone')) return false;   // 环绕飞剑 / 浮游灯常驻，不走冷却释放
     if (G.time < (P.skillNext[id] || 0)) return false;
     let ok = false;
     if (id === 'nova') ok = this._castNova();
@@ -1674,11 +2425,26 @@ export class LostMode {
     else if (id === 'shield') ok = this._castShield();
     else if (id === 'freeze') ok = this._castFreeze();
     else if (id === 'thunder') ok = this._castThunder();
+    else if (id === 'chain') ok = this._castChain();
+    else if (id === 'meteor') ok = this._castMeteor();
+    else if (id === 'boomerang') ok = this._castBoomerang();
+    else if (id === 'blackhole') ok = this._castBlackhole();
     if (!ok) {
-      if (manual && (id === 'volley' || id === 'freeze' || id === 'thunder' || id === 'missile')) this._toast('附近没有目标', 800);
+      if (manual && id !== 'nova' && id !== 'shield') this._toast('附近没有目标', 800);
       return false;
     }
-    P.skillNext[id] = G.time + (P.skillCd[id] || 8);
+    const pl = P.passives || {};
+    let cd = P.skillCd[id] || 8;
+    // 粉笔袋扩容：技能冷却 -6%/层；施放后 2s 内下一个技能额外 -10%（满 5 层 -20%，不自我连锁）
+    if (pl.chalkbag) cd *= 1 - 0.06 * pl.chalkbag;
+    // 路灯导航：贴靠边界光幕（3m 内）技能冷却 -10%/层
+    if (pl.lamp && this._edgeDist() <= 3) cd *= 1 - 0.10 * pl.lamp;
+    if (pl.chalkbag && G.time < (P.castBuffT || 0) && P.castBuffFrom !== id) {
+      cd *= 1 - (pl.chalkbag >= 5 ? 0.20 : 0.10);
+      P.castBuffT = 0;
+    }
+    P.skillNext[id] = G.time + Math.max(0.4, cd);
+    if (pl.chalkbag) { P.castBuffT = G.time + 2; P.castBuffFrom = id; }
     this._flashSkillSlot(id);
     return true;
   }
@@ -1833,6 +2599,20 @@ export class LostMode {
         life: isMis ? 0.24 : 0.16, size0: isMis ? 0.46 : 0.32, size1: 0.04,
         color: isMis ? [1, 0.82, 0.45] : [0.6, 0.95, 1], alpha: isMis ? 0.85 : 0.8, drag: 1,
       });
+      // 障碍挡下追踪弹（高于障碍顶掠过不算）
+      const items = w.obsItems;
+      if (items && items.length) {
+        const bx0 = b.x - b.vx * dt, bz0 = b.z - b.vz * dt;
+        const o = obsLineBlocked(items, bx0, bz0, b.x, b.z, 0.05);
+        if (o && b.y < o.h + 0.1) {
+          w.vfx.burst(b.x, b.y, b.z, isMis ? [1, 0.82, 0.45] : [0.65, 0.95, 1], 5, 2.6, 0.26, 0.22);
+          b.mesh.visible = false;
+          if (b.mesh.parent) b.mesh.parent.remove(b.mesh);
+          this.boltPool.push(b.mesh);
+          this.bolts.splice(i, 1);
+          continue;
+        }
+      }
       let hit = false;
       if (t && !t.dead) {
         const ty = t.def.boss ? 3.2 : (t.def.hover > 0 ? t.def.hover : 0.9);
@@ -1855,6 +2635,7 @@ export class LostMode {
           } else {
             this._applyDamage(t, b.dmg, false, b.x, b.y, b.z);
             w.vfx.burst(b.x, b.y, b.z, [0.65, 0.95, 1], 5, 3, 0.28, 0.24);
+            if (b.kind === 'drone' && t.dead) this._groupBurst(t.x, t.def.hover > 0 ? t.def.hover : 0.9, t.z);
           }
         }
       }
@@ -1872,7 +2653,7 @@ export class LostMode {
     P.shieldMax = P.shieldAmt;
     P.shield = P.shieldAmt;
     P.shieldT = P.shieldTime || PLAYER_DEF.shieldTime;
-    P.hp = Math.min(P.maxHp, P.hp + P.shieldHeal);
+    P.hp = Math.min(P.maxHp, P.hp + P.shieldHeal * (P.healMul || 1));
     const px = P.pos.x, pz = P.pos.z;
     w.vfx.shockwave(px, 0.9, pz, 2.4, 0x8dffc4, 0.5, 0.5);
     for (let i = 0; i < 16; i++) {
@@ -1911,7 +2692,9 @@ export class LostMode {
     }
     if (!hits.length) return false;
     for (const e of hits) {
-      const dur = P.freezeTime * (e.def.boss ? 0.35 : 1);
+      let dur = P.freezeTime * (e.def.boss ? 0.35 : 1);
+      // 教导主任的凝视：对精英 / Boss 施加的控制时间 +50%
+      if ((P.passives && P.passives.deangaze) && (e.def.boss || e.type === 'desk' || e.type === 'bucket')) dur *= 1.5;
       e.freezeT = Math.max(e.freezeT || 0, dur);
       this._applyDamage(e, P.freezeDmg * P.damageMul, false, e.x, e.def.hover > 0 ? e.def.hover : 1.1, e.z);
     }
@@ -1964,6 +2747,331 @@ export class LostMode {
     sfx('thunder');
     G.shake = Math.max(G.shake, 0.34);
     return true;
+  }
+
+  // ---- 连锁电弧：命中最近怪后逐跳弹到附近未命中的怪 ----
+  _castChain() {
+    const P = this.P, G = this.G, w = this.world;
+    const alive = this.enemies.filter((e) => !e.dead && e.spawnT <= 0.25);
+    if (!alive.length) return false;
+    let cur = null, bd = 1e9;
+    for (const e of alive) { const d = Math.hypot(e.x - P.pos.x, e.z - P.pos.z); if (d < bd) { bd = d; cur = e; } }
+    if (!cur || bd > 36) return false;
+    const used = new Set([cur]);
+    let fx = P.pos.x, fy = P.pos.y + 0.95, fz = P.pos.z;
+    const hops = Math.max(1, P.chainCount | 0);
+    let dmg = P.chainDmg * P.damageMul;
+    for (let i = 0; i < hops && cur; i++) {
+      const ty = cur.def.boss ? 3.4 : (cur.def.hover > 0 ? cur.def.hover : 1.0);
+      w.vfx.arc(fx, fy, fz, cur.x, ty, cur.z, 0x9fe8ff, 0.24, 0.55);
+      w.vfx.glow.emit({
+        x: cur.x, y: ty, z: cur.z, vx: 0, vy: 0.6, vz: 0,
+        life: 0.22, size0: 0.55, size1: 0.05, color: [0.6, 0.92, 1], alpha: 0.9, drag: 2,
+      });
+      this._applyDamage(cur, dmg, false, cur.x, ty, cur.z);
+      fx = cur.x; fy = ty; fz = cur.z;
+      dmg *= 0.92;
+      let nxt = null, nd = P.chainRange;
+      for (const e of this.enemies) {
+        if (e.dead || used.has(e) || e.spawnT > 0.25) continue;
+        const d = Math.hypot(e.x - cur.x, e.z - cur.z);
+        if (d <= nd) { nd = d; nxt = e; }
+      }
+      if (nxt) { used.add(nxt); cur = nxt; } else break;
+    }
+    sfx('chain');
+    G.shake = Math.max(G.shake, 0.14);
+    return true;
+  }
+
+  // ---- 天降陨石：对怪群落点预警 0.8 秒后砸落范围爆炸 ----
+  _castMeteor() {
+    const P = this.P, w = this.world;
+    const targets = this.enemies.filter((e) => !e.dead && e.spawnT <= 0.25);
+    if (!targets.length) return false;
+    targets.sort((a, b) => Math.hypot(a.x - P.pos.x, a.z - P.pos.z) - Math.hypot(b.x - P.pos.x, b.z - P.pos.z));
+    const n = Math.min(targets.length, Math.max(1, P.meteorCount | 0));
+    for (let i = 0; i < n; i++) {
+      const e = targets[i];
+      const tx = e.x + (Math.random() - 0.5) * 1.3, tz = e.z + (Math.random() - 0.5) * 1.3;
+      w.vfx.spawnMark(tx, tz, 0.8, P.meteorRadius, 0xffb347);
+      this._delayed.push({ kind: 'meteor', t: 0.8, x: tx, z: tz, r: P.meteorRadius, dmg: P.meteorDmg * P.damageMul });
+    }
+    sfx('meteor');
+    return true;
+  }
+
+  // ---- 回旋粉笔：飞出到最大距离后折返追踪玩家，来回都能穿透伤害 ----
+  _castBoomerang() {
+    const P = this.P, G = this.G, w = this.world;
+    const targets = this.enemies.filter((e) => !e.dead && e.spawnT <= 0.25);
+    if (!targets.length) return false;
+    if (!this._boomGeo) {
+      this._boomGeo = new THREE.TorusGeometry(0.3, 0.06, 6, 14);
+      this._boomMat = new THREE.MeshBasicMaterial({ color: 0xfff0a8 });
+    }
+    const n = Math.max(1, P.boomCount | 0);
+    for (let i = 0; i < n; i++) {
+      const a = P.yaw + (i - (n - 1) / 2) * 0.2;
+      const dx = -Math.sin(a), dz = -Math.cos(a);
+      const mesh = new THREE.Mesh(this._boomGeo, this._boomMat);
+      mesh.frustumCulled = false;
+      w.scene.add(mesh);
+      this._booms.push({
+        x: P.pos.x + dx * 0.7, y: P.pos.y + 0.95, z: P.pos.z + dz * 0.7,
+        dx, dz, sp: Math.max(17, P.boomRange * 1.5), maxD: P.boomRange,
+        out: true, traveled: 0, spin: 0, mesh, dmg: P.boomDmg * P.damageMul,
+        trail: 0,
+      });
+    }
+    G.shake = Math.max(G.shake, 0.1);
+    sfx('boom');
+    return true;
+  }
+
+  _updateBooms(dt) {
+    const P = this.P, G = this.G, w = this.world;
+    for (let i = this._booms.length - 1; i >= 0; i--) {
+      const b = this._booms[i];
+      const ox = b.x, oz = b.z;
+      if (b.out) {
+        b.sp *= Math.exp(-1.15 * dt);
+        const step = b.sp * dt;
+        b.x += b.dx * step; b.z += b.dz * step;
+        b.traveled += step;
+        if (b.traveled >= b.maxD || b.sp < 5.5) b.out = false;
+      } else {
+        const tx = P.pos.x - b.x, tz = P.pos.z - b.z;
+        const d = Math.hypot(tx, tz) || 1;
+        b.sp = Math.min(30, b.sp + 16 * dt);
+        b.x += (tx / d) * b.sp * dt; b.z += (tz / d) * b.sp * dt;
+        if (d < 1.15) {
+          if (b.mesh.parent) b.mesh.parent.remove(b.mesh);
+          this._booms.splice(i, 1);
+          continue;
+        }
+      }
+      b.spin += dt * 16;
+      b.mesh.position.set(b.x, b.y, b.z);
+      b.mesh.rotation.set(b.spin * 0.6, b.spin, b.spin * 0.3);
+      b.trail -= dt;
+      if (b.trail <= 0) {
+        b.trail = 0.03;
+        w.vfx.glow.emit({
+          x: b.x, y: b.y, z: b.z, vx: 0, vy: 0.2, vz: 0,
+          life: 0.2, size0: 0.36, size1: 0.03, color: [1, 0.9, 0.55], alpha: 0.8, drag: 1.2,
+        });
+      }
+      // 障碍挡下回旋粉笔
+      const items = w.obsItems;
+      if (items && items.length) {
+        const o = obsLineBlocked(items, ox, oz, b.x, b.z, 0.05);
+        if (o && b.y < o.h + 0.1) {
+          w.vfx.burst(b.x, b.y, b.z, [1, 0.9, 0.55], 5, 2.5, 0.26, 0.22);
+          if (b.mesh.parent) b.mesh.parent.remove(b.mesh);
+          this._booms.splice(i, 1);
+          continue;
+        }
+      }
+      const list = this.enemies.slice();
+      for (const e of list) {
+        if (e.dead || G.time < (e.boomNext || 0)) continue;
+        const ey = e.def.boss ? 3.0 : (e.def.hover > 0 ? e.def.hover : 0.9);
+        const ddx = e.x - b.x, ddz = e.z - b.z;
+        const rr = e.radius + 0.5;
+        if (ddx * ddx + ddz * ddz <= rr * rr && Math.abs(ey - b.y) < 1.9) {
+          e.boomNext = G.time + 0.35;
+          this._applyDamage(e, b.dmg, false, b.x, b.y, b.z);
+        }
+      }
+    }
+  }
+
+  // ---- 引力黑洞：持续把范围内怪往中心吸，并每 0.4 秒绞伤一次 ----
+  _castBlackhole() {
+    const P = this.P, G = this.G, w = this.world;
+    const targets = this.enemies.filter((e) => !e.dead && e.spawnT <= 0.25 && Math.hypot(e.x - P.pos.x, e.z - P.pos.z) < 34);
+    if (!targets.length) return false;
+    let cx = targets[0].x, cz = targets[0].z, bestScore = -1;
+    for (const e of targets) {
+      let s = 0;
+      for (const o of targets) if (o !== e && Math.hypot(o.x - e.x, o.z - e.z) <= P.bhRadius) s++;
+      if (s > bestScore) { bestScore = s; cx = e.x; cz = e.z; }
+    }
+    if (!this._bhGeo) {
+      this._bhGeo = new THREE.SphereGeometry(0.5, 16, 12);
+      this._bhMat = new THREE.MeshBasicMaterial({ color: 0x12061f });
+      this._bhRingGeo = new THREE.TorusGeometry(1.1, 0.055, 6, 28);
+      this._bhRingMat = new THREE.MeshBasicMaterial({ color: 0xc07bff, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false });
+    }
+    const grp = new THREE.Group();
+    const core = new THREE.Mesh(this._bhGeo, this._bhMat);
+    grp.add(core);
+    const rings = [];
+    for (let i = 0; i < 2; i++) {
+      const r = new THREE.Mesh(this._bhRingGeo, this._bhRingMat);
+      r.rotation.x = Math.PI / 2 + i * 0.7;
+      r.rotation.z = i * 1.1;
+      grp.add(r);
+      rings.push(r);
+    }
+    grp.position.set(cx, 1.15, cz);
+    w.scene.add(grp);
+    this._bhs.push({ x: cx, z: cz, y: 1.15, r: P.bhRadius, t: P.bhDur, dur: P.bhDur, tick: 0.12, grp, core, rings, spin: 0 });
+    G.shake = Math.max(G.shake, 0.18);
+    sfx('blackhole');
+    return true;
+  }
+
+  _updateBlackholes(dt) {
+    const P = this.P, w = this.world;
+    for (let i = this._bhs.length - 1; i >= 0; i--) {
+      const b = this._bhs[i];
+      b.t -= dt;
+      b.spin += dt;
+      const k = Math.max(0, Math.min(1, b.t / Math.min(0.5, b.dur)));
+      const sc = (0.6 + 0.4 * Math.min(1, (b.dur - b.t) * 5)) * (0.9 + 0.1 * Math.sin(b.spin * 9));
+      b.grp.scale.setScalar(Math.max(0.01, sc * k));
+      b.grp.position.set(b.x, b.y, b.z);
+      b.core.rotation.y += dt * 2.4;
+      for (let j = 0; j < b.rings.length; j++) { b.rings[j].rotation.z += dt * (2.2 + j * 1.3); b.rings[j].scale.setScalar(1 + 0.12 * Math.sin(b.spin * 6 + j)); }
+      // 旋入粒子
+      if (Math.random() < dt * 26) {
+        const a = Math.random() * Math.PI * 2, rr = b.r * (0.6 + Math.random() * 0.7);
+        w.vfx.glow.emit({
+          x: b.x + Math.cos(a) * rr, y: b.y + (Math.random() - 0.5) * 1.4, z: b.z + Math.sin(a) * rr,
+          vx: -Math.cos(a) * 6, vy: 0, vz: -Math.sin(a) * 6,
+          life: 0.3, size0: 0.4, size1: 0.04, color: [0.72, 0.45, 1], alpha: 0.8, drag: 0.6,
+        });
+      }
+      // 吸附
+      const reach = b.r * 1.55;
+      for (const e of this.enemies) {
+        if (e.dead || e.spawnT > 0.25) continue;
+        const dx = b.x - e.x, dz = b.z - e.z;
+        const d = Math.hypot(dx, dz);
+        if (d > reach || d < 0.5) continue;
+        const pull = (e.def.boss ? 0.22 : 1) * 6.2 * (1 - d / reach) * dt;
+        e.x += (dx / d) * pull; e.z += (dz / d) * pull;
+      }
+      b.tick -= dt;
+      if (b.tick <= 0 && b.t > 0) {
+        b.tick = 0.4;
+        const list = this.enemies.slice();
+        for (const e of list) {
+          if (e.dead || e.spawnT > 0.25) continue;
+          if (Math.hypot(e.x - b.x, e.z - b.z) <= b.r + e.radius * 0.5) {
+            this._applyDamage(e, P.bhDmg * P.damageMul, false, e.x, e.def.hover > 0 ? e.def.hover : 1.0, e.z);
+          }
+        }
+      }
+      if (b.t <= 0) {
+        w.vfx.shockwave(b.x, 0.8, b.z, b.r * 1.2, 0xc07bff, 0.4, 0.3);
+        w.vfx.burst(b.x, 1.0, b.z, [0.72, 0.45, 1], 12, 5, 0.42, 0.36);
+        if (b.grp.parent) b.grp.parent.remove(b.grp);
+        this._bhs.splice(i, 1);
+      }
+    }
+  }
+
+  // ---- 浮游灯（常驻）：绕身漂浮的小灯，按射速向射程内最近的怪点射 ----
+  _updateDrones(dt) {
+    const P = this.P, G = this.G, w = this.world;
+    if (!w) return;
+    const on = !!(P.skillLv && P.skillLv.drone) && this.state === STATE.PLAYING;
+    if (!on) {
+      if (this._droneGroup) this._droneGroup.visible = false;
+      return;
+    }
+    if (!this._droneGeo) {
+      this._droneGeo = new THREE.SphereGeometry(0.13, 10, 8);
+      this._droneMat = new THREE.MeshBasicMaterial({ color: 0xfff1a6 });
+      this._droneRingGeo = new THREE.TorusGeometry(0.27, 0.025, 5, 16);
+      this._droneRingMat = new THREE.MeshBasicMaterial({ color: 0xffd35a, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false });
+    }
+    if (!this._droneGroup) {
+      this._droneGroup = new THREE.Group();
+      this._droneGroup.frustumCulled = false;
+    }
+    if (this._droneGroup.parent !== w.scene) w.scene.add(this._droneGroup);
+    this._droneGroup.visible = true;
+    const n = Math.max(1, P.droneCount | 0);
+    while (this._drones.length < n) {
+      const g = new THREE.Group();
+      g.add(new THREE.Mesh(this._droneGeo, this._droneMat));
+      const ring = new THREE.Mesh(this._droneRingGeo, this._droneRingMat);
+      ring.rotation.x = Math.PI / 2;
+      g.add(ring);
+      this._droneGroup.add(g);
+      this._drones.push({ g, ring, cd: Math.random() * 0.5, ph: Math.random() * 6.28 });
+    }
+    for (let i = 0; i < this._drones.length; i++) {
+      const d = this._drones[i];
+      d.g.visible = i < n;
+      if (i >= n) continue;
+      const a = G.time * 1.45 + (i / n) * Math.PI * 2;
+      const dx = P.pos.x + Math.cos(a) * 1.45, dz = P.pos.z + Math.sin(a) * 1.45;
+      const dy = P.pos.y + 1.55 + Math.sin(G.time * 3.1 + d.ph) * 0.14;
+      d.g.position.set(dx, dy, dz);
+      d.g.rotation.y += dt * 1.8;
+      d.cd -= dt;
+      if (d.cd > 0) continue;
+      // 找射程内最近的怪
+      let t = null, bd = P.droneRange;
+      for (const e of this.enemies) {
+        if (e.dead || e.spawnT > 0.25) continue;
+        const di = Math.hypot(e.x - dx, e.z - dz);
+        if (di < bd) { bd = di; t = e; }
+      }
+      if (!t) { d.cd = 0.12; continue; }
+      d.cd = 1 / Math.max(0.2, P.droneRate);
+      const ey = t.def.boss ? 3.4 : (t.def.hover > 0 ? t.def.hover : 1.0);
+      const vx0 = t.x - dx, vy0 = ey - dy, vz0 = t.z - dz;
+      const dl = Math.hypot(vx0, vy0, vz0) || 1;
+      this._spawnBolt(dx, dy, dz, (vx0 / dl) * 24, (vy0 / dl) * 24, (vz0 / dl) * 24, t, P.droneDmg * P.damageMul, { kind: 'drone', life: 1.6 });
+      w.vfx.glow.emit({ x: dx, y: dy, z: dz, vx: 0, vy: 0, vz: 0, life: 0.12, size0: 0.34, size1: 0.04, color: [1, 0.9, 0.55], alpha: 0.9, drag: 1 });
+    }
+  }
+
+  // 延迟打击：天降陨石 / Boss 落雷雨 / Boss 震地
+  _updateDelayed(dt) {
+    const P = this.P, w = this.world;
+    for (let i = this._delayed.length - 1; i >= 0; i--) {
+      const d = this._delayed[i];
+      d.t -= dt;
+      if (d.t > 0) continue;
+      this._delayed.splice(i, 1);
+      if (d.kind === 'meteor') {
+        w.vfx.shockwave(d.x, 0.35, d.z, d.r * 1.3, 0xffb347, 0.42, 0.35);
+        w.vfx.shockwave(d.x, 0.3, d.z, d.r * 0.75, 0xffe0a0, 0.3, 0.2);
+        w.vfx.burst(d.x, 0.6, d.z, [1, 0.62, 0.28], 14, 6, 0.5, 0.5);
+        w.vfx.puff(d.x, 0.5, d.z, [0.2, 0.14, 0.1], 6, 2.2, 1.1);
+        for (let k = 0; k < 10; k++) {
+          const a = (k / 10) * Math.PI * 2;
+          w.vfx.glow.emit({ x: d.x, y: 0.4, z: d.z, vx: Math.cos(a) * 7, vy: 3.2, vz: Math.sin(a) * 7, life: 0.34, size0: 0.55, size1: 0.06, color: [1, 0.68, 0.32], alpha: 0.95, drag: 2.4 });
+        }
+        this.G.shake = Math.max(this.G.shake, 0.3);
+        const list = this.enemies.slice();
+        for (const e of list) {
+          if (e.dead) continue;
+          if (Math.hypot(e.x - d.x, e.z - d.z) <= d.r + e.radius) {
+            this._applyDamage(e, d.dmg * (e.def.boss ? 0.75 : 1), false, e.x, e.def.hover > 0 ? e.def.hover : 1.0, e.z);
+          }
+        }
+      } else {
+        // Boss 技能打击（只伤玩家）：落雷雨 / 震地冲击
+        const big = d.kind === 'bossSlam';
+        w.vfx.shockwave(d.x, 0.3, d.z, d.r * (big ? 1.1 : 0.9), big ? 0xff5a7a : 0xe45cff, big ? 0.55 : 0.4, 0.3);
+        w.vfx.burst(d.x, 0.7, d.z, big ? [1, 0.4, 0.42] : [0.95, 0.4, 1], big ? 16 : 10, 5, 0.46, 0.4);
+        if (big) w.vfx.puff(d.x, 0.4, d.z, [0.2, 0.16, 0.2], 8, 2.6, 1.2);
+        this.G.shake = Math.max(this.G.shake, big ? 0.5 : 0.2);
+        const pd = Math.hypot(P.pos.x - d.x, P.pos.z - d.z);
+        if (pd <= d.r) {
+          const inv = 1 / (pd || 1);
+          this._hurtPlayer(d.dmg, (P.pos.x - d.x) * inv, (P.pos.z - d.z) * inv);
+        }
+      }
+    }
   }
 
   _ensureOrbit() {
@@ -2094,9 +3202,13 @@ export class LostMode {
     if (nAlive >= 1) this._castSkill('missile', false);
     if (nearAny) {
       this._castSkill('volley', false);
+      this._castSkill('meteor', false);
+      this._castSkill('boomerang', false);
       if (P.hp <= P.maxHp * 0.65) this._castSkill('shield', false);
       if (nNova >= 3 && P.hp < P.maxHp * 0.9) this._castSkill('shield', false);
     }
+    if (nAlive >= 2) this._castSkill('chain', false);
+    if (nAlive >= 3) this._castSkill('blackhole', false);
     if (nNova >= 1) this._castSkill('nova', false);
     if (nFreeze >= 3 || nNova >= 2 || bossNear) this._castSkill('freeze', false);
   }
@@ -2104,6 +3216,33 @@ export class LostMode {
   // ---------------------------------------------------------------------------
   // 敌人 AI / 弹幕 / 经验球
   // ---------------------------------------------------------------------------
+  // 被动定时效果：全校广播（每 20s 全屏声波减速 2s）/ 夜读专注满层的感电持续伤害
+  _updatePassiveTimers(dt) {
+    const P = this.P, G = this.G, w = this.world, pl = P.passives || {};
+    if (!w) return;
+    if (pl.broadcast && G.time >= (P.broadcastNext || 0)) {
+      P.broadcastNext = G.time + 20;
+      for (const e of this.enemies) if (!e.dead) e.slowT = G.time + 2;
+      w.vfx.shockwave(P.pos.x, 0.9, P.pos.z, 16, 0xffe08a, 0.6, 0.7);
+      w.vfx.shockwave(P.pos.x, 0.9, P.pos.z, 9, 0xfff4c4, 0.42, 0.4);
+      sfx('warn');
+      this._toast('全校广播 · 敌群减速', 1100);
+    }
+    for (const e of this.enemies.slice()) {
+      if (e.dead || !(e.shockT > 0)) continue;
+      e.shockT -= dt;
+      e.shockTick = (e.shockTick || 0) + dt;
+      if (e.shockTick >= 0.25) {
+        e.shockTick -= 0.25;
+        const ey = e.def.hover > 0 ? e.def.hover : 1.0;
+        w.vfx.burst(e.x, ey, e.z, this._enemyCol(e.type).rgb, 2, 2, 0.18, 0.18);
+        e._noSplash = true;
+        this._applyDamage(e, 8, false, e.x, ey, e.z);
+        e._noSplash = false;
+      }
+    }
+  }
+
   _updateEnemies(dt) {
     const G = this.G, P = this.P, w = this.world;
     if (!w) return;
@@ -2113,21 +3252,37 @@ export class LostMode {
       if (e.dead) { this.enemies.splice(i, 1); continue; }
       const def = e.def;
       e.flash = Math.max(0, e.flash - dt);
+      let spdK = 1;
       if (e.freezeT > 0) {
         e.freezeT -= dt;
         e.wasFrozen = true;
-        e.speed = e.baseSpeed * (e.freezeSlow || 0.06);
+        spdK *= (e.freezeSlow || 0.06);
         if (e.fireCd < 0.35) e.fireCd = 0.35;
         if (e.chargeState !== 0) { e.chargeState = 0; e.chargeT = 0; }
       } else if (e.wasFrozen) {
         e.wasFrozen = false;
-        e.speed = e.baseSpeed;
       }
+      // 全校广播：所有敌人减速 2s；雾中行者：雾边敌人移速 -15%/层
+      if (e.slowT && G.time < e.slowT) spdK *= 0.55;
+      const fwLv = (P.passives && P.passives.fogwalker) || 0;
+      if (fwLv > 0 && this._edgeDist() <= 10) spdK *= Math.max(0.25, 1 - 0.15 * fwLv);
+      e.speed = e.baseSpeed * spdK;
       if (e.spawnT > 0) e.spawnT -= dt;
       const spawning = e.spawnT > 0;
+      const stealthNow = G.time < (P.stealthT || 0);
+      const silenced = !!e.silenceT && G.time < e.silenceT;
       const dx = px - e.x, dz = pz - e.z;
       const dist = Math.hypot(dx, dz) || 1e-4;
       const nx = dx / dist, nz = dz / dist;
+      // 绕障转向：朝玩家的方向在陨石/断墙前偏转（Boss 体型大不绕，硬推）
+      const items = w.obsItems;
+      const hasObs = !!(items && items.length);
+      let ax = nx, az = nz;
+      if (hasObs && !def.boss) {
+        const stv = steerAvoid(items, e.x, e.z, nx, nz, def.radius, 2.8, e.sideSeed);
+        const sl = Math.hypot(stv[0], stv[1]) || 1;
+        ax = stv[0] / sl; az = stv[1] / sl;
+      }
       const targetYaw = Math.atan2(-dx, -dz);
       let dyaw = targetYaw - e.root.rotation.y;
       while (dyaw > Math.PI) dyaw -= Math.PI * 2;
@@ -2135,7 +3290,10 @@ export class LostMode {
       e.root.rotation.y += dyaw * Math.min(1, dt * 8);
 
       let moving = false;
-      if (def.boss) {
+      if (stealthNow) {
+        // 雾中隐匿：敌人丢失目标，原地不动也不攻击
+        moving = false;
+      } else if (def.boss) {
         let mvx = 0, mvz = 0;
         if (dist > 13) { mvx = nx; mvz = nz; }
         else if (dist < 8) { mvx = -nx; mvz = -nz; }
@@ -2151,7 +3309,7 @@ export class LostMode {
             G.shake = Math.max(G.shake, 0.5);
           }
           e.ringCd -= dt;
-          if (e.ringCd <= 0) {
+          if (e.ringCd <= 0 && !silenced) {
             const n = e.enraged ? 16 : 12;
             const spd = e.enraged ? 10.6 : 9.2;
             const baseA = Math.random() * Math.PI * 2;
@@ -2164,20 +3322,54 @@ export class LostMode {
             e.ringCd = e.enraged ? 1.75 : 2.6;
           }
           e.summonCd -= dt;
-          if (e.summonCd <= 0) {
+          if (e.summonCd <= 0 && !silenced) {
             for (let k = 0; k < 4; k++) {
               const a = Math.random() * Math.PI * 2;
               const [sx, sz] = this._clampToZone(e.x + Math.cos(a) * 4.5, e.z + Math.sin(a) * 4.5, 2.5);
-              this._spawnEnemy('wisp', sx, sz, { spawnT: 0.4 });
-              w.vfx.puff(sx, 0.8, sz, [0.16, 0.22, 0.3], 4, 1.2, 0.7);
+              this._spawnEnemy('wisp', sx, sz, { spawnT: 0.7 });
+              w.vfx.puff(sx, 0.5, sz, [0.16, 0.22, 0.3], 3, 1.0, 0.6);
             }
-            e.summonCd = 9;
+            e.summonCd = e.enraged ? 7.5 : 9.5;
+          }
+          // 扇形弹幕：朝玩家扇面连射（左右能横移躲开）
+          e.fanCd -= dt;
+          if (e.fanCd <= 0 && !silenced) {
+            const n = e.enraged ? 9 : 7, arc = e.enraged ? 0.6 : 0.48, spd = e.enraged ? 13 : 11;
+            const baseA = Math.atan2(nz, nx);
+            for (let k = 0; k < n; k++) {
+              const a = baseA + (k / (n - 1) - 0.5) * arc * 2;
+              this._fireEnemyProj(e.x, 1.45, e.z, Math.cos(a) * spd, 0, Math.sin(a) * spd, 0xff6a8a, 8);
+            }
+            w.vfx.burst(e.x, 1.45, e.z, [1, 0.42, 0.56], 8, 4, 0.34, 0.3);
+            sfx('warn');
+            e.fanCd = e.enraged ? 2.7 : 3.9;
+          }
+          // 落雷雨：在玩家周围点名落点（地面先出红圈，1.15 秒后炸）
+          e.rainCd -= dt;
+          if (e.rainCd <= 0 && !silenced) {
+            const n = e.enraged ? 6 : 4;
+            for (let k = 0; k < n; k++) {
+              const a = Math.random() * Math.PI * 2, d = k === 0 ? 0 : rand(1.5, 5.5);
+              const tx = P.pos.x + Math.cos(a) * d, tz = P.pos.z + Math.sin(a) * d;
+              w.vfx.spawnMark(tx, tz, 1.15, 2.3, 0xff5a7a);
+              this._delayed.push({ kind: 'bossRain', t: 1.15, x: tx, z: tz, r: 2.6, dmg: e.enraged ? 16 : 12 });
+            }
+            sfx('boss');
+            e.rainCd = e.enraged ? 5.2 : 7.5;
+          }
+          // 震地冲击：原地蓄力 0.75 秒后 8m 冲击波（跑出红圈可躲）
+          e.slamCd -= dt;
+          if (e.slamCd <= 0 && dist < 20 && !silenced) {
+            w.vfx.spawnMark(e.x, e.z, 0.75, 8, 0xff5a7a);
+            this._delayed.push({ kind: 'bossSlam', t: 0.75, x: e.x, z: e.z, r: 8, dmg: e.enraged ? 22 : 18 });
+            sfx('warn');
+            e.slamCd = e.enraged ? 5.6 : 7.6;
           }
         }
       } else if (def.ranged) {
         let mvx = 0, mvz = 0;
-        if (dist > def.keep + 1.5) { mvx += nx; mvz += nz; }
-        else if (dist < def.keep - 2.5) { mvx -= nx; mvz -= nz; }
+        if (dist > def.keep + 1.5) { mvx += ax; mvz += az; }
+        else if (dist < def.keep - 2.5) { mvx -= ax; mvz -= az; }
         const st = Math.sin(G.time * 1.5 + e.phase);
         mvx += -nz * st * 0.75; mvz += nx * st * 0.75;
         const ml = Math.hypot(mvx, mvz) || 1;
@@ -2186,20 +3378,59 @@ export class LostMode {
         moving = true;
         if (!spawning) {
           e.fireCd -= dt;
-          if (e.fireCd <= 0 && dist < 34) {
+          if (e.fireCd <= 0 && dist < 34 && !silenced) {
             const spd = def.projSpeed;
-            this._fireEnemyProj(e.x, def.hover, e.z, nx * spd, 0, nz * spd, 0xffa25a, def.projDmg);
-            w.vfx.burst(e.x, def.hover, e.z, [1, 0.6, 0.32], 4, 2.4, 0.3, 0.28);
+            const eraser = e.type === 'eraser';
+            const col = eraser ? 0xff7ac8 : 0xffa25a;
+            const burst = Math.max(1, (def.burst | 0) || 1);
+            const baseA = Math.atan2(nz, nx);
+            const arc = def.burstArc || 0.22;
+            for (let k = 0; k < burst; k++) {
+              const a = baseA + (burst > 1 ? (k - (burst - 1) / 2) * arc : 0);   // 三连射：中 + 左右偏角
+              this._fireEnemyProj(e.x, def.hover, e.z, Math.cos(a) * spd, 0, Math.sin(a) * spd, col, def.projDmg);
+            }
+            w.vfx.burst(e.x, def.hover, e.z, eraser ? [1, 0.48, 0.78] : [1, 0.6, 0.32], 4, 2.4, 0.3, 0.28);
             e.fireCd = def.fireCd * (0.8 + Math.random() * 0.4);
+          }
+        }
+      } else if (def.lunge) {
+        // 扫帚怪：蓄力 0.26 秒（红圈起手）后短距冲刺，冲完硬直
+        if (e.chargeState === 0) {
+          if (!spawning && dist > def.meleeRange) {
+            e.x += ax * e.speed * dt; e.z += az * e.speed * dt; moving = true;
+          }
+          e.lungeCd -= dt; e.atkCd -= dt;
+          if (!spawning && !silenced && e.lungeCd <= 0 && dist < def.lungeRange && dist > 2.0) {
+            e.chargeState = 1; e.chargeT = 0.26;
+            w.vfx.shockwave(e.x, 0.25, e.z, 1.2, 0xff6a7a, 0.26, 0.3);
+          } else if (!spawning && dist <= def.meleeRange + 0.2 && e.atkCd <= 0) {
+            this._hurtPlayer(def.dmg, nx, nz);
+            e.atkCd = def.attackCd;
+          }
+        } else if (e.chargeState === 1) {
+          e.chargeT -= dt;
+          e.chargeDx = nx; e.chargeDz = nz;
+          if (e.chargeT <= 0) { e.chargeState = 2; e.chargeT = def.lungeTime; }
+        } else {
+          e.chargeT -= dt;
+          e.x += e.chargeDx * def.lungeSpeed * dt;
+          e.z += e.chargeDz * def.lungeSpeed * dt;
+          moving = true;
+          if (dist <= def.meleeRange + 0.35) {
+            this._hurtPlayer(def.dmg + 2, e.chargeDx, e.chargeDz);
+            w.vfx.burst(e.x, 0.8, e.z, [1, 0.5, 0.55], 6, 3, 0.32, 0.3);
+            e.chargeState = 0; e.lungeCd = def.lungeCd;
+          } else if (e.chargeT <= 0) {
+            e.chargeState = 0; e.lungeCd = def.lungeCd;
           }
         }
       } else if (def.charge) {
         if (e.chargeState === 0) {
           if (dist > def.radius + 0.6) {
-            e.x += nx * e.speed * dt; e.z += nz * e.speed * dt; moving = true;
+            e.x += ax * e.speed * dt; e.z += az * e.speed * dt; moving = true;
           }
           e.chargeCd -= dt; e.atkCd -= dt;
-          if (!spawning && e.chargeCd <= 0 && dist < def.chargeRange && dist > 4) {
+          if (!spawning && !silenced && e.chargeCd <= 0 && dist < def.chargeRange && dist > 4) {
             e.chargeState = 1; e.chargeT = 0.5;
             w.vfx.shockwave(e.x, 0.25, e.z, 1.6, 0xffcf5a, 0.32, 0.3);
           } else if (!spawning && dist < def.radius + 0.9 && e.atkCd <= 0) {
@@ -2225,7 +3456,7 @@ export class LostMode {
         }
       } else {
         if (dist > def.meleeRange) {
-          e.x += nx * e.speed * dt; e.z += nz * e.speed * dt; moving = true;
+          e.x += ax * e.speed * dt; e.z += az * e.speed * dt; moving = true;
         }
         e.atkCd -= dt;
         if (!spawning && dist <= def.meleeRange + 0.25 && e.atkCd <= 0) {
@@ -2235,6 +3466,21 @@ export class LostMode {
         }
       }
 
+      // 障碍推挤（把怪从陨石/断墙里顶出来；冲刺撞墙则被打断）
+      if (hasObs) {
+        const ob = this._obsOut;
+        obsResolve(items, e.x, e.z, def.radius * 0.92, ob);
+        if (ob[2]) {
+          e.x = ob[0]; e.z = ob[1];
+          if (e.chargeState === 2) {
+            e.chargeState = 0; e.chargeT = 0;
+            const cdv = def.chargeCd || def.lungeCd || 3.4;
+            if (def.charge) e.chargeCd = cdv * 1.15;
+            if (def.lunge) e.lungeCd = cdv * 1.15;
+            w.vfx.burst(e.x, 0.8, e.z, [0.8, 0.82, 0.86], 5, 2.4, 0.3, 0.26);
+          }
+        }
+      }
       [e.x, e.z] = this._clampToZone(e.x, e.z, 1.4);
       let k = 1;
       if (e.spawnT > 0) {
@@ -2243,7 +3489,7 @@ export class LostMode {
       }
       e.root.scale.setScalar(e.scale * k * (1 + e.flash * 0.85));
       e.root.position.set(e.x, 0, e.z);
-      animateMonster(e.mon, G.time, dt, moving, def.charge && e.chargeState === 2 ? 1 : 0);
+      animateMonster(e.mon, G.time, dt, moving, (def.charge || def.lunge) && e.chargeState === 2 ? 1 : 0);
     }
 
     // 简单分离：避免怪叠成一只（Boss 不被推）
@@ -2300,9 +3546,20 @@ export class LostMode {
     const py = P.pos.y + 0.55;
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
+      const ox0 = p.x, oz0 = p.z;
       p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
       p.life -= dt;
       p.mesh.position.set(p.x, p.y, p.z);
+      // 怪的弹幕同样会被陨石/断墙挡住（高于障碍顶的飞过除外）
+      const obsIt = this.world.obsItems;
+      if (obsIt && obsIt.length) {
+        const o = obsLineBlocked(obsIt, ox0, oz0, p.x, p.z, 0.04);
+        if (o && p.y < o.h + 0.1) {
+          this.world.vfx.burst(p.x, p.y, p.z, [0.8, 0.82, 0.86], 4, 2.2, 0.24, 0.2);
+          this._releaseProj(i);
+          continue;
+        }
+      }
       const s = 1 + Math.sin(G.time * 12 + p.phase) * 0.18;
       p.mesh.scale.setScalar(s);
       const dx = P.pos.x - p.x, dz = P.pos.z - p.z;
@@ -2359,7 +3616,7 @@ export class LostMode {
       if (o.age > 0.28) {
         const dx = tx - o.x, dy = ty - o.y, dz = tz - o.z;
         const d = Math.hypot(dx, dz) || 1e-4;
-        if (o.pull || d < P.magnet) {
+        if (o.pull || d < P.magnet || ((P.passives && P.passives.magnetp) || 0) >= 5) {
           o.pull = true;
           const sp = 10 + Math.min(14, o.age * 3);
           const dl = Math.hypot(dx, dy, dz) || 1e-4;
@@ -2369,11 +3626,12 @@ export class LostMode {
           o.vz += ((dz / dl) * sp - o.vz) * iv;
           o.x += o.vx * dt; o.y += o.vy * dt; o.z += o.vz * dt;
           if (Math.hypot(dx, dy, dz) < 1.05 || d < 0.85) {
+            P.pickupBuffT = G.time + 1;       // 磁吸体质：拾取后 1s 移速加成
             this._addXp(o.val);
             if (G.time - G.lastPickupSfx > 0.06) {
               G.lastPickupSfx = G.time;
               sfx('pickup');
-              if (this.world) this.world.vfx.burst(o.x, o.y, o.z, [0.5, 0.95, 1], 4, 2, 0.26, 0.24);
+              if (this.world) this.world.vfx.burst(o.x, o.y, o.z, [1, 0.84, 0.36], 4, 2, 0.26, 0.24);
             }
             this._releaseOrb(i);
             if (this.state !== STATE.PLAYING) return;
@@ -2400,17 +3658,90 @@ export class LostMode {
   // ---------------------------------------------------------------------------
   _updatePlayer(dt) {
     const G = this.G, P = this.P, w = this.world;
+    const pl = (id) => (P.passives && P.passives[id]) || 0;
     P.hurtIframe = Math.max(0, P.hurtIframe - dt);
-    if (P.regen > 0) {
-      P.hp = Math.min(P.maxHp, P.hp + P.regen * dt);
+    const Z = w.zone;
+    const edgeNow = Z.r - Math.hypot(P.pos.x - Z.x, P.pos.z - Z.z);   // 距边界剩余米数
+    const fogEdge = edgeNow <= 10;      // 雾边（雾中行者 / 雾散回响 / 雾里看花）
+    const lowHp = P.hp < P.maxHp * 0.40;
+    const idleT = G.time - P.lastHurtT;
+    // 雾散回响：离开雾边时回复 5%/层 生命（10s CD；满 5 层翻倍并解除受击硬直）
+    if (P.inFogEdge && !fogEdge && pl('echo') && G.time >= (P.echoCd || 0)) {
+      P.echoCd = G.time + 10;
+      const ev = pl('echo');
+      const heal = P.maxHp * 0.05 * ev * (ev >= 5 ? 2 : 1) * P.healMul;
+      P.hp = Math.min(P.maxHp, P.hp + heal);
+      if (ev >= 5) P.hurtIframe = Math.max(P.hurtIframe, 0.6);
+      w.vfx.shockwave(P.pos.x, 0.9, P.pos.z, 3.2, 0x8ef6ff, 0.35, 0.45);
+      this._updateHpHud();
     }
-    const keys = this.keys, joy = this.joy;
-    let f = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0) - joy.y;
-    let st = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0) + joy.x;
+    P.inFogEdge = fogEdge;
+    // 雾墙穿行：贴上边界雾墙触发 2s 加速 + 下一发增伤（2.5s CD）；满 5 层附带 2s 护盾
+    if (pl('wallpass') && edgeNow <= 1.2 && G.time >= (P.wallCd || 0)) {
+      P.wallCd = G.time + 2.5;
+      P.wallT = G.time + 2;
+      P.wallNext = 1;
+      if (pl('wallpass') >= 5) {
+        P.shield = Math.max(P.shield || 0, 20); P.shieldMax = Math.max(P.shieldMax || 0, 20);
+        P.shieldT = Math.max(P.shieldT || 0, 2);
+        this._updateHpHud();
+      }
+      w.vfx.shockwave(P.pos.x, 0.7, P.pos.z, 2.4, 0x7de8ff, 0.3, 0.4);
+    }
+    // 雾中行者满层：雾边静止 1s → 隐身 2s（攻击 / 受击破除）
+    if (pl('fogwalker') >= 5 && fogEdge) {
+      if (Math.hypot(P.pos.vx, P.pos.vz) < 0.6) P.stillT = (P.stillT || 0) + dt; else P.stillT = 0;
+      if (P.stillT >= 1 && G.time >= (P.stealthT || 0)) {
+        P.stealthT = G.time + 2; P.stillT = 0;
+        this._toast('雾中隐匿', 800);
+      }
+    } else P.stillT = 0;
+    // ---- 被动：动态倍率（每帧按当前血量 / 雾边 / 状态重算）----
+    let spdMul = 1;
+    if (pl('morning')) {
+      spdMul += 0.06 * pl('morning');
+      if (idleT >= 3) spdMul += pl('morning') >= 5 ? 0.30 : 0.15;
+    }
+    if (pl('rush') && lowHp) spdMul += 0.10 * pl('rush');
+    if (pl('fogwalker') && fogEdge) spdMul += 0.10 * pl('fogwalker');
+    if (pl('magnetp') && G.time < (P.pickupBuffT || 0)) spdMul += 0.05 * pl('magnetp');
+    if (pl('wallpass') && G.time < (P.wallT || 0)) spdMul += 0.20;
+    P.speed = P.baseSpeed * spdMul;
+    let dmgMul = P.baseDmgMul;
+    if (pl('rush') && lowHp) dmgMul *= 1 + 0.25 * pl('rush');
+    if (pl('fogcrit') && fogEdge) dmgMul *= 1 + 0.10 * pl('fogcrit');
+    P.damageMul = dmgMul;
+    P.critChance = P.baseCritChance + (pl('fogcrit') >= 5 && fogEdge ? 0.15 : 0);
+    P.fireRate = P.baseFireRate * (G.time < (P.nightReadT || 0) ? 1 + 0.05 * pl('nightread') : 1);
+    // 考前突击满层：低血时获得 2s 无敌（45s CD）
+    if (pl('rush') >= 5 && lowHp && G.time >= (P.rushInvulnCd || 0)) {
+      P.rushInvulnCd = G.time + 45;
+      P.rushInvulnT = G.time + 2;
+      this._toast('考前突击 · 无敌 2s', 900);
+    }
+    // 脱战回血：连续 5 秒没再受击 → 每秒回 PLAYER_DEF.regenRate（再叠加"缓慢再生"强化的 P.regen）
+    const regenOn = P.hp < P.maxHp - 0.001 && idleT >= PLAYER_DEF.regenDelay;
+    if (regenOn && !this._regenOn) sfx('regen');
+    this._regenOn = regenOn;
+    const regenRate = (regenOn ? PLAYER_DEF.regenRate * P.healMul : 0) + (P.regen > 0 ? P.regen : 0);
+    if (regenRate > 0 && P.hp < P.maxHp) P.hp = Math.min(P.maxHp, P.hp + regenRate * dt);
+    // 路灯导航：贴靠边界光幕（距边界 3m 内）定期回血（满 5 层每秒 1%，否则每 2 秒 1%）
+    if (pl('lamp') && edgeNow <= 3) {
+      P.lampHealAcc = (P.lampHealAcc || 0) + dt;
+      const step = pl('lamp') >= 5 ? 1 : 2;
+      if (P.lampHealAcc >= step) {
+        P.lampHealAcc -= step;
+        P.hp = Math.min(P.maxHp, P.hp + P.maxHp * 0.01 * pl('lamp') * P.healMul);
+      }
+    } else P.lampHealAcc = 0;
+
+    const keys = this.keys, joy = this.joy, K = this.cfg.keys;
+    let f = (keys.has(K.up) ? 1 : 0) - (keys.has(K.down) ? 1 : 0) - joy.y;
+    let st = (keys.has(K.right) ? 1 : 0) - (keys.has(K.left) ? 1 : 0) + joy.x;
     f = clamp(f, -1, 1); st = clamp(st, -1, 1);
     const len = Math.hypot(f, st);
     if (len > 1) { f /= len; st /= len; }
-    const sprint = keys.has('ShiftLeft') || keys.has('ShiftRight');
+    const sprint = keys.has(K.sprint) || (K.sprint !== 'ShiftRight' && keys.has('ShiftRight'));
     const sp = P.speed * (sprint ? PLAYER_DEF.sprint : 1);
     const sinY = Math.sin(P.yaw), cosY = Math.cos(P.yaw);
     const dvx = (f * -sinY + st * cosY) * sp;
@@ -2426,11 +3757,34 @@ export class LostMode {
       gravity: -24, floorY: 0, restitution: 0.02, friction: 1,
     });
 
-    // 雾墙边界（圆形）
-    const Z = w.zone;
+    // 末日障碍推挤（陨石 / 断墙 / 断柱是胶囊体，圆球从侧面滑动绕开）
+    if (w.obsItems && w.obsItems.length) {
+      const oo = this._obsOut;
+      obsResolve(w.obsItems, P.pos.x, P.pos.z, PLAYER_DEF.radius, oo);
+      if (oo[2]) {
+        P.pos.x = oo[0]; P.pos.z = oo[1];
+        const vn = P.pos.vx * oo[3] + P.pos.vz * oo[4];
+        if (vn < 0) { P.pos.vx -= vn * oo[3]; P.pos.vz -= vn * oo[4]; }
+      }
+    }
+
+    // 雾墙边界（圆形）+ 靠近时显形的全息边界墙
     const bx = P.pos.x - Z.x, bz = P.pos.z - Z.z;
     const bd = Math.hypot(bx, bz) || 1e-6;
     const lim = Z.r - 0.6;
+    if (w.holo) {
+      const edge = Z.r - bd;                       // 距边界还剩多少米
+      const hk = clamp(1 - edge / 13, 0, 1);       // 13m 外完全看不见 → 贴边时亮起
+      const hm = w.holo.material;
+      if (hk > 0.01) {
+        w.holo.visible = true;
+        hm.opacity = (0.08 + 0.5 * hk) * (0.82 + 0.18 * Math.sin(G.time * 5.2));
+        if (this._holoTex) this._holoTex.offset.y = (G.time * 0.32) % 1;
+        this._holoTex && (this._holoTex.offset.x = Math.sin(G.time * 0.6) * 0.02);
+      } else if (w.holo.visible) {
+        w.holo.visible = false;
+      }
+    }
     if (bd > lim) {
       const k = lim / bd;
       P.pos.x = Z.x + bx * k;
@@ -2517,18 +3871,55 @@ export class LostMode {
   // ---------------------------------------------------------------------------
   // 成长 / 升级三选一
   // ---------------------------------------------------------------------------
+  // 被动栏：按持有顺序显示图标 + 层数（满层高亮）；每帧只比对签名，变更才重建 DOM
+  _buildPassiveBar() {
+    const ui = this.ui, P = this.P;
+    if (!ui || !ui.passBar) return;
+    const ps = P.passives || {};
+    const ids = Object.keys(ps).filter((k) => ps[k] > 0);
+    const sig = ids.map((k) => k + ps[k] + (PASSIVES_BY_ID[k] ? PASSIVES_BY_ID[k].max : 0)).join(',');
+    if (sig === this._passSig) return;
+    this._passSig = sig;
+    const bar = ui.passBar;
+    bar.innerHTML = '';
+    for (const id of ids) {
+      const p = PASSIVES_BY_ID[id];
+      if (!p) continue;
+      const lv = ps[id];
+      const el = h('div', 'lv-pass r' + p.rarity + (lv >= p.max ? ' is-full' : ''));
+      el.title = p.name + ' Lv.' + lv + '/' + p.max + '：' + p.desc + (p.full ? ' · ' + p.full : '');
+      el.appendChild(h('b', '', '', p.icon));
+      el.appendChild(h('i', '', '', lv + (lv >= p.max ? '★' : '')));
+      bar.appendChild(el);
+    }
+    if (ids.length) bar.appendChild(h('div', 'lv-passmore', '', '被动 ' + ids.length + '/' + MAX_PASSIVE_SLOTS));
+  }
+
   _recomputeStats() {
     const P = this.P, s = P.stacks;
-    P.maxHp = PLAYER_DEF.maxHp + (s.hp || 0) * 30;
-    P.speed = PLAYER_DEF.speed * (1 + 0.12 * (s.speed || 0));
-    P.damageMul = 1 + 0.25 * (s.dmg || 0);
-    P.fireRate = PLAYER_DEF.fireRate * (1 + 0.22 * (s.rate || 0));
-    P.critChance = PLAYER_DEF.critChance + 0.12 * (s.crit || 0);
-    P.critMult = PLAYER_DEF.critMult + 0.3 * (s.crit || 0);
+    const ps = P.passives || (P.passives = {});
+    const pl = (id) => ps[id] || 0;
+    let maxHp = PLAYER_DEF.maxHp + (s.hp || 0) * 30;
+    maxHp *= 1 + 0.10 * pl('fit');                 // 体测达标：最大生命 +10%/层
+    if (pl('hospitalvip')) maxHp *= 0.90;          // 校医院VIP：最大生命 -10%
+    P.maxHp = Math.round(maxHp);
+    // 动态倍率（低血 / 雾边 / 脱战等）每帧在 _updatePlayer 里叠到 P.speed / P.damageMul / P.critChance
+    P.baseSpeed = PLAYER_DEF.speed * (1 + 0.12 * (s.speed || 0));
+    P.speed = P.baseSpeed;
+    const gw = pl('groupwork');
+    P.baseDmgMul = (1 + 0.25 * (s.dmg || 0)) * (pl('curse') ? 1.30 : 1)
+      * (gw && P.skillLv && P.skillLv.drone ? 1 + 0.08 * gw : 1);
+    P.damageMul = P.baseDmgMul;
+    P.baseFireRate = PLAYER_DEF.fireRate * (1 + 0.22 * (s.rate || 0));
+    P.fireRate = P.baseFireRate;
+    P.baseCritChance = PLAYER_DEF.critChance + 0.12 * (s.crit || 0) + 0.05 * pl('nightread');
+    P.critChance = P.baseCritChance;
+    P.critMult = PLAYER_DEF.critMult + 0.3 * (s.crit || 0) + (pl('nightowl') >= 5 ? 0.30 : 0);
     P.bullets = PLAYER_DEF.bullets + 2 * (s.multi || 0);
     P.pierce = PLAYER_DEF.pierce + (s.pierce || 0);
-    P.magnet = PLAYER_DEF.magnet + 2.5 * (s.magnet || 0);
-    P.xpMult = 1 + 0.25 * (s.xp || 0);
+    P.magnet = (PLAYER_DEF.magnet + 2.5 * (s.magnet || 0)) * (1 + 0.15 * pl('magnetp'));
+    P.xpMult = (1 + 0.25 * (s.xp || 0)) * (pl('curse') ? 0.85 : 1) * (pl('magnetp') >= 5 ? 1.10 : 1);
+    P.healMul = pl('hospitalvip') ? 1.5 : 1;
     // ---- 技能数值：按技能等级成长（skillLv=0 未学；Lv.1 为配置基础值，每升 1 级按公式加强）----
     const slv = (id) => (P.skillLv && P.skillLv[id]) || 0;
     const sup = (id) => Math.max(0, slv(id) - 1);
@@ -2558,9 +3949,44 @@ export class LostMode {
     P.thunderCount = PLAYER_DEF.thunderCount + 1 * sup('thunder');
     P.thunderDmg = PLAYER_DEF.thunderDmg + 10 * sup('thunder');
     P.skillCd.thunder = PLAYER_DEF.thunderCd * Math.pow(0.95, sup('thunder'));
-    P.regen = 1.5 * (s.regen || 0);
-    P.killHeal = 3 * (s.heal || 0);
+    P.chainCount = PLAYER_DEF.chainCount + 1 * sup('chain');
+    P.chainDmg = PLAYER_DEF.chainDmg + 6 * sup('chain');
+    P.chainRange = PLAYER_DEF.chainRange + 0.5 * sup('chain');
+    P.skillCd.chain = PLAYER_DEF.chainCd * Math.pow(0.94, sup('chain'));
+    P.meteorCount = PLAYER_DEF.meteorCount + Math.floor(sup('meteor') / 2);
+    P.meteorDmg = PLAYER_DEF.meteorDmg + 9 * sup('meteor');
+    P.meteorRadius = PLAYER_DEF.meteorRadius + 0.25 * sup('meteor');
+    P.skillCd.meteor = PLAYER_DEF.meteorCd * Math.pow(0.93, sup('meteor'));
+    P.droneCount = PLAYER_DEF.droneCount + Math.floor(sup('drone') / 2);
+    P.droneDmg = PLAYER_DEF.droneDmg + 3 * sup('drone');
+    P.droneRate = PLAYER_DEF.droneRate * (1 + 0.12 * sup('drone'));
+    P.droneRange = PLAYER_DEF.droneRange + 1.5 * sup('drone');
+    P.boomCount = PLAYER_DEF.boomCount + Math.floor(sup('boomerang') / 2);
+    P.boomDmg = PLAYER_DEF.boomDmg + 6 * sup('boomerang');
+    P.boomRange = PLAYER_DEF.boomRange + 1.5 * sup('boomerang');
+    P.skillCd.boomerang = PLAYER_DEF.boomCd * Math.pow(0.94, sup('boomerang'));
+    P.bhDmg = PLAYER_DEF.bhDmg + 4 * sup('blackhole');
+    P.bhRadius = PLAYER_DEF.bhRadius + 0.5 * sup('blackhole');
+    P.bhDur = PLAYER_DEF.bhDur + 0.3 * sup('blackhole');
+    P.skillCd.blackhole = PLAYER_DEF.bhCd * Math.pow(0.95, sup('blackhole'));
+    P.regen = 1.5 * (s.regen || 0) * P.healMul;
+    P.killHeal = 3 * (s.heal || 0) * P.healMul;
+    // 被动：召唤物数量（小组作业 依赖浮游灯；社团招新满层 +1 台；社团团长各 +1）
+    if (pl('club') >= 5) P.droneCount += 1;
+    if (pl('clubhead')) { P.droneCount += 1; P.orbitCount += 1; }
+    // 复活 / 刷新次数上限（局内余量存在 P.revLeft / P.refreshLeft，由 _chooseCard 增补）
+    P.revMax = pl('retake') ? (pl('retake') >= 3 ? 2 : 1) : 0;
+    P.refreshMax = pl('rep') + (pl('rep') >= 5 ? 1 : 0);
+    if ((P.revLeft || 0) > P.revMax) P.revLeft = P.revMax;
+    if ((P.refreshLeft || 0) > P.refreshMax) P.refreshLeft = P.refreshMax;
     if (P.hp > P.maxHp) P.hp = P.maxHp;
+  }
+
+  // 距边界雾墙还剩多少米（<0 = 已越界；雾边 10m / 光幕 3m / 贴墙 1.2m 判定都用它）
+  _edgeDist() {
+    const w = this.world, P = this.P;
+    if (!w || !w.zone) return 99;
+    return w.zone.r - Math.hypot(P.pos.x - w.zone.x, P.pos.z - w.zone.z);
   }
 
   _openLevelUp() {
@@ -2571,34 +3997,67 @@ export class LostMode {
     this.keys.clear();
     if (document.pointerLockElement) document.exitPointerLock();
     this.ui.luTitle.textContent = '升级 · Lv.' + P.level;
-    // 候选池 = 通用强化 + 技能卡（未学→解锁；已学未满级→强化）
+    this._rollLevelUp();
+    this._showLayer('levelup');
+    sfx('levelup');
+  }
+
+  // 技能等级上限：学霸笔记 +1（可到 Lv.6）
+  _skillMaxLv(sk, P) { return sk.maxLv + (((P.passives && P.passives.notes) || 0) ? 1 : 0); }
+
+  // 抽取并渲染三选一（课代表刷新时复用；升级/刷新都走这里）
+  _rollLevelUp() {
+    const P = this.P;
+    const pl = (id) => (P.passives && P.passives[id]) || 0;
+    // 候选池 = 通用强化 + 被动（占被动槽位，可叠层）+ 技能卡（未学→解锁；已学未满级→强化）
     const cands = [];
     for (const u of UPGRADES) {
       const cur = P.stacks[u.id] || 0;
       if (cur >= u.max) continue;
       cands.push({
-        id: u.id, kind: 'passive', name: u.name, icon: u.icon, rarity: u.rarity, desc: u.desc,
+        id: u.id, kind: 'stat', name: u.name, icon: u.icon, rarity: u.rarity, desc: u.desc,
         cur, max: u.max, prefix: '', tag: cur > 0 ? ('已强化 ' + cur + ' / ' + u.max) : '新强化',
+      });
+    }
+    const ownedPass = Object.keys(P.passives || {}).filter((k) => (P.passives[k] || 0) > 0).length;
+    for (const p of PASSIVES) {
+      const cur = (P.passives && P.passives[p.id]) || 0;
+      if (cur >= p.max) continue;
+      if (cur === 0 && ownedPass >= MAX_PASSIVE_SLOTS) continue;   // 被动槽已满：只出已持有被动的叠层
+      cands.push({
+        id: 'pa:' + p.id, kind: 'passive', passiveId: p.id, name: p.name, icon: p.icon, rarity: p.rarity,
+        desc: p.desc + (p.full ? '。' + p.full : ''), cur, max: p.max,
+        prefix: cur > 0 ? '叠层' : '被动',
+        tag: cur > 0 ? ('已叠 ' + cur + ' / ' + p.max) : ('新被动 · 槽 ' + (ownedPass + 1) + '/' + MAX_PASSIVE_SLOTS),
       });
     }
     for (const sk of SKILLS) {
       const lv0 = P.skillLv[sk.id] || 0;
-      if (lv0 >= sk.maxLv) continue;
+      const maxLv = this._skillMaxLv(sk, P);
+      if (lv0 >= maxLv) continue;
+      if (lv0 === 0 && P.skillOrder.length >= MAX_SKILL_SLOTS) continue;   // 技能槽已满：只出强化，不再解锁新技能
       const rule = SKILL_RULES[sk.id];
       if (lv0 === 0) {
         cands.push({
           id: 'sk:' + sk.id, kind: 'skill', skillId: sk.id, name: sk.name, icon: sk.icon, rarity: sk.rarity || 2,
-          desc: sk.desc + '（' + sk.auto + '）', cur: 0, max: sk.maxLv, prefix: '解锁', tag: '新技能',
+          desc: sk.desc + '（' + sk.auto + '）', cur: 0, max: maxLv, prefix: '解锁', tag: '新技能',
         });
       } else {
         cands.push({
           id: 'sk:' + sk.id, kind: 'skill', skillId: sk.id, name: sk.name, icon: sk.icon, rarity: sk.rarity || 2,
-          desc: rule ? rule.upDesc(lv0 + 1) : sk.desc, cur: lv0, max: sk.maxLv, prefix: '强化',
+          desc: rule ? rule.upDesc(lv0 + 1) : sk.desc, cur: lv0, max: maxLv, prefix: '强化',
           tag: 'Lv.' + lv0 + ' → Lv.' + (lv0 + 1),
         });
       }
     }
-    const weightOf = (u) => (u.rarity === 3 ? 1.5 : u.rarity === 2 ? 2.6 : 4.4);
+    const weightOf = (u) => {
+      let w = u.rarity === 3 ? 1.5 : u.rarity === 2 ? 2.6 : 4.4;
+      // 社团招新：召唤类（浮游灯 / 环绕飞剑）出现概率 +20%/层
+      if (u.kind === 'skill' && (u.skillId === 'drone' || u.skillId === 'orbit') && pl('club')) w *= 1 + 0.2 * pl('club');
+      // 课代表满层：高稀有度权重 +15%
+      if (pl('rep') >= 5 && u.rarity >= 2) w *= 1.15;
+      return w;
+    };
     const picks = [];
     while (picks.length < 3 && cands.length) {
       let total = 0;
@@ -2632,8 +4091,23 @@ export class LostMode {
       card.addEventListener('click', () => this._chooseCard(idx));
       wrap.appendChild(card);
     });
-    this._showLayer('levelup');
-    sfx('levelup');
+    // 课代表：刷新按钮（没学过或次数用完则禁用/隐藏）
+    const ui = this.ui;
+    if (ui.btnRefresh) {
+      const left = P.refreshLeft || 0;
+      ui.btnRefresh.style.display = (P.refreshMax || 0) > 0 ? '' : 'none';
+      ui.btnRefresh.disabled = left <= 0;
+      ui.btnRefresh.textContent = left > 0 ? ('刷新三选一（课代表 · 剩 ' + left + ' 次）') : '刷新次数已用完';
+    }
+  }
+
+  _refreshLevelUp() {
+    if (this.state !== STATE.LEVELUP) return;
+    const P = this.P;
+    if ((P.refreshLeft || 0) <= 0) return;
+    P.refreshLeft--;
+    this._rollLevelUp();
+    sfx('pickup');
   }
 
   _chooseCard(idx) {
@@ -2644,11 +4118,29 @@ export class LostMode {
     if (u.kind === 'skill') {
       const sid = u.skillId, sk = SKILLS_BY_ID[sid];
       const prev = P.skillLv[sid] || 0;
-      P.skillLv[sid] = Math.min(sk.maxLv, prev + 1);
+      const maxLv = this._skillMaxLv(sk, P);
+      if (prev === 0 && P.skillOrder.length >= MAX_SKILL_SLOTS) { this._luChoices = []; return; }
+      P.skillLv[sid] = Math.min(maxLv, prev + 1);
       if (prev === 0) { P.skillOrder.push(sid); P.skillNext[sid] = 0; }
       this._recomputeStats();
       this._buildSkillSlots();
       this._toast((prev === 0 ? '学会技能：' : '技能强化：') + sk.name + ' Lv.' + P.skillLv[sid], 1300);
+    } else if (u.kind === 'passive') {
+      const pid = u.passiveId, pdef = PASSIVES_BY_ID[pid];
+      const prev = (P.passives && P.passives[pid]) || 0;
+      if (prev === 0) {
+        const owned = Object.keys(P.passives || {}).filter((k) => (P.passives[k] || 0) > 0).length;
+        if (owned >= MAX_PASSIVE_SLOTS) { this._luChoices = []; return; }
+      }
+      if (pdef) P.passives[pid] = Math.min(pdef.max, prev + 1);
+      const prevRev = P.revMax || 0, prevRef = P.refreshMax || 0;
+      this._recomputeStats();
+      P.revLeft = (P.revLeft || 0) + Math.max(0, (P.revMax || 0) - prevRev);
+      P.refreshLeft = (P.refreshLeft || 0) + Math.max(0, (P.refreshMax || 0) - prevRef);
+      this._buildPassiveBar();
+      const nowLv = P.passives[pid] || 0;
+      if (pdef && pdef.full && nowLv >= pdef.max) this._toast('被动机变：' + pdef.name + ' 满层！', 1700);
+      else this._toast((prev === 0 ? '获得被动：' : '被动叠层：') + (pdef ? pdef.name : pid) + (nowLv ? ' ' + nowLv + '/' + (pdef ? pdef.max : '?') : ''), 1300);
     } else {
       P.stacks[u.id] = (P.stacks[u.id] || 0) + 1;
       this._recomputeStats();
@@ -2719,7 +4211,7 @@ export class LostMode {
     const dmg = String(Math.round(G.dmgDealt));
     if (dmg !== c.dmg) { c.dmg = dmg; ui.dmgLabel.textContent = dmg; }
     for (const sid of Object.keys(ui.skillSlots)) {
-      if (sid === 'orbit') continue;         // 环绕飞剑常驻，没有冷却读数
+      if (sid === 'orbit' || sid === 'drone') continue;   // 环绕飞剑 / 浮游灯常驻，没有冷却读数
       const slot = ui.skillSlots[sid];
       if (!slot) continue;
       const left = (P.skillNext[sid] || 0) - G.time;
@@ -2792,6 +4284,61 @@ export class LostMode {
       const disp = show ? 'block' : 'none';
       if (ui.lockhint.style.display !== disp) ui.lockhint.style.display = disp;
     }
+    // 脱战回血提示
+    if (ui.regenTag) {
+      const on = P.hp < P.maxHp - 0.5 && (G.time - P.lastHurtT) >= PLAYER_DEF.regenDelay;
+      if (on !== !!this._regenShown) {
+        this._regenShown = on;
+        ui.regenTag.classList.toggle('on', on);
+      }
+      if (on) {
+        const rate = PLAYER_DEF.regenRate + (P.regen || 0);
+        const txt = '回复 +' + (Number.isInteger(rate) ? rate : rate.toFixed(1)) + '/s';
+        if (ui.regenTag.textContent !== txt) ui.regenTag.textContent = txt;
+      }
+    }
+    this._updateRearWarn();
+  }
+
+  // 后方来袭方向指示：屏幕边缘一圈箭头，指向身后/侧后的怪（倒着走也能知道怪从哪边贴上来）
+  _updateRearWarn() {
+    const ui = this.ui, P = this.P, G = this.G, w = this.world;
+    if (!ui.rear) return;
+    if (G.time < (this._rearNext || 0)) return;
+    this._rearNext = G.time + 0.07;
+    const fwdX = -Math.sin(P.yaw), fwdZ = -Math.cos(P.yaw);
+    const rgtX = Math.cos(P.yaw), rgtZ = -Math.sin(P.yaw);
+    const cands = [];
+    if (w && this.state === STATE.PLAYING) {
+      for (const e of this.enemies) {
+        if (e.dead || e.spawnT > 0.2) continue;
+        const dx = e.x - P.pos.x, dz = e.z - P.pos.z;
+        const d = Math.hypot(dx, dz);
+        if (d < 0.9 || d > 27) continue;
+        const fdot = dx * fwdX + dz * fwdZ;
+        const rel = Math.atan2(dx * rgtX + dz * rgtZ, fdot);   // 0=正前，±π=正后
+        if (Math.abs(rel) < 1.85) continue;                     // 约 106° 以内不提示
+        cands.push({ rel, d, boss: !!e.def.boss });
+      }
+    }
+    cands.sort((a, b) => ((b.boss ? 1 : 0) - (a.boss ? 1 : 0)) || (a.d - b.d));
+    while (this._rearPool.length < 4) {
+      const el = h('div', 'lv-rear-i');
+      el.appendChild(h('i'));
+      ui.rear.appendChild(el);
+      this._rearPool.push(el);
+    }
+    const R = Math.min(window.innerWidth, window.innerHeight) * 0.35;
+    for (let i = 0; i < this._rearPool.length; i++) {
+      const el = this._rearPool[i];
+      const c = cands[i];
+      if (!c) { if (el.classList.contains('on')) el.classList.remove('on', 'is-boss', 'is-soft'); continue; }
+      const x = Math.sin(c.rel) * R, y = -Math.cos(c.rel) * R;
+      el.style.transform = 'translate(' + x.toFixed(0) + 'px,' + y.toFixed(0) + 'px) rotate(' + c.rel.toFixed(3) + 'rad)';
+      if (!el.classList.contains('on')) el.classList.add('on');
+      el.classList.toggle('is-boss', c.boss);
+      el.classList.toggle('is-soft', c.d > 17);
+    }
   }
 
   _updateAmbient(dt) {
@@ -2821,7 +4368,7 @@ export class LostMode {
   // ---------------------------------------------------------------------------
   _openEnd(win) {
     const G = this.G, P = this.P, ui = this.ui;
-    if (G.endShown) return;
+    if (G.endShown && this.state === STATE.OVER) return;
     G.endShown = true;
     this.state = STATE.OVER;
     P.shield = 0; P.shieldT = 0;
@@ -2834,16 +4381,19 @@ export class LostMode {
     if (this.world && this.world.weapon) this.world.weapon.group.visible = false;
     this._saveBest(win);
     const Z = this.world ? this.world.zone : DEFAULT_ZONE;
-    ui.endTitle.textContent = win ? '净化成功' : '倒在雾里';
-    ui.endTag.className = 'kui-tag ' + (win ? 'kui-tag--ok' : 'kui-tag--danger');
-    ui.endTag.textContent = win ? '通关' : '阵亡';
-    ui.endSub.textContent = Z.sub + ' · ' + Z.name + (win ? ' 已净化，雾正在退去。' : ' 的雾又浓了一分。');
-    const totalUp = Object.values(P.stacks).reduce((a, b) => a + b, 0);
+    const endless = !!G.endless;
+    ui.endTitle.textContent = endless ? '无尽止步' : (win ? '净化成功' : '倒在雾里');
+    ui.endTag.className = 'kui-tag ' + ((win || endless) ? 'kui-tag--ok' : 'kui-tag--danger');
+    ui.endTag.textContent = endless ? ('无尽 ' + Math.max(0, G.endlessWave || 0) + ' 波') : (win ? '通关' : '阵亡');
+    ui.endSub.textContent = Z.sub + ' · ' + Z.name + (endless
+      ? ' 的无尽征程停在第 ' + (Math.max(0, G.waveIdx) + 1) + ' 波。'
+      : (win ? ' 已净化，雾正在退去。' : ' 的雾又浓了一分。'));
+    const totalUp = Object.values(P.stacks).reduce((a, b) => a + b, 0) + Object.values(P.passives || {}).reduce((a, b) => a + b, 0);
     const rows = [
       ['存活时间', fmtTime(G.time)],
       ['击杀数', String(G.kills)],
       ['最终等级', 'Lv.' + P.level],
-      ['到达波次', (Math.max(0, G.waveIdx) + 1) + ' / ' + WAVES.length],
+      [endless ? '无尽波数' : '到达波次', endless ? ('第 ' + Math.max(0, G.endlessWave || 0) + ' 波') : ((Math.max(0, G.waveIdx) + 1) + ' / ' + WAVES.length)],
       ['造成伤害', String(Math.round(G.dmgDealt))],
       ['强化数量', String(totalUp)],
     ];
@@ -2856,6 +4406,47 @@ export class LostMode {
     }
     this._showLayer('end');
     sfx(win ? 'win' : 'lose');
+  }
+
+  // 十波通关后：询问是否进入无尽模式（先按通关记一次战绩；离开则走正常结算画面）
+  _openEndlessAsk() {
+    const G = this.G, P = this.P, ui = this.ui;
+    if (G.endShown || !this.world) return;
+    G.endShown = true;
+    this.state = STATE.PAUSED;
+    this.mouseFire = false; this.touchFire = false;
+    this.keys.clear();
+    if (document.pointerLockElement) document.exitPointerLock();
+    this._hudShow(false);
+    if (this.world.weapon) this.world.weapon.group.visible = false;
+    this._saveBest(true);
+    const Z = this.world.zone;
+    ui.askSub.textContent = Z.sub + ' · ' + Z.name + ' 十波已全部清空，广播怪倒下了。雾还没退干净——继续往下走就是无尽模式。';
+    ui.askNote.textContent = '无尽模式：波次不封顶，每 5 波一个广播怪（数量与血量随波数抬升），阵亡即结算；成绩会保存到云端。当前 Lv.' + P.level + '，进入后回满生命。';
+    this._showLayer('endlessAsk');
+    sfx('win');
+  }
+
+  _enterEndless() {
+    const G = this.G, P = this.P;
+    if (!this.world) return;
+    G.endless = true;
+    G.endShown = false;
+    G.endTimer = 0;
+    P.hp = P.maxHp;
+    P.godT = G.time + 2;
+    P.lastHurtT = -99;
+    this._updateHpHud();
+    this._blurAll();
+    this._showLayer('');
+    this._hudShow(true);
+    if (this.world.weapon) this.world.weapon.group.visible = true;
+    this.state = STATE.PLAYING;
+    this._lastFrame = performance.now();
+    if (!this.isCoarse) this._lockPointer();
+    this._toast('无尽模式开启', 1600);
+    sfx('boss');
+    this._startWave(WAVES.length);
   }
 
   _clearEntities() {
@@ -2889,6 +4480,20 @@ export class LostMode {
       if (b.mesh.parent) b.mesh.parent.remove(b.mesh);
       this.boltPool.push(b.mesh);
     }
+    // 新技能 / 机制残留清理
+    this._delayed.length = 0;
+    this._lockTarget = null;
+    for (const b of this._booms) { if (b.mesh.parent) b.mesh.parent.remove(b.mesh); }
+    this._booms.length = 0;
+    for (const b of this._bhs) { if (b.grp.parent) b.grp.parent.remove(b.grp); }
+    this._bhs.length = 0;
+    if (this._droneGroup) this._droneGroup.visible = false;
+    if (this.world && this.world.holo) this.world.holo.visible = false;
+    this._regenOn = false;
+    this._regenShown = false;
+    this._rearNext = 0;
+    if (this._rearPool) for (const el of this._rearPool) el.classList.remove('on', 'is-boss', 'is-soft');
+    if (this.ui.regenTag) this.ui.regenTag.classList.remove('on');
     this.G.boss = null;
     this.ui.bossWrap.style.display = 'none';
     this.ui.bossWrap.classList.remove('is-enraged');
@@ -2900,8 +4505,14 @@ export class LostMode {
     this._clearEntities();
     if (this.world && this.world.vfx) this.world.vfx.flush();
     P.stacks = {};
+    P.passives = {};
     P.skillLv = {};
     P.skillOrder = [];
+    P.revLeft = 0; P.fitRevUsed = false; P.refreshLeft = 0; P.refreshMax = 0; P.revMax = 0;
+    P.counterT = 0; P.counterCd = 0; P.counterK = 0; P.rushInvulnT = 0; P.rushInvulnCd = 0;
+    P.godT = 0; P.echoCd = 0; P.echoGuardT = 0; P.wallT = 0; P.wallCd = 0; P.wallNext = 0;
+    P.castBuffT = 0; P.castBuffFrom = ''; P.nightReadT = 0; P.shockNext = 0;
+    P.stealthT = 0; P.stillT = 0; P.inFogEdge = false; P.pickupBuffT = 0; P.lampHealAcc = 0;
     P.level = 1;
     P.xp = 0;
     P.xpNeed = xpNeedFor(1);
@@ -2913,6 +4524,7 @@ export class LostMode {
     P.grounded = false;
     P.yaw = 0; P.pitch = 0;
     P.nextShot = 0; P.nextNova = 0; P.hurtIframe = 0; P.bob = 0;
+    P.lastHurtT = -99;
     for (const k of Object.keys(P.skillNext)) P.skillNext[k] = 0;
     for (const k of Object.keys(P.skillCd)) P.skillCd[k] = 0;
     this._orbitPhase = 0;
@@ -2934,6 +4546,7 @@ export class LostMode {
     }
     G.time = 0; G.kills = 0; G.dmgDealt = 0; G.dmgFlash = 0; G.shake = 0; G.recoil = 0;
     G.waveIdx = -1; G.waveTime = 0; G.waveSpawned = 0; G.waveAcc = 0;
+    G.endless = false; G.endlessWave = 0;
     G.endShown = false; G.endTimer = 0; G.lastWallToast = -9; G.lastPickupSfx = -9;
     G.ambientAcc = 0; G.lookDx = 0; G.lookDy = 0;
     c.time = ''; c.kills = ''; c.skill = ''; c.low = null; c.hp = -1; c.maxHp = -1; c.dmg = '';
@@ -2946,6 +4559,7 @@ export class LostMode {
     ui.hpFill.style.width = '100%';
     ui.xpFill.style.width = '0%';
     this._buildSkillSlots();          // 新一局技能清空 → 技能栏重建为空
+    this._buildPassiveBar();
     this._nextSkillScan = 0;
     ui.bossFill.style.width = '100%';
     ui.timeLabel.textContent = '00:00';
@@ -2977,20 +4591,27 @@ export class LostMode {
       w.timeSky.update(w.zone.time, w.camera);
       this._updateSun(w.camera.position.x, w.camera.position.z);
       if (w.fogWall) w.fogWall.update(dt);
+      if (w.obstacles) w.obstacles.update(this.G.time);
       if (w.vfx) w.vfx.update(dt, this._vfxScale());
     } else if (st === STATE.PLAYING) {
       this._updatePlayer(dt);
       if (this.state === STATE.PLAYING) this._updateWaves(dt);
       if (this.state === STATE.PLAYING) this._updateOrbit(dt);
       if (this.state === STATE.PLAYING) this._updateSkills(dt);
+      if (this.state === STATE.PLAYING) this._updatePassiveTimers(dt);
+      if (this.state === STATE.PLAYING) this._updateDrones(dt);
       if (this.state === STATE.PLAYING) this._updateWeapon(dt);
       if (this.state === STATE.PLAYING) this._updateShooting();
       if (this.state === STATE.PLAYING) this._updateBolts(dt);
+      if (this.state === STATE.PLAYING) this._updateBooms(dt);
+      if (this.state === STATE.PLAYING) this._updateBlackholes(dt);
+      if (this.state === STATE.PLAYING) this._updateDelayed(dt);
       if (this.state === STATE.PLAYING) this._updateEnemies(dt);
       if (this.state === STATE.PLAYING) this._updateProjectiles(dt);
       if (this.state === STATE.PLAYING) this._updateOrbs(dt);
       this._updateDying(dt);
       if (this.state === STATE.PLAYING) { this._updateAmbient(dt); this._updateHud(dt); }
+      if (w.obstacles) w.obstacles.update(this.G.time);
       if (w.fogWall) w.fogWall.update(dt);
       w.timeSky.update(w.zone.time, w.camera);
       this._updateSun(w.camera.position.x, w.camera.position.z);
@@ -3002,7 +4623,7 @@ export class LostMode {
       w.timeSky.update(w.zone.time, w.camera);
       this._updateSun(w.camera.position.x, w.camera.position.z);
       if (w.vfx) w.vfx.update(dt, this._vfxScale());
-      if (this.G.endTimer <= 0 && !this.G.endShown) this._openEnd(true);
+      if (this.G.endTimer <= 0 && !this.G.endShown) this._openEndlessAsk();
     } else {
       // paused / levelup / over：世界冻结，只刷新体积雾/粒子淡出
       if (w.fogWall) w.fogWall.update(dt);

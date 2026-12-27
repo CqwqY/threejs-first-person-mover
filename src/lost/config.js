@@ -1,29 +1,34 @@
 // 落失校园 · 数值与文案配置（纯数据，方便单独调平衡）
 
 // 失落地块（多块可选，每块只取主地图里中心附近的一小片 → 加载轻、雾更浓）。
-// r=可活动半径（雾墙半径 = r+2.5）；loadR=只实例化近处模型的距离；track=是否保留 400m 跑道大件。
+// r=可活动半径（雾墙半径 = r+2.5，边界全息墙在 r 处）；loadR=只实例化近处模型的距离；track=是否保留 400m 跑道大件。
 // ⚠ 坐标全部取自线上主地图 editor-scene.json，改之前先对一遍线上布置。
 export const ZONES = [
   {
     id: 'playground', name: '迷雾操场', sub: '失落地块 01',
-    blurb: '塑胶跑道上的开阔失落地。场地最大、转圜余地足，适合练走位与风筝成群雾尘。',
-    x: 35, z: -52, r: 33, spawnX: 35, spawnZ: -45,
-    time: 0.82, fogColor: 0x152a3c, fogColor2: 0x1c3e52, fogDensity: 0.034, far: 92, loadR: 70, track: true,
+    blurb: '塑胶跑道上的开阔失落地，范围最大。陨石与断墙散布其间，适合绕着障碍风筝成群雾尘。',
+    x: 35, z: -52, r: 46, spawnX: 35, spawnZ: -45,
+    time: 0.82, fogColor: 0x152a3c, fogColor2: 0x1c3e52, fogDensity: 0.027, far: 112, loadR: 96, track: true,
   },
   {
     id: 'plaza', name: '教学楼前', sub: '失落地块 02',
-    blurb: '教学楼南侧的林荫空地，楼影压着雾。试卷怪会从暗处飘出来，回旋空间比操场小一圈。',
-    x: 2, z: 24, r: 25, spawnX: 2, spawnZ: 20,
-    time: 0.86, fogColor: 0x132838, fogColor2: 0x183446, fogDensity: 0.042, far: 84, loadR: 50, track: false,
+    blurb: '教学楼南侧的林荫空地，楼影压着雾。断墙与废墟把场地切成几块，回旋空间比操场小一圈。',
+    x: 2, z: 24, r: 36, spawnX: 2, spawnZ: 20,
+    time: 0.86, fogColor: 0x132838, fogColor2: 0x183446, fogDensity: 0.031, far: 100, loadR: 74, track: false,
   },
   {
     id: 'pine', name: '松林小径', sub: '失落地块 03',
     blurb: '松树夹道的窄林带，雾最浓、场地最窄。贴脸雾尘与冲撞课桌的压迫感拉满。',
-    x: 90, z: 22, r: 24, spawnX: 84, spawnZ: 22,
-    time: 0.9, fogColor: 0x10242e, fogColor2: 0x143240, fogDensity: 0.052, far: 76, loadR: 42, track: false,
+    x: 90, z: 22, r: 34, spawnX: 84, spawnZ: 22,
+    time: 0.9, fogColor: 0x10242e, fogColor2: 0x143240, fogDensity: 0.036, far: 94, loadR: 68, track: false,
   },
 ];
 export const DEFAULT_ZONE = ZONES[0];
+
+// 同时携带的技能上限（1..5 槽位，最多 5 个技能；满了以后升级卡池只出通用强化、被动与已学技能的强化）
+export const MAX_SKILL_SLOTS = 5;
+// 被动槽位：同时持有的不同被动数量上限（被动可继续叠层，已持有的不受槽位限制）
+export const MAX_PASSIVE_SLOTS = 8;
 
 export const PLAYER_DEF = {
   maxHp: 100,
@@ -33,7 +38,7 @@ export const PLAYER_DEF = {
   radius: 0.45,
   eye: 1.2,           // 球心到眼睛的高度差（球心贴地 y=0.45 → 眼高 1.65）
   fireRate: 5.2,      // 发/秒
-  magSize: 12,        // 弹匣容量（打空自动换弹，R 手动换弹）
+  magSize: 20,        // 弹匣容量（打空自动换弹，R 手动换弹）
   reloadTime: 0.95,   // 换弹时长（秒）
   damage: 15,
   range: 58,
@@ -44,6 +49,8 @@ export const PLAYER_DEF = {
   bullets: 1,
   magnet: 4.2,
   xpMult: 1,
+  regenDelay: 5,      // 脱战回血：5 秒没再受击后每秒回 regenRate 点
+  regenRate: 4,
   novaCd: 8,
   novaDmg: 34,
   novaRadius: 6.5,
@@ -72,10 +79,30 @@ export const PLAYER_DEF = {
   thunderSplash: 0.4,
   thunderRadius: 2.8,
   thunderCd: 10,
+  chainCount: 4,       // 连锁电弧：弹跳目标数 / 单次伤害 / 弹跳距离 / 冷却
+  chainDmg: 22,
+  chainRange: 7.5,
+  chainCd: 5.5,
+  meteorCount: 3,      // 天降陨石：每轮颗数 / 伤害 / 爆炸半径 / 冷却
+  meteorDmg: 36,
+  meteorRadius: 2.8,
+  meteorCd: 8.5,
+  droneCount: 1,       // 浮游灯：台数 / 每发伤害 / 射速(发/秒) / 射程
+  droneDmg: 9,
+  droneRate: 1.7,
+  droneRange: 17,
+  boomCount: 2,        // 回旋粉笔：把数 / 伤害 / 投掷距离 / 冷却
+  boomDmg: 24,
+  boomRange: 15,
+  boomCd: 5.2,
+  bhDmg: 14,           // 引力黑洞：每跳伤害 / 半径 / 持续秒数 / 冷却
+  bhRadius: 6.5,
+  bhDur: 3.6,
+  bhCd: 16,
 };
 
 // 技能表：默认一个都没有（P.skillLv 为空），升级三选一抽到「解锁」才学会；
-// 已有技能每次升级可继续强化（效果与属性随等级成长，maxLv 封顶）。键位 1..N 按习得顺序自动分配。
+// 已有技能每次升级可继续强化（效果与属性随等级成长，maxLv 封顶）。键位 1..5 按习得顺序自动分配，最多带 5 个。
 export const SKILLS = [
   { id: 'nova', name: '雾爆', icon: '爆', rarity: 1, maxLv: 5, kind: 'active',
     auto: '自动：有怪贴近时释放', desc: '以自身为中心爆发雾能，范围伤害并击退近身怪。' },
@@ -91,38 +118,67 @@ export const SKILLS = [
     auto: '自动：多只怪贴脸时释放', desc: '冻结周围一定范围内的怪并造成伤害。' },
   { id: 'thunder', name: '惊雷点名', icon: '雷', rarity: 3, maxLv: 5, kind: 'active',
     auto: '自动：场上有 2 只以上怪时释放', desc: '召唤落雷优先劈血最多的怪，落点小范围溅射。' },
+  { id: 'chain', name: '连锁电弧', icon: '链', rarity: 2, maxLv: 5, kind: 'active',
+    auto: '自动：场上有 2 只以上怪时释放', desc: '一道电弧命中最近的怪，并在附近怪之间连锁弹跳。' },
+  { id: 'meteor', name: '天降陨石', icon: '陨', rarity: 3, maxLv: 5, kind: 'active',
+    auto: '自动：场上有怪时释放', desc: '召唤陨石砸向怪群，落点预警后范围爆炸。' },
+  { id: 'drone', name: '浮游灯', icon: '浮', rarity: 2, maxLv: 5, kind: 'drone',
+    auto: '常驻：浮游灯环绕身侧，自动点射最近的怪', desc: '召唤悬浮的雾光灯跟随作战，持续向射程内最近的怪射击。' },
+  { id: 'boomerang', name: '回旋粉笔', icon: '旋', rarity: 2, maxLv: 5, kind: 'active',
+    auto: '自动：场上有怪时抛出', desc: '掷出回旋粉笔，飞出后折返，来回穿透沿途的怪。' },
+  { id: 'blackhole', name: '引力黑洞', icon: '洞', rarity: 3, maxLv: 5, kind: 'active',
+    auto: '自动：场上有 3 只以上怪时释放', desc: '在怪群中心撕开引力井，持续吸附并绞伤范围内的怪。' },
 ];
 export const SKILLS_BY_ID = Object.fromEntries(SKILLS.map((sk) => [sk.id, sk]));
 
 // 怪物表：hp / 速度 / 伤害 / 半径 / 经验 / 模型放大
+// ⚠ 开局难度：第一波只放慢速近战雾尘；远程/冲刺/坦克随波次逐步登场
 export const MONSTERS = {
   wisp: {
-    name: '雾尘', hp: 26, speed: 4.5, dmg: 6, radius: 0.55, xp: 3,
-    meleeRange: 1.25, attackCd: 0.95, scale: 1.0, hover: 1.15,
+    name: '雾尘', hp: 24, speed: 4.2, dmg: 5, radius: 0.55, xp: 3,
+    meleeRange: 1.25, attackCd: 1.0, scale: 1.0, hover: 1.15,
   },
   paper: {
-    name: '试卷怪', hp: 36, speed: 3.6, dmg: 8, radius: 0.62, xp: 5,
-    ranged: true, keep: 11, fireCd: 2.3, projSpeed: 11, projDmg: 8, scale: 1.0, hover: 1.45,
+    name: '试卷怪', hp: 34, speed: 3.4, dmg: 7, radius: 0.62, xp: 5,
+    ranged: true, keep: 11, fireCd: 2.7, projSpeed: 10, projDmg: 7, scale: 1.0, hover: 1.45,
+  },
+  broom: {
+    name: '扫帚怪', hp: 30, speed: 5.2, dmg: 7, radius: 0.5, xp: 4,
+    lunge: true, lungeRange: 7.5, lungeCd: 3.0, lungeSpeed: 12, lungeTime: 0.38,
+    meleeRange: 1.3, attackCd: 0.85, scale: 1.0, hover: 0.95,
+  },
+  eraser: {
+    name: '橡皮怪', hp: 44, speed: 3.1, dmg: 6, radius: 0.6, xp: 6,
+    ranged: true, keep: 9.5, fireCd: 2.6, burst: 3, burstArc: 0.24, projSpeed: 9.5, projDmg: 6, scale: 1.0, hover: 1.15,
   },
   desk: {
-    name: '课桌怪', hp: 115, speed: 2.7, dmg: 15, radius: 1.0, xp: 10,
-    charge: true, chargeRange: 13, chargeCd: 4.2, chargeSpeed: 10.5, chargeTime: 0.9, attackCd: 1.2,
+    name: '课桌怪', hp: 105, speed: 2.6, dmg: 13, radius: 1.0, xp: 10,
+    charge: true, chargeRange: 13, chargeCd: 4.8, chargeSpeed: 10.5, chargeTime: 0.9, attackCd: 1.3,
     scale: 1.0, hover: 0,
   },
+  bucket: {
+    name: '废纸篓怪', hp: 170, speed: 1.9, dmg: 15, radius: 0.95, xp: 12,
+    meleeRange: 1.7, attackCd: 1.5, split: 2, scale: 1.0, hover: 0,
+  },
   boss: {
-    name: '广播怪', hp: 1900, speed: 2.3, dmg: 18, radius: 2.0, xp: 90,
+    name: '广播怪', hp: 2000, speed: 2.3, dmg: 16, radius: 2.0, xp: 90,
     boss: true, scale: 1.0, hover: 4.1,
   },
 };
 
-// 波次：6 波，最后一波 Boss
+// 波次：10 波。第 10 波最终 Boss「广播怪」；打完 10 波后可选择进入无尽模式（无尽波次由 LostMode._waveDef 生成）。
+// dur=本波时长(秒) count=本波怪数；开场慢：第 1 波只漏 6 只慢速雾尘。
 export const WAVES = [
-  { n: 1, dur: 22, count: 8, types: ['wisp'] },
-  { n: 2, dur: 23, count: 11, types: ['wisp', 'wisp', 'paper'] },
-  { n: 3, dur: 24, count: 13, types: ['wisp', 'paper', 'desk'] },
-  { n: 4, dur: 25, count: 16, types: ['wisp', 'wisp', 'paper', 'paper', 'desk'] },
-  { n: 5, dur: 26, count: 19, types: ['wisp', 'paper', 'paper', 'desk', 'desk'] },
-  { n: 6, dur: 999, boss: true },
+  { n: 1, dur: 20, count: 6, types: ['wisp'] },
+  { n: 2, dur: 22, count: 10, types: ['wisp', 'wisp', 'paper'] },
+  { n: 3, dur: 24, count: 13, types: ['wisp', 'wisp', 'paper', 'broom'] },
+  { n: 4, dur: 26, count: 16, types: ['wisp', 'paper', 'broom', 'eraser'] },
+  { n: 5, dur: 26, count: 19, types: ['wisp', 'wisp', 'paper', 'broom', 'desk'] },
+  { n: 6, dur: 28, count: 22, types: ['wisp', 'paper', 'paper', 'eraser', 'desk', 'bucket'] },
+  { n: 7, dur: 30, count: 26, types: ['wisp', 'broom', 'broom', 'eraser', 'desk', 'bucket'] },
+  { n: 8, dur: 30, count: 28, types: ['wisp', 'broom', 'eraser', 'desk', 'bucket'] },
+  { n: 9, dur: 32, count: 32, types: ['wisp', 'paper', 'broom', 'eraser', 'desk', 'bucket', 'bucket'] },
+  { n: 10, dur: 999, boss: true },
 ];
 export const MAX_ALIVE = 34;
 
@@ -134,12 +190,70 @@ export const UPGRADES = [
   { id: 'pierce', name: '穿透笔芯', icon: '穿', rarity: 2, max: 3, desc: '粉笔可多穿透 1 个怪' },
   { id: 'crit', name: '精准暴击', icon: '暴', rarity: 1, max: 3, desc: '暴击率 +12%，暴击伤害 +30%' },
   { id: 'hp', name: '强健体魄', icon: '体', rarity: 1, max: 4, desc: '生命上限 +30，并回复 30' },
-  { id: 'regen', name: '缓慢再生', icon: '生', rarity: 2, max: 3, desc: '每秒回复 1.5 点生命' },
+  { id: 'regen', name: '缓慢再生', icon: '生', rarity: 2, max: 3, desc: '每秒额外回复 1.5 点生命' },
   { id: 'speed', name: '疾跑鞋', icon: '跑', rarity: 1, max: 3, desc: '移动速度 +12%' },
   { id: 'magnet', name: '磁力书包', icon: '吸', rarity: 1, max: 3, desc: '经验晶球吸取范围 +2.5m' },
   { id: 'xp', name: '经验徽章', icon: '验', rarity: 2, max: 3, desc: '获得经验 +25%' },
   { id: 'heal', name: '嗜血铅笔', icon: '血', rarity: 2, max: 3, desc: '每击杀一个怪回复 3 点生命' },
 ];
+
+// 被动表（26 条）：升级三选一抽到即生效；占用 1 个被动槽位（上限 MAX_PASSIVE_SLOTS），同被动可继续叠层。
+// max=可叠层数（r3 金色/诅咒类为单层）；desc=每层效果；full=满 max 层的质变（无质变则留空）。
+export const PASSIVES = [
+  { id: 'fit', name: '体测达标', icon: '体', rarity: 1, max: 5,
+    desc: '最大生命 +10%/层', full: '满 5 层：每局首次致死时自动以 30% 生命复活（每局 1 次）' },
+  { id: 'morning', name: '早八冲刺', icon: '早', rarity: 1, max: 5,
+    desc: '移速 +6%/层；脱战 3s 后额外 +15%', full: '满 5 层：脱战额外移速提升到 +30%' },
+  { id: 'nightread', name: '夜读专注', icon: '读', rarity: 2, max: 5,
+    desc: '暴击率 +5%/层；暴击后 2s 内射速 +5%/层', full: '满 5 层：暴击附加 1s 感电（CD 2s）' },
+  { id: 'chalkbag', name: '粉笔袋扩容', icon: '袋', rarity: 1, max: 5,
+    desc: '技能冷却 -6%/层；施放技能后 2s 内下一个技能冷却再 -10%', full: '满 5 层：该额外减免提升到 -20%（不可自我连锁）' },
+  { id: 'magnetp', name: '磁吸体质', icon: '磁', rarity: 1, max: 5,
+    desc: '吸取范围 +15%/层；拾取晶球后 1s 移速 +5%/层', full: '满 5 层：自动吸取全场晶球，经验 +10%' },
+  { id: 'jointpunt', name: '连坐', icon: '连', rarity: 2, max: 5,
+    desc: '击杀时对最近敌人溅射本次伤害 30%/层', full: '满 5 层：溅射可连锁 2 次，溅射范围 +50%' },
+  { id: 'counter', name: '反手举报', icon: '举', rarity: 2, max: 5,
+    desc: '受击后 2s 内下一发伤害 +40%（每层 +10%）', full: '满 5 层：反击附带击退与 1s 沉默（5s 内最多触发 1 次）' },
+  { id: 'redo', name: '错题重做', icon: '错', rarity: 2, max: 5,
+    desc: '连续命中同一目标每次伤害 +4%/层（最多叠 5 层，换目标重置）', full: '满 5 层：叠满 5 层时追加一次 150% 伤害爆发' },
+  { id: 'groupwork', name: '小组作业', icon: '组', rarity: 2, max: 5,
+    desc: '浮游灯在场时本体伤害 +8%/层；浮游灯击杀目标时爆裂伤及周围', full: '满 5 层：爆裂范围 +50%' },
+  { id: 'rush', name: '考前突击', icon: '突', rarity: 2, max: 5,
+    desc: '生命低于 40% 时伤害 +25%/层、移速 +10%/层', full: '满 5 层：低血时获得 2s 无敌（CD 45s）' },
+  { id: 'fogwalker', name: '雾中行者', icon: '行', rarity: 2, max: 5,
+    desc: '雾边（距边界 10m 内）移速 +10%/层、敌人移速 -15%/层', full: '满 5 层：雾边静止 1s 后隐身 2s（攻击或受击破除）' },
+  { id: 'echo', name: '雾散回响', icon: '响', rarity: 2, max: 5,
+    desc: '离开雾边时回复 5%/层 生命（CD 10s）', full: '满 5 层：回复翻倍并解除受击硬直' },
+  { id: 'fogcrit', name: '雾里看花', icon: '花', rarity: 2, max: 5,
+    desc: '雾边对敌人伤害 +10%/层', full: '满 5 层：雾边暴击率 +15%' },
+  { id: 'lamp', name: '路灯导航', icon: '灯', rarity: 2, max: 5,
+    desc: '贴靠边界光幕（距边界 3m 内）技能冷却 -10%/层，每 2s 回复 1% 生命', full: '满 5 层：光幕旁回复提升为每秒 1%' },
+  { id: 'wallpass', name: '雾墙穿行', icon: '墙', rarity: 2, max: 5,
+    desc: '贴上边界雾墙时 2s 内移速 +20%、下一发伤害 +30%（2.5s CD）', full: '满 5 层：触发时同时获得 2s 护盾（20 点）' },
+  { id: 'rep', name: '课代表', icon: '课', rarity: 2, max: 5,
+    desc: '升级三选一可刷新 1 次/层', full: '满 5 层：刷新次数 +1，且高稀有度权重 +15%' },
+  { id: 'studentcard', name: '学生证', icon: '证', rarity: 2, max: 5,
+    desc: '击杀掉落经验 +10%/层', full: '满 5 层：精英与 Boss 必掉额外大晶球（该怪经验翻倍）' },
+  { id: 'club', name: '社团招新', icon: '招', rarity: 2, max: 5,
+    desc: '升级三选一里召唤类（浮游灯 / 环绕飞剑）出现概率 +20%/层', full: '满 5 层：浮游灯上限 +1' },
+  { id: 'nightowl', name: '夜猫子', icon: '猫', rarity: 2, max: 5,
+    desc: '击杀经验 +12%/层', full: '满 5 层：暴击伤害 +30%' },
+  { id: 'retake', name: '补考勇气', icon: '补', rarity: 3, max: 5,
+    desc: '致死时以 20% 生命复活，每局 1 次（3 层起 2 次）', full: '满 5 层：复活后 5s 无敌' },
+  { id: 'broadcast', name: '全校广播', icon: '播', rarity: 3, max: 1,
+    desc: '每 20s 触发全屏声波：所有敌人减速 2s（每波开始重置计时）', full: '' },
+  { id: 'deangaze', name: '教导主任的凝视', icon: '凝', rarity: 3, max: 1,
+    desc: '对精英 / Boss 施加的控制时间 +50%；但自身受到的伤害 +10%', full: '' },
+  { id: 'notes', name: '学霸笔记', icon: '笔', rarity: 3, max: 1,
+    desc: '所有技能等级上限 +1（可升至 Lv.6）', full: '' },
+  { id: 'curse', name: '挂科诅咒', icon: '咒', rarity: 3, max: 1,
+    desc: '伤害 +30%；但每局经验 -15%', full: '' },
+  { id: 'hospitalvip', name: '校医院VIP', icon: '医', rarity: 3, max: 1,
+    desc: '受到的治疗效果 +50%；但最大生命 -10%', full: '' },
+  { id: 'clubhead', name: '社团团长', icon: '团', rarity: 3, max: 1,
+    desc: '浮游灯与环绕飞剑数量各 +1', full: '' },
+];
+export const PASSIVES_BY_ID = Object.fromEntries(PASSIVES.map((p) => [p.id, p]));
 
 export const RARITY = {
   1: { label: '普通', color: '#2f7fd0' },

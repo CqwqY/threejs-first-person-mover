@@ -229,6 +229,35 @@ export function sfx(name) {
       nz({ dur: 0.6, vol: 0.55, type: 'lowpass', f0: 900, f1: 60, q: 0.8, send: 0.5, attack: 0.004 });
       os({ type: 'sine', f0: 130, f1: 36, dur: 0.5, vol: 0.4, glide: 0.7, send: 0.25 });
       break;
+    case 'chain': {
+      const j = 0.92 + Math.random() * 0.16;
+      for (let i = 0; i < 4; i++) {
+        nz({ dur: 0.06, vol: 0.24, type: 'highpass', f0: 3800 * j, f1: 1400, q: 1.2, send: 0.3, t: i * 0.04, pan: (i % 2 ? 0.35 : -0.35) });
+        os({ type: 'square', f0: 1800 * j + i * 180, f1: 640, dur: 0.07, vol: 0.07, glide: 0.6, send: 0.22, t: i * 0.04, lp: 4200 });
+      }
+      break;
+    }
+    case 'meteor':
+      nz({ dur: 0.55, vol: 0.22, type: 'bandpass', f0: 2800, f1: 260, q: 2.6, send: 0.35, attack: 0.12 });
+      os({ type: 'sine', f0: 120, f1: 34, dur: 0.4, vol: 0.3, glide: 0.75, send: 0.25, t: 0.36 });
+      break;
+    case 'boom':
+      nz({ dur: 0.26, vol: 0.3, type: 'lowpass', f0: 900, f1: 120, q: 0.9, send: 0.32 });
+      os({ type: 'triangle', f0: 420, f1: 190, dur: 0.2, vol: 0.12, glide: 0.7, send: 0.25 });
+      break;
+    case 'blackhole':
+      os({ type: 'sine', f0: 240, f1: 58, dur: 0.9, vol: 0.22, glide: 0.8, send: 0.4, attack: 0.04 });
+      os({ type: 'sawtooth', f0: 92, f1: 48, dur: 0.85, vol: 0.12, lp: 380, send: 0.35, attack: 0.05 });
+      nz({ dur: 0.7, vol: 0.16, type: 'bandpass', f0: 520, f1: 160, q: 1.8, send: 0.32, attack: 0.1 });
+      break;
+    case 'warn':
+      os({ type: 'square', f0: 880, f1: 880, dur: 0.07, vol: 0.1, lp: 2400, send: 0.22 });
+      os({ type: 'square', f0: 880, f1: 880, dur: 0.07, vol: 0.1, lp: 2400, send: 0.22, t: 0.11 });
+      break;
+    case 'regen':
+      os({ type: 'sine', f0: 520, f1: 780, dur: 0.22, vol: 0.07, glide: 0.5, send: 0.35 });
+      os({ type: 'sine', f0: 780, f1: 1040, dur: 0.2, vol: 0.05, glide: 0.5, send: 0.35, t: 0.08 });
+      break;
     default:
       break;
   }

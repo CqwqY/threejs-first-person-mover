@@ -63,6 +63,16 @@ function initShared() {
     miniHorn: new THREE.CylinderGeometry(0.18, 0.55, 0.9, 12, 1, true),
     spike: new THREE.ConeGeometry(0.24, 1.1, 8),
     blob: new THREE.CircleGeometry(1, 20),
+    // 新怪种（扫帚 / 橡皮 / 废纸篓）程序化低模几何
+    broomHandle: new THREE.CylinderGeometry(0.045, 0.06, 1.72, 8),
+    broomHead: new THREE.CylinderGeometry(0.13, 0.4, 0.56, 9),
+    broomTie: new THREE.CylinderGeometry(0.15, 0.15, 0.09, 9),
+    eraserBody: new THREE.BoxGeometry(0.92, 0.52, 0.36),
+    eraserSleeve: new THREE.BoxGeometry(0.95, 0.18, 0.39),
+    bucketBody: new THREE.CylinderGeometry(0.54, 0.4, 1.02, 12, 1, true),
+    bucketBase: new THREE.CylinderGeometry(0.4, 0.4, 0.05, 12),
+    bucketRim: new THREE.TorusGeometry(0.54, 0.045, 6, 14),
+    wad: new THREE.IcosahedronGeometry(0.17, 0),
   };
   M = {
     wispBody: std(0x151a24, { rough: 1 }),
@@ -82,6 +92,16 @@ function initShared() {
     magenta: glow(0xe45cff),
     magentaDim: std(0x3a1648, { rough: 0.5, metal: 0.3, emissive: 0x5a1d72, ei: 1.2 }),
     shadow: new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.4, depthWrite: false }),
+    broomWood: std(0x8a5a34, { rough: 0.8 }),
+    bristle: std(0xb9963f, { rough: 0.96 }),
+    eraserPink: std(0xd27a9a, { rough: 0.86 }),
+    eraserBlue: std(0x3d6fa8, { rough: 0.86 }),
+    bucketBlue: std(0x2c5a86, { rough: 0.55, metal: 0.35 }),
+    bucketRim: std(0x1b3652, { rough: 0.5, metal: 0.5 }),
+    paperWad: std(0xe4e7e2, { rough: 0.95 }),
+    eyeWarn: glow(0xff6a7a),
+    eyeCyan: glow(0x7df9ff),
+    eyeAmber: glow(0xffc24a),
   };
 }
 
@@ -93,7 +113,7 @@ function addMesh(parent, geo, mat, x = 0, y = 0, z = 0) {
 }
 
 function shadowRadius(type) {
-  return type === 'boss' ? 2.5 : type === 'desk' ? 0.95 : 0.6;
+  return type === 'boss' ? 2.5 : type === 'desk' ? 0.95 : type === 'bucket' ? 0.88 : type === 'eraser' ? 0.68 : 0.6;
 }
 
 function blobShadow(root, radius) {
@@ -205,6 +225,51 @@ function buildGLBMonster(type) {
   return { body, refs };
 }
 
+// ---- 扫帚怪：立着的长柄扫帚，帚头朝前、两只红眼，冲刺时整个前倾 ----
+function buildFallbackBroom() {
+  const body = new THREE.Group();
+  const handle = addMesh(body, G.broomHandle, M.broomWood, 0, 1.28, 0.08);
+  handle.rotation.x = 0.1;
+  const tie = addMesh(body, G.broomTie, M.eraserBlue, 0, 0.5, -0.01);
+  const head = addMesh(body, G.broomHead, M.bristle, 0, 0.26, -0.03);
+  const eyeL = addMesh(body, G.eye, M.eyeWarn, -0.12, 0.42, -0.36);
+  const eyeR = addMesh(body, G.eye, M.eyeWarn, 0.12, 0.42, -0.36);
+  eyeL.scale.setScalar(0.06); eyeR.scale.setScalar(0.06);
+  return { body, refs: { handle, head, tie, eyeL, eyeR } };
+}
+
+// ---- 橡皮怪：悬浮的粉色橡皮，蓝套环 + 青色眼，三连射 ----
+function buildFallbackEraser() {
+  const body = new THREE.Group();
+  const core = addMesh(body, G.eraserBody, M.eraserPink, 0, 1.15, 0);
+  core.rotation.z = 0.12;
+  const sleeve = addMesh(body, G.eraserSleeve, M.eraserBlue, 0, 1.22, 0);
+  sleeve.rotation.z = 0.12;
+  const eyeL = addMesh(body, G.eye, M.eyeCyan, -0.2, 1.1, -0.19);
+  const eyeR = addMesh(body, G.eye, M.eyeCyan, 0.2, 1.1, -0.19);
+  eyeL.scale.setScalar(0.07); eyeR.scale.setScalar(0.07);
+  return { body, refs: { core, sleeve, eyeL, eyeR } };
+}
+
+// ---- 废纸篓怪：敞口铁皮废纸篓，肚里塞满废纸团，死亡分裂 ----
+function buildFallbackBucket() {
+  const body = new THREE.Group();
+  const shell = addMesh(body, G.bucketBody, M.bucketBlue, 0, 0.53, 0);
+  const base = addMesh(body, G.bucketBase, M.bucketRim, 0, 0.03, 0);
+  const rim = addMesh(body, G.bucketRim, M.bucketRim, 0, 1.04, 0);
+  rim.rotation.x = Math.PI / 2;
+  const wads = [], wadY = [];
+  for (const [x, y, z] of [[-0.16, 1.0, -0.1], [0.2, 1.06, 0.08], [0.02, 1.12, 0.18], [-0.05, 0.98, 0.2]]) {
+    const w = addMesh(body, G.wad, M.paperWad, x, y, z);
+    w.rotation.set(x * 3, y * 5, z * 4);
+    wads.push(w); wadY.push(y);
+  }
+  const eyeL = addMesh(body, G.eye, M.eyeAmber, -0.17, 0.72, -0.47);
+  const eyeR = addMesh(body, G.eye, M.eyeAmber, 0.17, 0.72, -0.47);
+  eyeL.scale.setScalar(0.085); eyeR.scale.setScalar(0.085);
+  return { body, refs: { shell, base, rim, wads, wadY, eyeL, eyeR } };
+}
+
 // 生成一只怪：root 的位置/朝向由主循环控制；body 为悬空/动画子组
 export function createMonster(type) {
   initShared();
@@ -214,7 +279,10 @@ export function createMonster(type) {
   const built = glb || (type === 'wisp' ? buildFallbackWisp()
     : type === 'paper' ? buildFallbackPaper()
       : type === 'desk' ? buildFallbackDesk()
-        : buildFallbackBoss());
+        : type === 'broom' ? buildFallbackBroom()
+          : type === 'eraser' ? buildFallbackEraser()
+            : type === 'bucket' ? buildFallbackBucket()
+              : buildFallbackBoss());
   root.add(built.body);
   const shadow = blobShadow(root, shadowRadius(type));
   const shadowMat = type === 'boss' ? M.shadow.clone() : M.shadow;
@@ -250,6 +318,23 @@ export function animateMonster(mon, t, dt, moving, charge) {
     if (refs.mouth) {
       refs.mouth.rotation.x = -(0.03 + (charge ? 0.42 : 0.11 * Math.max(0, Math.sin(t * 3.4 + ph))));
     }
+  } else if (type === 'broom') {
+    body.rotation.x = charge ? -0.62 : Math.sin(t * (moving ? 9 : 4.5) + ph) * 0.08;
+    body.position.y = charge ? 0.2 : Math.abs(Math.sin(t * (moving ? 9 : 4.5) + ph)) * 0.13;
+    body.rotation.z = Math.sin(t * 7.2 + ph) * (moving ? 0.12 : 0.04);
+    if (refs.eyeL) { const k = 1 + (charge ? 0.5 : Math.sin(t * 6 + ph) * 0.12); refs.eyeL.scale.setScalar(0.06 * k); refs.eyeR.scale.setScalar(0.06 * k); }
+  } else if (type === 'eraser') {
+    body.position.y = Math.sin(t * 3.2 + ph) * 0.09;
+    body.rotation.z = Math.sin(t * 2.6 + ph) * 0.14;
+    body.rotation.x = Math.sin(t * 3.8 + ph) * 0.08 + (charge ? -0.16 : 0);
+    if (refs.eyeL) { const k = 1 + Math.sin(t * 5 + ph) * 0.15; refs.eyeL.scale.setScalar(0.07 * k); refs.eyeR.scale.setScalar(0.07 * k); }
+  } else if (type === 'bucket') {
+    body.position.y = Math.abs(Math.sin(t * (moving ? 6.4 : 2.2) + ph)) * 0.08;
+    body.rotation.z = Math.sin(t * 5 + ph) * (moving ? 0.09 : 0.03);
+    if (refs.wads) {
+      for (let i = 0; i < refs.wads.length; i++) refs.wads[i].position.y = refs.wadY[i] + Math.sin(t * 3.1 + i * 1.7 + ph) * 0.045;
+    }
+    if (refs.eyeL) { const k = 1 + Math.sin(t * 4.2 + ph) * 0.1; refs.eyeL.scale.setScalar(0.085 * k); refs.eyeR.scale.setScalar(0.085 * k); }
   } else {
     body.position.y = 4.1 + Math.sin(t * 1.4 + ph) * 0.35;
     body.rotation.z = Math.sin(t * 0.9 + ph) * 0.07;

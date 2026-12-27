@@ -199,8 +199,90 @@ export function createVFX(scene) {
   scene.add(flash);
   let flashLife = 0;
 
+  // ---- 出生预警圈池（怪出生前地面提示：外圈脉冲 + 内圈填充随倒计时涨满）----
+  const markRingGeo = new THREE.RingGeometry(0.82, 1.0, 48);
+  const markFillGeo = new THREE.CircleGeometry(0.98, 36);
+  const marks = [];
+  for (let i = 0; i < 20; i++) {
+    const g = new THREE.Group();
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x8ef6ff, transparent: true, opacity: 0, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending, depthWrite: false,
+    });
+    const ring = new THREE.Mesh(markRingGeo, ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    const fillMat = new THREE.MeshBasicMaterial({
+      color: 0x8ef6ff, transparent: true, opacity: 0, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending, depthWrite: false,
+    });
+    const fill = new THREE.Mesh(markFillGeo, fillMat);
+    fill.rotation.x = -Math.PI / 2;
+    g.add(ring); g.add(fill);
+    g.position.y = 0.06;
+    g.visible = false;
+    scene.add(g);
+    marks.push({ group: g, ring, fill, ringMat, fillMat, t: 0, dur: 1, radius: 1, active: false });
+  }
+  let markCur = 0;
+
+  // ---- 折线电弧池（连锁电弧 / 落雷折线）----
+  const ARC_N = 9;
+  const arcs = [];
+  for (let i = 0; i < 10; i++) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array((ARC_N + 1) * 3), 3));
+    const mat = new THREE.LineBasicMaterial({
+      color: 0x9fe8ff, transparent: true, opacity: 0,
+      blending: THREE.AdditiveBlending, depthWrite: false,
+    });
+    const line = new THREE.Line(geo, mat);
+    line.frustumCulled = false;
+    line.visible = false;
+    scene.add(line);
+    arcs.push({ line, mat, geo, life: 0, maxLife: 0.2, opacity: 1 });
+  }
+  let arcCur = 0;
+
   return {
     glow, smoke,
+    // 地面出生预警圈：返回池对象（调用方不用管回收，到时自动消失）
+    spawnMark(x, z, dur, radius, color = 0x8ef6ff) {
+      const m = marks[markCur];
+      markCur = (markCur + 1) % marks.length;
+      m.t = dur; m.dur = Math.max(0.05, dur); m.radius = radius; m.active = true;
+      m.group.position.set(x, 0.06, z);
+      m.group.visible = true;
+      m.ringMat.color.setHex(color);
+      m.fillMat.color.setHex(color);
+      return m;
+    },
+    // 折线电弧（两点之间随机抖动的闪电）
+    arc(ax, ay, az, bx, by, bz, color = 0x9fe8ff, life = 0.22, jag = 0.45, opacity = 1) {
+      const a = arcs[arcCur];
+      arcCur = (arcCur + 1) % arcs.length;
+      const arr = a.geo.attributes.position.array;
+      const dx = bx - ax, dy = by - ay, dz = bz - az;
+      const len = Math.hypot(dx, dy, dz) || 1;
+      const ux = dx / len, uy = dy / len, uz = dz / len;
+      let px = -uz, pz = ux;
+      const pl = Math.hypot(px, pz) || 1;
+      px /= pl; pz /= pl;
+      const qx = uy * pz, qy = uz * px - ux * pz, qz = -uy * px;
+      for (let i = 0; i <= ARC_N; i++) {
+        const t = i / ARC_N;
+        const k = Math.sin(t * Math.PI);
+        const j1 = (Math.random() - 0.5) * jag * k;
+        const j2 = (Math.random() - 0.5) * jag * k;
+        arr[i * 3] = ax + dx * t + px * j1 + qx * j2;
+        arr[i * 3 + 1] = ay + dy * t + qy * j2;
+        arr[i * 3 + 2] = az + dz * t + pz * j1 + qz * j2;
+      }
+      a.geo.attributes.position.needsUpdate = true;
+      a.life = life; a.maxLife = life; a.opacity = opacity;
+      a.mat.color.setHex(color);
+      a.mat.opacity = opacity;
+      a.line.visible = true;
+    },
     tracer(from, to, color = 0x8ef6ff, life = 0.075, opacity = 0.9) {
       const t = tracerPool[tracerCur];
       tracerCur = (tracerCur + 1) % tracerPool.length;
@@ -281,11 +363,30 @@ export function createVFX(scene) {
         if (flashLife <= 0) flash.visible = false;
         else flash.material.opacity = flashLife / 0.055;
       }
+      for (const m of marks) {
+        if (!m.active) continue;
+        m.t -= dt;
+        if (m.t <= 0) { m.active = false; m.group.visible = false; continue; }
+        const k = 1 - m.t / m.dur;
+        m.ring.scale.setScalar(m.radius * (1.18 - 0.16 * k + 0.04 * Math.sin(m.t * 22)));
+        m.ringMat.opacity = 0.55 + 0.35 * Math.sin(m.t * 18);
+        m.fill.scale.setScalar(m.radius * (0.16 + 0.84 * k));
+        m.fillMat.opacity = 0.08 + 0.2 * k;
+        m.group.rotation.y += dt * 1.2;
+      }
+      for (const a of arcs) {
+        if (a.life <= 0) continue;
+        a.life -= dt;
+        if (a.life <= 0) { a.life = 0; a.line.visible = false; }
+        else a.mat.opacity = (a.life / a.maxLife) * a.opacity;
+      }
     },
     flush() {
-      // 重开一局：清空所有活跃粒子/环/拖尾
+      // 重开一局：清空所有活跃粒子/环/拖尾/预警圈/电弧
       for (const t of tracerPool) { t.life = 0; t.line.visible = false; }
       for (const r of rings) { r.life = 0; r.mesh.visible = false; }
+      for (const m of marks) { m.active = false; m.t = 0; m.group.visible = false; }
+      for (const a of arcs) { a.life = 0; a.line.visible = false; a.mat.opacity = 0; }
       flash.visible = false; flashLife = 0;
       glow.life.fill(0); smoke.life.fill(0);
       glow.update(0); smoke.update(0);
