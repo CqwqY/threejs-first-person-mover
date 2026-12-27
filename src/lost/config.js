@@ -199,7 +199,7 @@ export const MONSTERS = {
     meleeRange: 1.25, attackCd: 1.0, scale: 1.0, hover: 1.15,
   },
   paper: {
-    name: '试卷怪', hp: 34, speed: 3.4, dmg: 7, radius: 0.62, xp: 5,
+    name: '试卷怪', hp: 34, speed: 3.4, dmg: 7, radius: 0.62, xp: 6,
     ranged: true, keep: 11, fireCd: 2.7, projSpeed: 10, projDmg: 7, scale: 1.0, hover: 1.45,
   },
   broom: {
@@ -208,17 +208,32 @@ export const MONSTERS = {
     meleeRange: 1.3, attackCd: 0.85, scale: 1.0, hover: 0.95,
   },
   eraser: {
-    name: '橡皮怪', hp: 44, speed: 3.1, dmg: 6, radius: 0.6, xp: 6,
+    name: '橡皮怪', hp: 44, speed: 3.1, dmg: 6, radius: 0.6, xp: 8,
     ranged: true, keep: 9.5, fireCd: 2.6, burst: 3, burstArc: 0.24, projSpeed: 9.5, projDmg: 6, scale: 1.0, hover: 1.15,
   },
   desk: {
-    name: '课桌怪', hp: 105, speed: 2.6, dmg: 13, radius: 1.0, xp: 10,
+    name: '课桌怪', hp: 105, speed: 2.6, dmg: 13, radius: 1.0, xp: 14,
     charge: true, chargeRange: 13, chargeCd: 4.8, chargeSpeed: 10.5, chargeTime: 0.9, attackCd: 1.3,
     scale: 1.0, hover: 0,
   },
   bucket: {
-    name: '废纸篓怪', hp: 170, speed: 1.9, dmg: 15, radius: 0.95, xp: 12,
+    name: '废纸篓怪', hp: 170, speed: 1.9, dmg: 15, radius: 0.95, xp: 18,
     meleeRange: 1.7, attackCd: 1.5, split: 2, scale: 1.0, hover: 0,
+  },
+  // ---- 高威胁怪种（第 5 波起逐步登场）----
+  summoner: {
+    name: '抄作业怪', hp: 90, speed: 2.4, dmg: 8, radius: 0.7, xp: 20,
+    ranged: true, keep: 14, fireCd: 3.4, projSpeed: 8, projDmg: 7, scale: 1.0, hover: 1.3,
+    summon: { cd: 6.5, count: 3, type: 'wisp' },
+  },
+  bomber: {
+    name: '爆竹粉笔', hp: 52, speed: 5.6, dmg: 6, radius: 0.5, xp: 11,
+    bomber: true, bombDmg: 24, bombRadius: 3.6, fuse: 0.9, scale: 1.0, hover: 1.0,
+  },
+  warden: {
+    name: '监考老师', hp: 150, speed: 2.2, dmg: 10, radius: 0.85, xp: 26,
+    ranged: true, keep: 12, fireCd: 2.2, burst: 5, burstArc: 0.16, projSpeed: 11, projDmg: 8,
+    shieldHp: 120, shieldRegen: 10, scale: 1.0, hover: 1.2,
   },
   boss: {
     name: '广播怪', hp: 2000, speed: 2.3, dmg: 16, radius: 2.0, xp: 90,
@@ -232,15 +247,24 @@ export const WAVES = [
   { n: 1, dur: 20, count: 6, types: ['wisp'] },
   { n: 2, dur: 22, count: 10, types: ['wisp', 'wisp', 'paper'] },
   { n: 3, dur: 24, count: 13, types: ['wisp', 'wisp', 'paper', 'broom'] },
-  { n: 4, dur: 26, count: 16, types: ['wisp', 'paper', 'broom', 'eraser'] },
-  { n: 5, dur: 26, count: 19, types: ['wisp', 'wisp', 'paper', 'broom', 'desk'] },
-  { n: 6, dur: 28, count: 22, types: ['wisp', 'paper', 'paper', 'eraser', 'desk', 'bucket'] },
-  { n: 7, dur: 30, count: 26, types: ['wisp', 'broom', 'broom', 'eraser', 'desk', 'bucket'] },
-  { n: 8, dur: 30, count: 28, types: ['wisp', 'broom', 'eraser', 'desk', 'bucket'] },
-  { n: 9, dur: 32, count: 32, types: ['wisp', 'paper', 'broom', 'eraser', 'desk', 'bucket', 'bucket'] },
+  { n: 4, dur: 26, count: 16, types: ['wisp', 'paper', 'broom', 'eraser'], elite: 0.04 },
+  { n: 5, dur: 26, count: 19, types: ['wisp', 'wisp', 'paper', 'broom', 'desk', 'bomber'], elite: 0.07 },
+  { n: 6, dur: 28, count: 22, types: ['wisp', 'paper', 'paper', 'eraser', 'desk', 'bucket', 'bomber'], elite: 0.10 },
+  { n: 7, dur: 30, count: 26, types: ['wisp', 'broom', 'broom', 'eraser', 'desk', 'bucket', 'summoner'], elite: 0.12 },
+  { n: 8, dur: 30, count: 28, types: ['wisp', 'broom', 'eraser', 'desk', 'bucket', 'summoner', 'warden'], elite: 0.14 },
+  { n: 9, dur: 32, count: 32, types: ['wisp', 'paper', 'broom', 'eraser', 'desk', 'bucket', 'bucket', 'summoner', 'warden'], elite: 0.16 },
   { n: 10, dur: 999, boss: true },
 ];
 export const MAX_ALIVE = 34;
+
+// 精英修饰词：spawn 时按波次 elite 概率随机套一种到普通怪上（Boss 不套）；xp=经验倍率
+export const ELITES = {
+  swift:   { name: '迅捷', hp: 1.3, speed: 1.8, dmg: 1.0, scale: 1.0, xp: 3, color: 0x8ef6ff },
+  tanky:   { name: '坦克', hp: 3.0, speed: 1.0, dmg: 1.5, scale: 1.3, xp: 3, color: 0xff8c3a },
+  split:   { name: '分裂', hp: 1.5, speed: 1.0, dmg: 1.0, scale: 1.05, xp: 3, color: 0x8dff5a },
+  vamp:    { name: '吸血', hp: 2.0, speed: 1.0, dmg: 1.0, scale: 1.1, xp: 3, color: 0xff4a6a },
+};
+export const ELITE_IDS = Object.keys(ELITES);
 
 // 升级三选一卡池（所有效果在 LostMode 的 _recomputeStats / _chooseCard 里实现）
 export const UPGRADES = [

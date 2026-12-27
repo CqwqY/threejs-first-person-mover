@@ -21,7 +21,7 @@ import { stats, quietFor } from '../world/loadTracker.js';
 import { moveSphereWorld } from '../world/collision/worldQuery.js';
 import { ADAPT, adaptScaleDecision } from '../core/AdaptiveScale.js';
 import { isEditableTarget } from '../core/Input.js';
-import { ZONES, DEFAULT_ZONE, PLAYER_DEF, MONSTERS, WAVES, MAX_ALIVE, MAX_SKILL_SLOTS, MAX_PASSIVE_SLOTS, UPGRADES, PASSIVES, PASSIVES_BY_ID, RARITY, SKILLS, SKILLS_BY_ID } from './config.js';
+import { ZONES, DEFAULT_ZONE, PLAYER_DEF, MONSTERS, WAVES, MAX_ALIVE, MAX_PASSIVE_SLOTS, UPGRADES, PASSIVES, PASSIVES_BY_ID, RARITY, SKILLS, SKILLS_BY_ID, ELITES, ELITE_IDS } from './config.js';
 import { createMonster, animateMonster, createWeaponModel, preloadLostAssets } from './models.js';
 import { createVFX, createFogWall } from './vfx.js';
 import { initAudio, sfx, toggleMute, isMuted, audioBus } from './audio.js';
@@ -78,8 +78,13 @@ function fmtTime(sec) {
   return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
 }
 
-// 升级经验：前期快、后期缓（每级增量递减的成长曲线：1→2 级 12，2→3 级 21，之后每级 +7~16 递增幅度放缓）
-function xpNeedFor(lv) { return Math.round(12 + 9 * (lv - 1) + 0.6 * (lv - 1) * (lv - 1)); }
+// 升级经验：分段线性（参考吸血鬼幸存者：每级增量固定、分段抬升；不用二次项，避免后期"缓期"过长）
+//   1→2 需 8，之后每级 +4，直到 Lv.20；Lv.21~40 每级 +6；Lv.41 起每级 +8
+function xpNeedFor(lv) {
+  const k = lv - 1;
+  const inc = lv <= 20 ? 4 : (lv <= 40 ? 6 : 8);
+  return 8 + inc * k;
+}
 
 // 辅助瞄准档位（0 关 / 1 弱 / 2 标准 / 3 强）：夹角锥（弧度）与吸附强度
 const AIM_ASSIST = [
@@ -342,9 +347,13 @@ const CSS_TEXT = `
   #lost-ui .lv-layoutbar .lv-lbsize button{min-width:30px;min-height:30px;font-size:11.5px;padding:0 8px;border-radius:8px;
     border:1px solid rgba(255,255,255,.28);background:rgba(11,21,34,.4);color:#ffe4a6;cursor:pointer;font-weight:800;}
   #lost-ui .lv-layoutbar .lv-lbsize button.on{background:var(--kui-gold-hi-2);color:#1b1408;border-color:var(--kui-gold-hi-2);}
-  /* 尺寸档位（1=小 2=中(默认) 3=大） */
-  #lost-ui .lv-lsize-1{transform:scale(.8);}
-  #lost-ui .lv-lsize-3{transform:scale(1.2);}
+  /* 尺寸档位（用 --lv-sk 变量缩放；put() 用 calc 按变量算宽高，不与 transform 冲突）
+     0=默认 1=小(0.8x) 2=中(1.0x) 3=大(1.25x) */
+  #lost-ui .lv-lsize-1{--lv-sk:0.8;}
+  #lost-ui .lv-lsize-2{--lv-sk:1;}
+  #lost-ui .lv-lsize-3{--lv-sk:1.25;}
+  #lost-ui .lv-hudwrap.lv-layouting .lv-joybase,
+  #lost-ui .lv-hudwrap.lv-layouting .lv-tbtn{outline:2px dashed rgba(255,214,110,.85);outline-offset:3px;cursor:grab;touch-action:none;}
 
   /* ---- 提示气泡 ---- */
   #lost-ui .lv-toast{position:fixed;left:50%;top:21%;transform:translate(-50%,-8px);padding:8px 18px;border-radius:var(--kui-r-md);
@@ -655,15 +664,17 @@ export class LostMode {
     if (!ui || !this.isCoarse) return;
     const W = Math.max(1, window.innerWidth), H = Math.max(1, window.innerHeight);
     const L = (this.cfg && this.cfg.layout) || {};
-    const SIZE = [1, 0.8, 1, 1.2];                      // size 档位 → 尺寸倍率
+    const SIZE = [1, 0.8, 1, 1.25];                     // size 档位 → 尺寸倍率（0 默认 / 1 小 / 2 中 / 3 大）
     const put = (el, id, defW, defH) => {
       if (!el) return;
       const v = L[id];
+      const sk = SIZE[(v && v.size) || 0] || 1;
       el.classList.remove('lv-lsize-1', 'lv-lsize-2', 'lv-lsize-3');
       if (v && v.size) el.classList.add('lv-lsize-' + v.size);
+      el.style.setProperty('--lv-sk', String(sk));
       if (!v) { el.style.left = el.style.right = el.style.top = el.style.bottom = ''; return; }
-      const w = defW * SIZE[v.size || 0];
-      const h = defH * SIZE[v.size || 0];
+      const w = defW * sk;
+      const h = defH * sk;
       // x=0 贴左缘 / x=1 贴右缘；y=0 贴底 / y=1 贴顶
       const cx = v.side === 'left' ? v.x * (W - w) + w / 2 : W - (v.x * (W - w) + w / 2);
       const cy = H - (v.y * (H - h) + h / 2);
@@ -688,6 +699,7 @@ export class LostMode {
     if (ui && ui.hud) ui.hud.classList.toggle('lv-layouting', this._layoutEdit);
     if (this._layoutEdit) {
       this._saveState = this.state;
+      this._saveLayer = Object.keys(this.ui.layers || {}).find((k) => this.ui.layers[k].classList.contains('lv-show')) || '';
       this.state = STATE.PAUSED;
       this._hudShow(true);
       this._showLayer('');
@@ -710,9 +722,28 @@ export class LostMode {
       if (this.cfg.layout && !Object.keys(this.cfg.layout).length) this.cfg.layout = null;
       this._saveCfg();
       this._applyLayout();
-      if (this._saveState) { this.state = this._saveState; this._saveState = 0; }
-      this._hudShow(this.state === STATE.PLAYING || this.state === STATE.PAUSED);
-      this._showLayer(this.state === STATE.PAUSED ? 'pause' : '');
+      const back = this._saveState;
+      this._saveState = 0;
+      if (back === STATE.PLAYING) {
+        // 回到对局：清层 → 恢复状态 → 重置帧时钟 → 重新锁鼠标（与 _resume 一致）
+        this._blurAll();
+        this._showLayer('');
+        this.state = STATE.PLAYING;
+        this._lastFrame = Math.max(this._lastFrame, performance.now());
+        initAudio();
+        musicIntensity(0.5);
+        this._hudShow(true);
+        if (!this.isCoarse) this._lockPointer();
+      } else if (back === STATE.PAUSED) {
+        this.state = STATE.PAUSED;
+        this._hudShow(true);
+        this._showLayer('pause');
+      } else {
+        // 从菜单 / 准备页进入的编辑：回到原状态（不弹暂停面板，避免"黑屏"）
+        if (back) this.state = back;
+        this._hudShow(false);
+        this._showLayer(back === STATE.READY ? 'ready' : (back === STATE.MENU ? 'menu' : ''));
+      }
     }
     this._renderSettings();
   }
@@ -750,6 +781,7 @@ export class LostMode {
         if (L[id]) L[id].size = nxt;
         this._applyLayout();
         this._captureLayout();
+        this._applyLayout();
         paint();
       });
       paint();
@@ -785,6 +817,7 @@ export class LostMode {
   }
 
   // 布局编辑：给每个控件绑定拖拽（只在 _layoutEdit 为 true 时生效）
+  // move/up 挂在 window 上：手指滑出控件也能继续拖（挂控件自身在 iOS/部分安卓上 pointermove 不触发）
   _bindLayoutDrag() {
     const ui = this.ui;
     if (!ui || ui._layoutDragBound) return;
@@ -798,39 +831,48 @@ export class LostMode {
     ];
     for (const [el, id, side] of SLOTS) {
       if (!el) continue;
-      // 编辑模式下才拦截：捕获阶段先于游戏逻辑拿到事件
       el.addEventListener('pointerdown', (e) => {
         if (!this._layoutEdit) return;
         e.preventDefault(); e.stopPropagation();
         const r = el.getBoundingClientRect();
-        this._drag = { el, id, side, px: e.clientX, py: e.clientY, ox: r.left, oy: r.top, w: r.width, h: r.height, pid: e.pointerId };
+        this._drag = { el, id, side, px: e.clientX, py: e.clientY, ox: r.left, oy: r.top, w: r.width, h: r.height, pid: e.pointerId, moved: false };
         try { el.setPointerCapture(e.pointerId); } catch (err) { /* 部分内核不支持 */ }
       }, true);
-      el.addEventListener('pointermove', (e) => {
-        const d = this._drag;
-        if (!d || d.el !== el || e.pointerId !== d.pid) return;
-        e.preventDefault(); e.stopPropagation();
-        const nx = d.ox + (e.clientX - d.px), ny = d.oy + (e.clientY - d.py);
-        // 钳到屏内
-        const W = window.innerWidth, H = window.innerHeight;
-        const cl = Math.max(0, Math.min(W - d.w, nx));
-        const ct = Math.max(0, Math.min(H - d.h, ny));
-        el.style.left = Math.round(cl) + 'px';
-        el.style.top = Math.round(ct) + 'px';
-        el.style.right = 'auto';
-        el.style.bottom = 'auto';
-        let L = this.cfg.layout;
-        if (!L) L = this.cfg.layout = {};
-        L[id] = { x: +((side === 'left' ? cl : W - cl - d.w) / Math.max(1, W - d.w)).toFixed(4), y: +((H - ct - d.h) / Math.max(1, H - d.h)).toFixed(4), side, size: (L[id] && L[id].size) || 0 };
-      }, true);
-      const end = (e) => {
-        const d = this._drag;
-        if (!d || d.el !== el) return;
-        this._drag = null;
-      };
-      el.addEventListener('pointerup', end, true);
-      el.addEventListener('pointercancel', end, true);
     }
+    const move = (e) => {
+      const d = this._drag;
+      if (!d || e.pointerId !== d.pid) return;
+      e.preventDefault();
+      const el = d.el;
+      const nx = d.ox + (e.clientX - d.px), ny = d.oy + (e.clientY - d.py);
+      const W = window.innerWidth, H = window.innerHeight;
+      const cl = Math.max(0, Math.min(W - d.w, nx));
+      const ct = Math.max(0, Math.min(H - d.h, ny));
+      el.style.left = Math.round(cl) + 'px';
+      el.style.top = Math.round(ct) + 'px';
+      el.style.right = 'auto';
+      el.style.bottom = 'auto';
+      let L = this.cfg.layout;
+      if (!L) L = this.cfg.layout = {};
+      const prev = L[d.id] || {};
+      L[d.id] = {
+        x: +((d.side === 'left' ? cl : W - cl - d.w) / Math.max(1, W - d.w)).toFixed(4),
+        y: +((H - ct - d.h) / Math.max(1, H - d.h)).toFixed(4),
+        side: d.side,
+        size: prev.size || 0,
+      };
+      d.moved = true;
+    };
+    const end = (e) => {
+      const d = this._drag;
+      if (!d || e.pointerId !== d.pid) return;
+      this._drag = null;
+      // 松手即落盘（之前只在"完成调整"时保存，中途杀进程会丢）
+      if (d.moved) this._saveCfg();
+    };
+    window.addEventListener('pointermove', move, { passive: false });
+    window.addEventListener('pointerup', end, true);
+    window.addEventListener('pointercancel', end, true);
   }
 
   _openLayoutEdit() {
@@ -2071,7 +2113,7 @@ export class LostMode {
     const types = k <= 2
       ? ['wisp', 'paper', 'broom', 'eraser', 'desk', 'bucket']
       : ['wisp', 'broom', 'eraser', 'desk', 'bucket', 'bucket'];
-    return { n: idx + 1, dur: 24 + Math.min(12, k * 0.8), count: Math.min(46, 22 + k * 2), types };
+    return { n: idx + 1, dur: 24 + Math.min(12, k * 0.8), count: Math.min(46, 22 + k * 2), types, elite: Math.min(0.35, 0.18 + k * 0.02) };
   }
 
   _startWave(idx, silent) {
@@ -2163,13 +2205,20 @@ export class LostMode {
     return !!(items && items.length && obsPointBlocked(items, x, z, pad));
   }
 
-  _enemyCol(type) {
+  _enemyCol(type, e) {
+    if (e && e.elite) {
+      const c = e.elite.color;
+      return { rgb: [((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255], hex: c };
+    }
     if (type === 'wisp') return { rgb: [0.55, 0.95, 1], hex: 0x8ef6ff };
     if (type === 'paper') return { rgb: [1, 0.72, 0.42], hex: 0xffb05a };
     if (type === 'broom') return { rgb: [1, 0.5, 0.55], hex: 0xff6a7a };
     if (type === 'eraser') return { rgb: [0.95, 0.6, 0.85], hex: 0xf08ac8 };
     if (type === 'desk') return { rgb: [0.9, 0.65, 0.4], hex: 0xe0a060 };
     if (type === 'bucket') return { rgb: [0.55, 0.8, 1], hex: 0x6ac0ff };
+    if (type === 'summoner') return { rgb: [0.72, 0.55, 1], hex: 0xb88cff };
+    if (type === 'bomber') return { rgb: [1, 0.6, 0.3], hex: 0xff9a4d };
+    if (type === 'warden') return { rgb: [1, 0.42, 0.42], hex: 0xff6b6b };
     return { rgb: [0.9, 0.4, 1], hex: 0xe45cff };
   }
 
@@ -2227,6 +2276,13 @@ export class LostMode {
     const over = Math.max(0, wv - (WAVES.length - 1));     // 无尽额外强度层数（第 11 波起 = 1）
     const hpMul = def.boss ? (1 + 0.18 * over) : (1 + 0.06 * wv) * (1 + 0.14 * over);
     const spdMul = (1 + 0.025 * wv) * (1 + Math.min(0.5, 0.015 * over));
+    // 精英修饰词：按本波 elite 概率随机套一种（Boss / 分裂出来的小怪不套）
+    let elite = null;
+    if (!def.boss && !opts.noElite) {
+      const wdef = this._waveDef(wv) || {};
+      const chance = wdef.elite || 0;
+      if (chance > 0 && Math.random() < chance) elite = ELITES[ELITE_IDS[(Math.random() * ELITE_IDS.length) | 0]];
+    }
     const st0 = opts.spawnT != null ? opts.spawnT : (def.boss ? 1.25 : 0.85);
     // 出生前地面预警圈（半径随怪体积 / Boss 放大；时长 = 出生无敌时长）
     let mark = null;
@@ -2237,11 +2293,12 @@ export class LostMode {
     } catch (e) { mark = null; }
     const e = {
       type, def, mon: this._acquireMonster(type),
-      x, z,
-      hp: def.hp * hpMul, maxHp: def.hp * hpMul,
-      scale: def.scale, radius: def.radius,
-      speed: def.speed * spdMul,
-      baseSpeed: def.speed * spdMul,
+      x, z, elite,
+      hp: def.hp * hpMul * (elite ? elite.hp : 1), maxHp: def.hp * hpMul * (elite ? elite.hp : 1),
+      scale: def.scale * (elite ? elite.scale : 1), radius: def.radius * (elite ? elite.scale : 1),
+      speed: def.speed * spdMul * (elite ? elite.speed : 1),
+      baseSpeed: def.speed * spdMul * (elite ? elite.speed : 1),
+      shieldHp: def.shieldHp || 0, shieldMax: def.shieldHp || 0,
       freezeT: 0, freezeSlow: 0.06, wasFrozen: false,
       spawnT: st0, spawnDur: st0, mark,
       flash: 0, dead: false, phase: Math.random() * 6.28,
@@ -2259,6 +2316,15 @@ export class LostMode {
     e.root = e.mon.root;
     this.enemies.push(e);
     if (def.boss) G.boss = e;
+    // 精英：出生冲击环 + 持续脉冲（_updateEnemies 里按 elite.color 发光）
+    if (elite && this.world && this.world.vfx) {
+      this.world.vfx.shockwave(x, 0.3, z, 3.2, elite.color, 0.5, 0.4);
+      this.world.vfx.burst(x, 1.0, z, [((elite.color >> 16) & 255) / 255, ((elite.color >> 8) & 255) / 255, (elite.color & 255) / 255], 10, 4, 0.42, 0.4);
+    }
+    if (e.shieldHp > 0) {
+      // 监考老师护盾：出生时罩上（被打掉后 _updateEnemies 里按 shieldRegen 回复）
+      e.shieldOn = true;
+    }
     return e;
   }
 
@@ -2462,11 +2528,18 @@ export class LostMode {
       if (pl.redo >= 5 && e.combo >= 5) { redoBurst = true; e.combo = 0; }
     }
     e._lastHitDmg = dmg;
+    // 监考老师护盾：先扣护盾再扣血
+    if (e.shieldHp > 0) {
+      const abs = Math.min(e.shieldHp, dmg);
+      e.shieldHp -= abs;
+      dmg -= abs;
+      if (e.shieldHp <= 0) { e.shieldHp = 0; e.shieldBreakT = G.time; }
+    }
     e.hp -= dmg;
     e.flash = 1;
     G.dmgDealt += dmg;
     this._spawnDamageNumber(hx, hy, hz, Math.round(dmg), crit ? 'crit' : '');
-    const col = this._enemyCol(e.type).rgb;
+    const col = this._enemyCol(e.type, e).rgb;
     this.world.vfx.burst(hx, hy, hz, col, crit ? 9 : 4, crit ? 5 : 3, crit ? 0.42 : 0.28, 0.28);
     sfx(crit ? 'crit' : 'hit');
     if (e.def.boss) this._updateBossBar();
@@ -2485,10 +2558,37 @@ export class LostMode {
     }
   }
 
+  // 爆竹粉笔自爆：对玩家范围伤害（跑到圈外可躲）
+  _enemyBomb(e) {
+    const def = e.def, w = this.world;
+    if (w) {
+      w.vfx.shockwave(e.x, 0.4, e.z, def.bombRadius, 0xff9a4d, 0.5, 0.4);
+      w.vfx.shockwave(e.x, 0.45, e.z, def.bombRadius * 0.6, 0xfff1a6, 0.35, 0.25);
+      w.vfx.burst(e.x, 0.8, e.z, [1, 0.6, 0.3], 18, 7, 0.55, 0.5);
+      w.vfx.puff(e.x, 0.6, e.z, [0.3, 0.22, 0.16], 8, 2.6, 1.2);
+      this.G.shake = Math.max(this.G.shake, 0.45);
+    }
+    sfx('meteor');
+    const P = this.P;
+    const pd = Math.hypot(P.pos.x - e.x, P.pos.z - e.z);
+    if (pd <= def.bombRadius) {
+      const inv = 1 / (pd || 1);
+      this._hurtPlayer(def.bombDmg, (P.pos.x - e.x) * inv, (P.pos.z - e.z) * inv);
+    }
+    e.dead = true;
+    const idx = this.enemies.indexOf(e);
+    if (idx >= 0) this.enemies.splice(idx, 1);
+    if (this._lockTarget === e) this._lockTarget = null;
+    this.dying.push({ mon: e.mon, t: 0.2, dur: 0.2, scale: e.scale, type: e.type });
+  }
+
   _killEnemy(e) {
     if (e.dead) return;
     const G = this.G, P = this.P, w = this.world;
     e.dead = true;
+    // 死亡清理：护盾罩 / 自爆怪死亡也炸（引爆前被打死）
+    if (e._shieldMesh && e._shieldMesh.parent) { e._shieldMesh.parent.remove(e._shieldMesh); e._shieldMesh = null; }
+    if (e.def.bomber && !e._bombDone) { e._bombDone = true; this._enemyBomb(e); }
     const idx = this.enemies.indexOf(e);
     if (idx >= 0) this.enemies.splice(idx, 1);
     G.kills++;
@@ -2504,7 +2604,7 @@ export class LostMode {
     }
     sfx('kill');
     const isBoss = !!e.def.boss;
-    const col = this._enemyCol(e.type).rgb;
+    const col = this._enemyCol(e.type, e).rgb;
     const cy = e.def.hover > 0 ? e.def.hover : 1.0;
     if (w) {
       w.vfx.burst(e.x, cy, e.z, col, isBoss ? 40 : 12, isBoss ? 9 : 5, isBoss ? 1.1 : 0.55, isBoss ? 0.9 : 0.5);
@@ -2517,7 +2617,17 @@ export class LostMode {
         let sx = e.x + Math.cos(a) * 1.3, sz = e.z + Math.sin(a) * 1.3;
         [sx, sz] = this._clampToZone(sx, sz, 2.2);
         if (this._obsBlocked(sx, sz, 0.4)) { sx = e.x; sz = e.z; }
-        this._spawnEnemy('wisp', sx, sz, { spawnT: 0.7 });
+        this._spawnEnemy('wisp', sx, sz, { spawnT: 0.7, noElite: true });
+      }
+    }
+    // 分裂精英：死亡时在原地分裂出 2 只同型普通怪（30% 血量，不套精英）
+    if (e.elite === ELITES.split && w) {
+      for (let k = 0; k < 2; k++) {
+        const a = Math.random() * Math.PI * 2;
+        let sx = e.x + Math.cos(a) * 1.1, sz = e.z + Math.sin(a) * 1.1;
+        [sx, sz] = this._clampToZone(sx, sz, 2.2);
+        const child = this._spawnEnemy(e.type, sx, sz, { spawnT: 0.55, noElite: true });
+        if (child) { child.hp = child.maxHp = child.maxHp * 0.3; }
       }
     }
     if (isBoss) {
@@ -2543,11 +2653,11 @@ export class LostMode {
     let orbN = isBoss ? 6 : e.type === 'desk' ? 3 : (e.type === 'paper' || e.type === 'eraser' || e.type === 'bucket') ? 2 : 1;
     // 学生证：击杀掉落经验 +10%/层（满 5 层精英/Boss 额外掉大晶球 → 该怪经验翻倍）
     // 夜猫子：击杀经验 +12%/层
-    let orbVal = e.def.xp * (1 + 0.10 * (plk.studentcard || 0)) * (1 + 0.12 * (plk.nightowl || 0));
+    let orbVal = e.def.xp * (e.elite ? e.elite.xp : 1) * (1 + 0.10 * (plk.studentcard || 0)) * (1 + 0.12 * (plk.nightowl || 0));
     if ((plk.studentcard || 0) >= 5 && (isBoss || e.type === 'desk' || e.type === 'bucket')) { orbVal *= 2; orbN += 1; }
     for (let i = 0; i < orbN; i++) this._spawnOrb(e.x, e.z, orbVal / orbN);
     if (this._lockTarget === e) this._lockTarget = null;
-    this.dying.push({ mon: e.mon, t: 0.2, dur: 0.2, scale: e.scale, type: e.type });
+    if (!e._inDying) { e._inDying = true; this.dying.push({ mon: e.mon, t: 0.2, dur: 0.2, scale: e.scale, type: e.type }); }
   }
 
   _updateDying(dt) {
@@ -2707,34 +2817,28 @@ export class LostMode {
     }
   }
 
-  // ---- 技能：默认全部未学；升级三选一解锁 / 升级。HUD 槽位按习得顺序动态生成，键位 1..N 对应 ----
+  // ---- 技能：默认全部未学；升级三选一解锁 / 升级。全部自动释放（无键位、无槽位上限），技能栏仅展示等级 ----
   _buildSkillSlots() {
     const ui = this.ui, P = this.P;
     if (!ui || !ui.skillBar) return;
-    // 重建前清掉遗漏的 is-fire 动画状态由重建自然完成
     ui.skillBar.innerHTML = '';
     ui.skillSlots = {};
     const order = (P && P.skillOrder) || [];
-    order.forEach((sid, i) => {
+    order.forEach((sid) => {
       const sk = SKILLS_BY_ID[sid];
       if (!sk) return;
-      const btn = h('button', 'kui-btn kui-btn--primary lv-skill');
-      btn.type = 'button';
+      const btn = h('div', 'kui-btn kui-btn--primary lv-skill lv-skillauto');
       btn.dataset.skill = sk.id;
-      const keyLabel = String(i + 1);
       const lvNow = (P.skillLv && P.skillLv[sid]) || 1;
-      btn.title = sk.name + ' Lv.' + lvNow + '（键 ' + keyLabel + '）：' + sk.desc + ' · ' + sk.auto;
-      btn.appendChild(h('span', 'lv-skey', '', keyLabel));
+      btn.title = sk.name + ' Lv.' + lvNow + '：' + sk.desc + ' · ' + sk.auto;
       btn.appendChild(h('b', '', '', sk.name));
-      const idle = (sk.kind === 'orbit' || sk.kind === 'drone') ? '常驻' : '就绪';
-      const note = h('span', 'lv-snote', '', idle);
+      const note = h('span', 'lv-snote', '', 'Lv.' + lvNow);
       btn.appendChild(note);
-      btn.addEventListener('click', () => { this._castSkill(sk.id, true); btn.blur(); });
       ui.skillBar.appendChild(btn);
-      ui.skillSlots[sid] = { btn, note, cool: false, txt: idle };
+      ui.skillSlots[sid] = { btn, note, cool: false, txt: 'Lv.' + lvNow };
     });
-    // 触屏雾爆键：只在学会雾爆后出现（CSS .is-locked 隐藏）
-    if (ui.btnNova) ui.btnNova.classList.toggle('is-locked', !(P && P.skillLv && P.skillLv.nova));
+    // 触屏雾爆键不再保留专属入口：统一走自动释放
+    if (ui.btnNova) ui.btnNova.classList.add('is-locked');
   }
 
   _useNova() { return this._castSkill('nova', true); }
@@ -3356,29 +3460,111 @@ export class LostMode {
     return true;
   }
 
-  // ---- 自动炮台：前方架设，持续点射 ----
+  // ---- 自动炮台：前方架设，持续点射（三脚底座 + 旋转炮塔 + 双管 + 发光核心）----
+  _ensureTurretAssets() {
+    if (this._turretAssets) return;
+    const std = (c, r, m, e, ei) => new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: m, emissive: e || 0x000000, emissiveIntensity: ei || 1 });
+    const A = {
+      legGeo: new THREE.CylinderGeometry(0.05, 0.08, 0.55, 6),
+      footGeo: new THREE.CylinderGeometry(0.1, 0.13, 0.06, 8),
+      hubGeo: new THREE.CylinderGeometry(0.26, 0.3, 0.14, 12),
+      baseGeo: new THREE.CylinderGeometry(0.3, 0.34, 0.18, 12),
+      turretGeo: new THREE.SphereGeometry(0.3, 12, 8),
+      barrelGeo: new THREE.CylinderGeometry(0.045, 0.06, 0.7, 8),
+      muzzleGeo: new THREE.TorusGeometry(0.07, 0.02, 6, 12),
+      coreGeo: new THREE.SphereGeometry(0.09, 10, 8),
+      ringGeo: new THREE.TorusGeometry(0.36, 0.02, 6, 24),
+      antennaGeo: new THREE.CylinderGeometry(0.01, 0.015, 0.35, 5),
+      tipGeo: new THREE.SphereGeometry(0.03, 6, 5),
+      legMat: std(0x3a4552, 0.5, 0.7),
+      footMat: std(0x1c222a, 0.6, 0.6),
+      hubMat: std(0x6a7a8a, 0.35, 0.8),
+      turretMat: std(0x4b6b8a, 0.4, 0.6, 0x1c3a52, 0.6),
+      barrelMat: std(0x9aa6b2, 0.3, 0.85),
+      muzzleMat: new THREE.MeshBasicMaterial({ color: 0x9df3ff }),
+      coreMat: new THREE.MeshBasicMaterial({ color: 0x7df9ff }),
+      ringMat: new THREE.MeshBasicMaterial({ color: 0x7df9ff, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false }),
+      antennaMat: std(0x9aa6b2, 0.3, 0.85),
+      tipMat: new THREE.MeshBasicMaterial({ color: 0xff6a7a }),
+    };
+    this._turretAssets = A;
+  }
+
+  _buildTurret(x, z, yaw) {
+    this._ensureTurretAssets();
+    const A = this._turretAssets;
+    const grp = new THREE.Group();
+    // 三脚底座（三条腿向外张开）
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2;
+      const leg = new THREE.Mesh(A.legGeo, A.legMat);
+      leg.position.set(Math.cos(a) * 0.22, 0.26, Math.sin(a) * 0.22);
+      leg.rotation.set(Math.sin(a) * 0.55, 0, -Math.cos(a) * 0.55);
+      grp.add(leg);
+      const foot = new THREE.Mesh(A.footGeo, A.footMat);
+      foot.position.set(Math.cos(a) * 0.4, 0.03, Math.sin(a) * 0.4);
+      grp.add(foot);
+    }
+    // 中心轴 + 底盘
+    const hub = new THREE.Mesh(A.hubGeo, A.hubMat);
+    hub.position.y = 0.5;
+    grp.add(hub);
+    const base = new THREE.Mesh(A.baseGeo, A.legMat);
+    base.position.y = 0.6;
+    grp.add(base);
+    // 旋转炮塔（独立 Group，索敌时旋转它）
+    const turret = new THREE.Group();
+    turret.position.y = 0.78;
+    const head = new THREE.Mesh(A.turretGeo, A.turretMat);
+    head.scale.set(1.05, 0.8, 1.15);
+    turret.add(head);
+    // 双管（左右对称）
+    const barrels = [];
+    for (const sx of [-0.1, 0.1]) {
+      const b = new THREE.Mesh(A.barrelGeo, A.barrelMat);
+      b.rotation.x = Math.PI / 2;
+      b.position.set(sx, 0.02, -0.42);
+      turret.add(b);
+      const mz = new THREE.Mesh(A.muzzleGeo, A.muzzleMat);
+      mz.position.set(sx, 0.02, -0.78);
+      turret.add(mz);
+      barrels.push(b);
+    }
+    // 发光核心（炮塔正前方）
+    const core = new THREE.Mesh(A.coreGeo, A.coreMat);
+    core.position.set(0, 0.08, -0.28);
+    turret.add(core);
+    // 天线（炮塔顶部）
+    const ant = new THREE.Mesh(A.antennaGeo, A.antennaMat);
+    ant.position.set(0.12, 0.38, 0.1);
+    ant.rotation.z = -0.3;
+    turret.add(ant);
+    const tip = new THREE.Mesh(A.tipGeo, A.tipMat);
+    tip.position.set(0.17, 0.55, 0.1);
+    turret.add(tip);
+    grp.add(turret);
+    // 底座光环（持续旋转，标识工作范围）
+    const ring = new THREE.Mesh(A.ringGeo, A.ringMat);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 0.08;
+    grp.add(ring);
+    grp.position.set(x, 0, z);
+    grp.rotation.y = yaw || 0;
+    grp.scale.setScalar(0.01);
+    return { grp, turret, barrels, core, ring, tip };
+  }
+
   _castTurret() {
     const P = this.P, w = this.world;
     if (this.enemies.filter((e) => !e.dead).length < 2) return false;
-    if (!this._turretGeo) {
-      this._turretGeo = new THREE.CylinderGeometry(0.32, 0.42, 0.55, 10);
-      this._turretMat = new THREE.MeshStandardMaterial({ color: 0x4b6b8a, roughness: 0.4, metalness: 0.6, emissive: 0x1c3a52, emissiveIntensity: 0.6 });
-      this._turretBarrelGeo = new THREE.CylinderGeometry(0.07, 0.09, 0.62, 8);
-      this._turretBarrelMat = new THREE.MeshBasicMaterial({ color: 0x9df3ff });
-    }
     const a = P.yaw;
     const tx = P.pos.x - Math.sin(a) * 2.4, tz = P.pos.z - Math.cos(a) * 2.4;
-    const grp = new THREE.Group();
-    const base = new THREE.Mesh(this._turretGeo, this._turretMat);
-    base.position.y = 0.28;
-    grp.add(base);
-    const barrel = new THREE.Mesh(this._turretBarrelGeo, this._turretBarrelMat);
-    barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(0, 0.55, -0.3);
-    grp.add(barrel);
-    grp.position.set(tx, 0, tz);
-    w.scene.add(grp);
-    this._turrets.push({ x: tx, z: tz, grp, barrel, t: P.turretDur, cd: 0.3 });
+    const parts = this._buildTurret(tx, tz, a);
+    w.scene.add(parts.grp);
+    this._turrets.push({ x: tx, z: tz, ...parts, t: P.turretDur, cd: 0.3, born: 0, muzzleT: 0 });
+    // 架设冲击
+    w.vfx.shockwave(tx, 0.1, tz, 2.2, 0x7df9ff, 0.4, 0.2);
+    w.vfx.burst(tx, 0.5, tz, [0.55, 0.92, 1], 8, 3.5, 0.34, 0.35);
     sfx('shield');
     return true;
   }
@@ -3389,8 +3575,20 @@ export class LostMode {
     for (let i = this._turrets.length - 1; i >= 0; i--) {
       const t = this._turrets[i];
       t.t -= dt;
-      if (t.t <= 0) { if (t.grp.parent) t.grp.parent.remove(t.grp); this._turrets.splice(i, 1); continue; }
+      if (t.born < 1) t.born = Math.min(1, t.born + dt * 4);
+      const lifeK = Math.min(1, t.t / 0.35);
+      t.grp.scale.setScalar(Math.max(0.01, t.born * lifeK));
+      if (t.t <= 0) {
+        // 拆除：缩回 + 小烟
+        w.vfx.puff(t.x, 0.4, t.z, [0.2, 0.26, 0.32], 5, 1.2, 0.6);
+        if (t.grp.parent) t.grp.parent.remove(t.grp);
+        this._turrets.splice(i, 1);
+        continue;
+      }
       t.cd -= dt;
+      t.muzzleT = Math.max(0, t.muzzleT - dt);
+      t.ring.rotation.z += dt * 1.8;
+      t.tip.material = (Math.sin(this.G.time * 6) > 0) ? this._turretAssets.tipMat : this._turretAssets.coreMat;
       // 索敌
       let tgt = null, bd = 18;
       for (const e of this.enemies) {
@@ -3400,16 +3598,33 @@ export class LostMode {
       }
       if (tgt) {
         const ang = Math.atan2(tgt.x - t.x, tgt.z - t.z);
-        t.barrel.rotation.y = ang;
+        // 平滑转向
+        let dy = ang - t.turret.rotation.y;
+        while (dy > Math.PI) dy -= Math.PI * 2;
+        while (dy < -Math.PI) dy += Math.PI * 2;
+        t.turret.rotation.y += dy * Math.min(1, dt * 10);
+        t.core.scale.setScalar(1 + Math.sin(this.G.time * 12) * 0.15);
         if (t.cd <= 0) {
           t.cd = 1 / Math.max(0.4, P.turretRate);
           const ty = tgt.def.boss ? 3.4 : (tgt.def.hover > 0 ? tgt.def.hover : 1.0);
-          const dx = tgt.x - t.x, dy = ty - 0.55, dz = tgt.z - t.z;
-          const dl = Math.hypot(dx, dy, dz) || 1;
-          const sp = 30;
-          this._spawnBolt(t.x, 0.55, t.z, (dx / dl) * sp, (dy / dl) * sp, (dz / dl) * sp, tgt, P.turretDmg * P.damageMul, { life: 1.4 });
-          w.vfx.glow.emit({ x: t.x, y: 0.6, z: t.z, vx: 0, vy: 0, vz: 0, life: 0.08, size0: 0.28, size1: 0.04, color: [0.62, 0.95, 1], alpha: 0.9, drag: 1 });
+          const sx = t.x + Math.sin(t.turret.rotation.y) * 0.78, sz = t.z + Math.cos(t.turret.rotation.y) * 0.78;
+          const dx = tgt.x - sx, dy2 = ty - 0.9, dz = tgt.z - sz;
+          const dl = Math.hypot(dx, dy2, dz) || 1;
+          const sp = 34;
+          // 交替用左右管
+          const side = (t.shots = (t.shots || 0) + 1) % 2 ? 0.1 : -0.1;
+          const ox = Math.cos(t.turret.rotation.y) * side, oz = -Math.sin(t.turret.rotation.y) * side;
+          this._spawnBolt(sx + ox, 0.9, sz + oz, (dx / dl) * sp, (dy2 / dl) * sp, (dz / dl) * sp, tgt, P.turretDmg * P.damageMul, { life: 1.4 });
+          t.muzzleT = 0.08;
+          w.vfx.glow.emit({ x: sx + ox, y: 0.9, z: sz + oz, vx: 0, vy: 0, vz: 0, life: 0.1, size0: 0.4, size1: 0.04, color: [0.62, 0.95, 1], alpha: 0.95, drag: 1 });
+          // 后坐：炮塔轻微后缩
+          t.turret.position.z = 0.06;
         }
+      }
+      t.turret.position.z *= Math.exp(-14 * dt);
+      // 枪口发光（开火瞬间）
+      for (const b of t.barrels) {
+        b.material = t.muzzleT > 0 ? this._turretAssets.muzzleMat : this._turretAssets.barrelMat;
       }
     }
   }
@@ -3974,7 +4189,7 @@ export class LostMode {
       if (e.shockTick >= 0.25) {
         e.shockTick -= 0.25;
         const ey = e.def.hover > 0 ? e.def.hover : 1.0;
-        w.vfx.burst(e.x, ey, e.z, this._enemyCol(e.type).rgb, 2, 2, 0.18, 0.18);
+        w.vfx.burst(e.x, ey, e.z, this._enemyCol(e.type, e).rgb, 2, 2, 0.18, 0.18);
         e._noSplash = true;
         this._applyDamage(e, 8, false, e.x, ey, e.z);
         e._noSplash = false;
@@ -4119,6 +4334,25 @@ export class LostMode {
         e.z += (mvz / ml) * e.speed * dt;
         moving = true;
         if (!spawning) {
+          // 抄作业怪：周期性在身边召唤雾尘（带出生预警圈）
+          if (def.summon) {
+            e.summonCd2 = (e.summonCd2 == null ? def.summon.cd * 0.6 : e.summonCd2) - dt;
+            if (e.summonCd2 <= 0 && !silenced) {
+              e.summonCd2 = def.summon.cd;
+              for (let k = 0; k < def.summon.count; k++) {
+                const a = Math.random() * Math.PI * 2;
+                const [sx, sz] = this._clampToZone(e.x + Math.cos(a) * 3.2, e.z + Math.sin(a) * 3.2, 2.2);
+                this._spawnEnemy(def.summon.type, sx, sz, { spawnT: 0.7, noElite: true });
+                w.vfx.puff(sx, 0.5, sz, [0.3, 0.22, 0.42], 3, 1.0, 0.6);
+              }
+              w.vfx.shockwave(e.x, 0.6, e.z, 3.6, 0xb88cff, 0.45, 0.5);
+              sfx('warn');
+            }
+          }
+          // 监考老师：护盾被打破后按 shieldRegen 每秒回充（回满前不重新罩上）
+          if (def.shieldHp) {
+            if (e.shieldHp < e.shieldMax) e.shieldHp = Math.min(e.shieldMax, e.shieldHp + def.shieldRegen * dt);
+          }
           e.fireCd -= dt;
           if (e.fireCd <= 0 && dist < 34 && !silenced) {
             const spd = def.projSpeed;
@@ -4133,6 +4367,20 @@ export class LostMode {
             }
             w.vfx.burst(e.x, def.hover, e.z, eraser ? [1, 0.48, 0.78] : [1, 0.6, 0.32], 4, 2.4, 0.3, 0.28);
             e.fireCd = def.fireCd * (0.8 + Math.random() * 0.4);
+          }
+        }
+      } else if (def.bomber) {
+        // 爆竹粉笔：贴脸后点燃引信（红圈起手），引信烧完原地自爆；引爆前被打死也会炸
+        if (e.bombState !== 1) {
+          e.x += ax * e.speed * dt; e.z += az * e.speed * dt; moving = true;
+          if (!spawning && dist < 2.4 && !silenced) { e.bombState = 1; e.bombT = def.fuse; sfx('warn'); }
+        } else {
+          e.bombT -= dt;
+          e.x += ax * e.speed * 0.25 * dt; e.z += az * e.speed * 0.25 * dt;
+          w.vfx.glow.emit({ x: e.x, y: 1.0, z: e.z, vx: 0, vy: 1.2, vz: 0, life: 0.18, size0: 0.5, size1: 0.05, color: [1, 0.55, 0.2], alpha: 0.9, drag: 1 });
+          if (e.bombT <= 0) {
+            this._enemyBomb(e);
+            continue;
           }
         }
       } else if (def.lunge) {
@@ -4229,7 +4477,40 @@ export class LostMode {
         const t = 1 - Math.max(0, e.spawnT) / e.spawnDur;
         k = 0.2 + 0.8 * (1 - (1 - t) * (1 - t));
       }
-      e.root.scale.setScalar(e.scale * k * (1 + e.flash * 0.85));
+      // 精英：持续脉冲（体型呼吸 + 脚下光环）
+      if (e.elite) {
+        const pulse = 1 + 0.06 * Math.sin(G.time * 6 + e.phase);
+        e.root.scale.setScalar(e.scale * k * pulse * (1 + e.flash * 0.85));
+        if (Math.random() < dt * 10) {
+          const c = e.elite.color;
+          w.vfx.glow.emit({ x: e.x + (Math.random() - 0.5) * e.radius * 2, y: 0.15, z: e.z + (Math.random() - 0.5) * e.radius * 2, vx: 0, vy: 1.4, vz: 0, life: 0.5, size0: 0.36, size1: 0.03, color: [((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255], alpha: 0.75, drag: 1.2 });
+        }
+        // 吸血精英：每 3 秒回 8% 最大生命
+        if (e.elite === ELITES.vamp) {
+          e.vampT = (e.vampT == null ? 3 : e.vampT) - dt;
+          if (e.vampT <= 0) { e.vampT = 3; e.hp = Math.min(e.maxHp, e.hp + e.maxHp * 0.08); }
+        }
+      } else {
+        e.root.scale.setScalar(e.scale * k * (1 + e.flash * 0.85));
+      }
+      // 监考老师护盾罩：半透明红色球壳，护盾值归零后隐藏
+      if (def.shieldHp) {
+        if (!e._shieldMesh) {
+          const gm = new THREE.SphereGeometry(def.radius * 1.5, 14, 10);
+          const mm = new THREE.MeshBasicMaterial({ color: 0xff6b6b, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false });
+          e._shieldMesh = new THREE.Mesh(gm, mm);
+          e._shieldMesh.frustumCulled = false;
+        }
+        const sm = e._shieldMesh;
+        const on = e.shieldHp > 0 && !spawning;
+        if (on && sm.parent !== w.scene) w.scene.add(sm);
+        if (!on && sm.parent) sm.parent.remove(sm);
+        if (on) {
+          sm.position.set(e.x, (def.hover || 1.0), e.z);
+          sm.scale.setScalar(1 + 0.04 * Math.sin(G.time * 5));
+          sm.material.opacity = 0.14 + 0.10 * (e.shieldHp / e.shieldMax);
+        }
+      }
       e.root.position.set(e.x, 0, e.z);
       animateMonster(e.mon, G.time, dt, moving, (def.charge || def.lunge) && e.chargeState === 2 ? 1 : 0);
     }
@@ -4637,20 +4918,34 @@ export class LostMode {
     if (ids.length) bar.appendChild(h('div', 'lv-passmore', '', '被动 ' + ids.length + '/' + MAX_PASSIVE_SLOTS));
   }
 
+  // 基础属性成长：等级带来固定加成（技能/强化之外的保底成长曲线）
+  // 每级：伤害 +3%、射速 +1.5%、生命 +5、移速 +0.4%（移速上限 +20%）
+  _levelBonus() {
+    const lv = (this.P && this.P.level) || 1;
+    const k = lv - 1;
+    return {
+      dmg: 1 + 0.03 * k,
+      rate: 1 + 0.015 * k,
+      hp: 5 * k,
+      speed: Math.min(1.20, 1 + 0.004 * k),
+    };
+  }
+
   _recomputeStats() {
     const P = this.P, s = P.stacks;
     const ps = P.passives || (P.passives = {});
     const pl = (id) => ps[id] || 0;
-    let maxHp = PLAYER_DEF.maxHp + (s.hp || 0) * 30;
+    const LB = this._levelBonus();
+    let maxHp = (PLAYER_DEF.maxHp + (s.hp || 0) * 30 + LB.hp);   // 等级生命加成
     maxHp *= 1 + 0.10 * pl('fit');                 // 体测达标：最大生命 +10%/层
     if (pl('hospitalvip')) maxHp *= 0.90;          // 校医院VIP：最大生命 -10%
     P.maxHp = Math.round(maxHp);
     // 动态倍率（低血 / 雾边 / 脱战等）每帧在 _updatePlayer 里叠到 P.speed / P.damageMul / P.critChance
-    P.baseSpeed = PLAYER_DEF.speed * (1 + 0.12 * (s.speed || 0));
+    P.baseSpeed = PLAYER_DEF.speed * (1 + 0.12 * (s.speed || 0)) * LB.speed;
     P.speed = P.baseSpeed;
-    P.baseDmgMul = (1 + 0.25 * (s.dmg || 0)) * (pl('curse') ? 1.30 : 1);
+    P.baseDmgMul = (1 + 0.25 * (s.dmg || 0)) * (pl('curse') ? 1.30 : 1) * LB.dmg;
     P.damageMul = P.baseDmgMul;
-    P.baseFireRate = PLAYER_DEF.fireRate * (1 + 0.22 * (s.rate || 0));
+    P.baseFireRate = PLAYER_DEF.fireRate * (1 + 0.22 * (s.rate || 0)) * LB.rate;
     P.fireRate = P.baseFireRate;
     P.baseCritChance = PLAYER_DEF.critChance + 0.12 * (s.crit || 0) + 0.05 * pl('nightread');
     P.critChance = P.baseCritChance;
@@ -4810,7 +5105,6 @@ export class LostMode {
       const lv0 = P.skillLv[sk.id] || 0;
       const maxLv = this._skillMaxLv(sk, P);
       if (lv0 >= maxLv) continue;
-      if (lv0 === 0 && P.skillOrder.length >= MAX_SKILL_SLOTS) continue;   // 技能槽已满：只出强化，不再解锁新技能
       const rule = SKILL_RULES[sk.id];
       if (lv0 === 0) {
         cands.push({
@@ -4892,7 +5186,6 @@ export class LostMode {
       const sid = u.skillId, sk = SKILLS_BY_ID[sid];
       const prev = P.skillLv[sid] || 0;
       const maxLv = this._skillMaxLv(sk, P);
-      if (prev === 0 && P.skillOrder.length >= MAX_SKILL_SLOTS) { this._luChoices = []; return; }
       P.skillLv[sid] = Math.min(maxLv, prev + 1);
       if (prev === 0) { P.skillOrder.push(sid); P.skillNext[sid] = 0; }
       this._recomputeStats();
@@ -5227,6 +5520,7 @@ export class LostMode {
       const e = this.enemies.pop();
       e.root.visible = false;
       if (e.root.parent) e.root.parent.remove(e.root);
+      if (e._shieldMesh) { if (e._shieldMesh.parent) e._shieldMesh.parent.remove(e._shieldMesh); e._shieldMesh = null; }
       if (this.pools[e.type]) this.pools[e.type].push(e.mon);
     }
     while (this.dying.length) {

@@ -73,6 +73,29 @@ function initShared() {
     bucketBase: new THREE.CylinderGeometry(0.4, 0.4, 0.05, 12),
     bucketRim: new THREE.TorusGeometry(0.54, 0.045, 6, 14),
     wad: new THREE.IcosahedronGeometry(0.17, 0),
+    // 重做模型共用几何
+    cone: new THREE.ConeGeometry(1, 1, 10),
+    cyl: new THREE.CylinderGeometry(1, 1, 1, 12),
+    cylT: new THREE.CylinderGeometry(0.6, 1, 1, 12),
+    torus: new THREE.TorusGeometry(1, 0.08, 8, 24),
+    box: new THREE.BoxGeometry(1, 1, 1),
+    oct: new THREE.OctahedronGeometry(1, 0),
+    hex: new THREE.CylinderGeometry(1, 1, 1, 6),
+    wing: new THREE.ConeGeometry(0.5, 1, 4),
+    // 抄作业怪：作业本 + 笔
+    bookCover: new THREE.BoxGeometry(0.95, 1.15, 0.08),
+    bookPage: new THREE.BoxGeometry(0.86, 1.05, 0.05),
+    pencil: new THREE.CylinderGeometry(0.045, 0.045, 1.3, 8),
+    pencilTip: new THREE.ConeGeometry(0.045, 0.16, 8),
+    // 爆竹粉笔
+    cracker: new THREE.CylinderGeometry(0.2, 0.2, 0.75, 12),
+    fuse: new THREE.CylinderGeometry(0.025, 0.025, 0.4, 6),
+    spark: new THREE.SphereGeometry(0.09, 8, 6),
+    // 监考老师：讲台夹板 + 眼镜 + 红笔
+    clipboard: new THREE.BoxGeometry(0.7, 1.0, 0.07),
+    clip: new THREE.BoxGeometry(0.3, 0.12, 0.1),
+    glassRing: new THREE.TorusGeometry(0.2, 0.035, 8, 18),
+    redpen: new THREE.CylinderGeometry(0.035, 0.035, 1.1, 8),
   };
   M = {
     wispBody: std(0x151a24, { rough: 1 }),
@@ -102,6 +125,23 @@ function initShared() {
     eyeWarn: glow(0xff6a7a),
     eyeCyan: glow(0x7df9ff),
     eyeAmber: glow(0xffc24a),
+    // 重做材质
+    steel: std(0x9aa6b2, { rough: 0.35, metal: 0.75 }),
+    steelDark: std(0x4a5560, { rough: 0.4, metal: 0.7 }),
+    chalkWhite: std(0xf2f4f0, { rough: 0.95 }),
+    paperCream: std(0xf3ecd8, { rough: 0.92 }),
+    paperLine: glow(0x6a86a8),
+    notebookBlue: std(0x2a4a8a, { rough: 0.8 }),
+    pencilYellow: std(0xe9c23a, { rough: 0.6 }),
+    pencilLead: std(0x1a1a1a, { rough: 0.5 }),
+    red: std(0xc83a3a, { rough: 0.6 }),
+    redGlow: glow(0xff3a3a),
+    orangeGlow: glow(0xff8c2a),
+    sparkGlow: glow(0xfff0a0),
+    wardenCoat: std(0x3a3f4a, { rough: 0.85 }),
+    wardenSkin: std(0xd9b89a, { rough: 0.9 }),
+    glass: new THREE.MeshBasicMaterial({ color: 0xcfe8ff, transparent: true, opacity: 0.35 }),
+    shieldRed: new THREE.MeshBasicMaterial({ color: 0xff6b6b, transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false }),
   };
 }
 
@@ -113,7 +153,7 @@ function addMesh(parent, geo, mat, x = 0, y = 0, z = 0) {
 }
 
 function shadowRadius(type) {
-  return type === 'boss' ? 2.5 : type === 'desk' ? 0.95 : type === 'bucket' ? 0.88 : type === 'eraser' ? 0.68 : 0.6;
+  return type === 'boss' ? 2.5 : type === 'desk' ? 0.95 : type === 'bucket' ? 0.88 : type === 'warden' ? 0.7 : type === 'eraser' ? 0.68 : type === 'summoner' ? 0.62 : 0.55;
 }
 
 function blobShadow(root, radius) {
@@ -225,49 +265,202 @@ function buildGLBMonster(type) {
   return { body, refs };
 }
 
-// ---- 扫帚怪：立着的长柄扫帚，帚头朝前、两只红眼，冲刺时整个前倾 ----
+// ---- 扫帚怪：骑在扫帚上的"飞行扫把"，帚头朝前，金属箍 + 红眼，冲刺时整体前倾 ----
 function buildFallbackBroom() {
   const body = new THREE.Group();
-  const handle = addMesh(body, G.broomHandle, M.broomWood, 0, 1.28, 0.08);
-  handle.rotation.x = 0.1;
-  const tie = addMesh(body, G.broomTie, M.eraserBlue, 0, 0.5, -0.01);
-  const head = addMesh(body, G.broomHead, M.bristle, 0, 0.26, -0.03);
-  const eyeL = addMesh(body, G.eye, M.eyeWarn, -0.12, 0.42, -0.36);
-  const eyeR = addMesh(body, G.eye, M.eyeWarn, 0.12, 0.42, -0.36);
-  eyeL.scale.setScalar(0.06); eyeR.scale.setScalar(0.06);
-  return { body, refs: { handle, head, tie, eyeL, eyeR } };
+  // 主杆（稍粗、带锥度，倾斜像骑乘姿态）
+  const handle = addMesh(body, G.cylT, M.wood, 0, 1.1, 0.1);
+  handle.scale.set(0.07, 1.9, 0.07);
+  handle.rotation.x = 0.22;
+  // 尾端穗（几根细枝散开）
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2;
+    const tw = addMesh(body, G.cyl, M.bristle, Math.cos(a) * 0.12, 2.0, 0.3 + Math.sin(a) * 0.1);
+    tw.scale.set(0.02, 0.5, 0.02);
+    tw.rotation.set(0.4 + Math.sin(a) * 0.3, 0, Math.cos(a) * 0.35);
+  }
+  // 前端帚头：金属箍 + 层层刷毛
+  const collar = addMesh(body, G.torus, M.steel, 0, 0.34, -0.1);
+  collar.rotation.x = Math.PI / 2;
+  collar.scale.setScalar(0.17);
+  const head = new THREE.Group();
+  head.position.set(0, 0.22, -0.18);
+  for (let i = 0; i < 9; i++) {
+    const a = (i / 9) * Math.PI * 2;
+    const br = addMesh(head, G.cone, M.bristle, Math.cos(a) * 0.17, -0.05, Math.sin(a) * 0.17);
+    br.scale.set(0.07, 0.62, 0.07);
+    br.rotation.set(Math.PI + Math.sin(a) * 0.35, 0, -Math.cos(a) * 0.35);
+  }
+  body.add(head);
+  // 红眼（在箍上方，朝前）
+  const eyeL = addMesh(body, G.eye, M.eyeWarn, -0.1, 0.5, -0.22);
+  const eyeR = addMesh(body, G.eye, M.eyeWarn, 0.1, 0.5, -0.22);
+  eyeL.scale.setScalar(0.065); eyeR.scale.setScalar(0.065);
+  return { body, refs: { handle, head, collar, eyeL, eyeR } };
 }
 
-// ---- 橡皮怪：悬浮的粉色橡皮，蓝套环 + 青色眼，三连射 ----
+// ---- 橡皮怪：带包装纸套的粉橡皮，套上有品牌条纹，双眼 + 小嘴，悬浮时轻微摇晃 ----
 function buildFallbackEraser() {
   const body = new THREE.Group();
-  const core = addMesh(body, G.eraserBody, M.eraserPink, 0, 1.15, 0);
-  core.rotation.z = 0.12;
-  const sleeve = addMesh(body, G.eraserSleeve, M.eraserBlue, 0, 1.22, 0);
-  sleeve.rotation.z = 0.12;
-  const eyeL = addMesh(body, G.eye, M.eyeCyan, -0.2, 1.1, -0.19);
-  const eyeR = addMesh(body, G.eye, M.eyeCyan, 0.2, 1.1, -0.19);
-  eyeL.scale.setScalar(0.07); eyeR.scale.setScalar(0.07);
-  return { body, refs: { core, sleeve, eyeL, eyeR } };
+  const core = addMesh(body, G.box, M.eraserPink, 0, 1.15, 0);
+  core.scale.set(0.92, 0.5, 0.4);
+  core.rotation.z = 0.1;
+  // 纸套（斜套在中间，带两道深色条纹）
+  const sleeve = new THREE.Group();
+  sleeve.position.set(0, 1.18, 0);
+  sleeve.rotation.z = 0.1;
+  const sv = addMesh(sleeve, G.box, M.eraserBlue, 0, 0, 0);
+  sv.scale.set(0.96, 0.22, 0.43);
+  for (const y of [-0.06, 0.06]) {
+    const st = addMesh(sleeve, G.box, M.paperLine, 0, y, 0);
+    st.scale.set(0.97, 0.015, 0.44);
+  }
+  body.add(sleeve);
+  // 两只青眼（靠前），中间一张小嘴
+  const eyeL = addMesh(body, G.eye, M.eyeCyan, -0.2, 1.1, -0.21);
+  const eyeR = addMesh(body, G.eye, M.eyeCyan, 0.2, 1.1, -0.21);
+  eyeL.scale.setScalar(0.075); eyeR.scale.setScalar(0.075);
+  const mouth = addMesh(body, G.box, M.pencilLead, 0, 0.98, -0.215);
+  mouth.scale.set(0.14, 0.035, 0.02);
+  return { body, refs: { core, sleeve, eyeL, eyeR, mouth } };
 }
 
-// ---- 废纸篓怪：敞口铁皮废纸篓，肚里塞满废纸团，死亡分裂 ----
+// ---- 废纸篓怪：铁皮网眼废纸篓，口沿翻边，内部废纸团随移动弹跳；死亡分裂 ----
 function buildFallbackBucket() {
   const body = new THREE.Group();
-  const shell = addMesh(body, G.bucketBody, M.bucketBlue, 0, 0.53, 0);
-  const base = addMesh(body, G.bucketBase, M.bucketRim, 0, 0.03, 0);
-  const rim = addMesh(body, G.bucketRim, M.bucketRim, 0, 1.04, 0);
+  // 外壳（铁皮，带竖向棱线）
+  const shell = addMesh(body, G.cylT, M.bucketBlue, 0, 0.55, 0);
+  shell.scale.set(0.55, 1.05, 0.55);
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * Math.PI * 2;
+    const rib = addMesh(body, G.box, M.bucketRim, Math.cos(a) * 0.5, 0.55, Math.sin(a) * 0.5);
+    rib.scale.set(0.03, 1.0, 0.03);
+    rib.rotation.y = -a;
+  }
+  // 口沿翻边 + 底座
+  const rim = addMesh(body, G.torus, M.bucketRim, 0, 1.08, 0);
   rim.rotation.x = Math.PI / 2;
+  rim.scale.setScalar(0.56);
+  const base = addMesh(body, G.cyl, M.steelDark, 0, 0.04, 0);
+  base.scale.set(0.42, 0.06, 0.42);
+  // 内部废纸团
   const wads = [], wadY = [];
-  for (const [x, y, z] of [[-0.16, 1.0, -0.1], [0.2, 1.06, 0.08], [0.02, 1.12, 0.18], [-0.05, 0.98, 0.2]]) {
+  for (const [x, y, z] of [[-0.16, 1.0, -0.1], [0.2, 1.06, 0.08], [0.02, 1.12, 0.18], [-0.05, 0.98, 0.2], [0.12, 1.1, -0.18]]) {
     const w = addMesh(body, G.wad, M.paperWad, x, y, z);
     w.rotation.set(x * 3, y * 5, z * 4);
     wads.push(w); wadY.push(y);
   }
-  const eyeL = addMesh(body, G.eye, M.eyeAmber, -0.17, 0.72, -0.47);
-  const eyeR = addMesh(body, G.eye, M.eyeAmber, 0.17, 0.72, -0.47);
-  eyeL.scale.setScalar(0.085); eyeR.scale.setScalar(0.085);
+  // 琥珀眼（贴外壳前方）
+  const eyeL = addMesh(body, G.eye, M.eyeAmber, -0.17, 0.74, -0.5);
+  const eyeR = addMesh(body, G.eye, M.eyeAmber, 0.17, 0.74, -0.5);
+  eyeL.scale.setScalar(0.09); eyeR.scale.setScalar(0.09);
   return { body, refs: { shell, base, rim, wads, wadY, eyeL, eyeR } };
+}
+
+// ---- 抄作业怪：一本翻开的作业本，中间插着铅笔，周围漂浮小纸片 ----
+function buildFallbackSummoner() {
+  const body = new THREE.Group();
+  // 封面 + 内页（两本叠成 V 形）
+  const coverL = addMesh(body, G.bookCover, M.notebookBlue, -0.22, 1.3, 0);
+  coverL.rotation.z = 0.42; coverL.rotation.y = 0.15;
+  const coverR = addMesh(body, G.bookCover, M.notebookBlue, 0.22, 1.3, 0);
+  coverR.rotation.z = -0.42; coverR.rotation.y = -0.15;
+  const pageL = addMesh(body, G.bookPage, M.paperCream, -0.2, 1.33, -0.03);
+  pageL.rotation.z = 0.42; pageL.rotation.y = 0.15;
+  const pageR = addMesh(body, G.bookPage, M.paperCream, 0.2, 1.33, -0.03);
+  pageR.rotation.z = -0.42; pageR.rotation.y = -0.15;
+  // 页面条纹
+  for (let i = -2; i <= 2; i++) {
+    const l1 = addMesh(body, G.box, M.paperLine, -0.2 + i * 0.01, 1.33 + i * 0.14, -0.06);
+    l1.scale.set(0.6, 0.012, 0.01); l1.rotation.z = 0.42; l1.rotation.y = 0.15;
+    const l2 = addMesh(body, G.box, M.paperLine, 0.2 - i * 0.01, 1.33 + i * 0.14, -0.06);
+    l2.scale.set(0.6, 0.012, 0.01); l2.rotation.z = -0.42; l2.rotation.y = -0.15;
+  }
+  // 插在中间的铅笔（斜插）
+  const pencil = addMesh(body, G.pencil, M.pencilYellow, 0, 1.55, 0);
+  pencil.rotation.z = 0.3;
+  const tip = addMesh(body, G.pencilTip, M.paperCream, -0.18, 2.16, 0);
+  tip.rotation.z = 0.3;
+  const lead = addMesh(body, G.pencilTip, M.pencilLead, -0.2, 2.2, 0);
+  lead.scale.setScalar(0.35); lead.rotation.z = 0.3;
+  // 漂浮的小纸片（环绕）
+  const pages = [];
+  for (let i = 0; i < 4; i++) {
+    const pg = addMesh(body, G.box, M.paperCream, 0, 1.3, 0);
+    pg.scale.set(0.22, 0.3, 0.01);
+    pages.push(pg);
+  }
+  // 紫色单眼（在书脊上方）
+  const eye = addMesh(body, G.eye, M.magenta, 0, 1.05, -0.12);
+  eye.scale.setScalar(0.1);
+  return { body, refs: { coverL, coverR, pageL, pageR, pencil, pages, eye } };
+}
+
+// ---- 爆竹粉笔：一支立着的大号爆竹粉笔，顶部引信 + 火花，点燃后火花变大 ----
+function buildFallbackBomber() {
+  const body = new THREE.Group();
+  const shell = addMesh(body, G.cracker, M.red, 0, 0.9, 0);
+  // 上下两道金箍
+  for (const y of [0.6, 1.2]) {
+    const band = addMesh(body, G.torus, M.pencilYellow, 0, y, 0);
+    band.rotation.x = Math.PI / 2;
+    band.scale.setScalar(0.2);
+  }
+  // 白色粉笔段（下端）
+  const chalk = addMesh(body, G.cyl, M.chalkWhite, 0, 0.46, 0);
+  chalk.scale.set(0.2, 0.2, 0.2);
+  // 引信 + 火花
+  const fuse = addMesh(body, G.fuse, M.pencilLead, 0.05, 1.45, 0);
+  fuse.rotation.z = -0.4;
+  const spark = addMesh(body, G.spark, M.sparkGlow, 0.13, 1.62, 0);
+  // 愤怒眼
+  const eyeL = addMesh(body, G.eye, M.eyeWarn, -0.09, 1.0, -0.19);
+  const eyeR = addMesh(body, G.eye, M.eyeWarn, 0.09, 1.0, -0.19);
+  eyeL.scale.setScalar(0.055); eyeR.scale.setScalar(0.055);
+  const browL = addMesh(body, G.box, M.pencilLead, -0.09, 1.08, -0.2);
+  browL.scale.set(0.1, 0.02, 0.02); browL.rotation.z = -0.5;
+  const browR = addMesh(body, G.box, M.pencilLead, 0.09, 1.08, -0.2);
+  browR.scale.set(0.1, 0.02, 0.02); browR.rotation.z = 0.5;
+  return { body, refs: { shell, chalk, fuse, spark, eyeL, eyeR, browL, browR } };
+}
+
+// ---- 监考老师：夹着讲台的严肃老师，眼镜反光，手里红笔；带红色护盾 ----
+function buildFallbackWarden() {
+  const body = new THREE.Group();
+  // 身体（长外套）
+  const coat = addMesh(body, G.cylT, M.wardenCoat, 0, 0.95, 0);
+  coat.scale.set(0.42, 1.3, 0.36);
+  // 头
+  const headM = addMesh(body, G.sphere, M.wardenSkin, 0, 1.85, 0);
+  headM.scale.setScalar(0.3);
+  // 眼镜（两个圆环 + 桥）
+  const glL = addMesh(body, G.glassRing, M.steelDark, -0.12, 1.88, -0.26);
+  const glR = addMesh(body, G.glassRing, M.steelDark, 0.12, 1.88, -0.26);
+  const lensL = addMesh(body, G.eye, M.glass, -0.12, 1.88, -0.27);
+  lensL.scale.setScalar(0.17);
+  const lensR = addMesh(body, G.eye, M.glass, 0.12, 1.88, -0.27);
+  lensR.scale.setScalar(0.17);
+  const bridge = addMesh(body, G.box, M.steelDark, 0, 1.88, -0.27);
+  bridge.scale.set(0.1, 0.025, 0.02);
+  // 严厉眼神（眼镜后发光）
+  const eyeL = addMesh(body, G.eye, M.redGlow, -0.12, 1.88, -0.28);
+  const eyeR = addMesh(body, G.eye, M.redGlow, 0.12, 1.88, -0.28);
+  eyeL.scale.setScalar(0.06); eyeR.scale.setScalar(0.06);
+  // 嘴（一条直线）
+  const mouth = addMesh(body, G.box, M.pencilLead, 0, 1.74, -0.28);
+  mouth.scale.set(0.12, 0.02, 0.02);
+  // 左手夹板
+  const board = addMesh(body, G.clipboard, M.wood, -0.5, 1.15, -0.15);
+  board.rotation.z = 0.25; board.rotation.y = 0.3;
+  const clip = addMesh(body, G.clip, M.steel, -0.5, 1.68, -0.15);
+  clip.rotation.z = 0.25; clip.rotation.y = 0.3;
+  // 右手红笔
+  const pen = addMesh(body, G.redpen, M.red, 0.5, 1.1, -0.15);
+  pen.rotation.z = -0.9; pen.rotation.x = 0.4;
+  // 头顶三角帽（监考帽）
+  const cap = addMesh(body, G.cone, M.wardenCoat, 0, 2.22, 0);
+  cap.scale.set(0.3, 0.35, 0.3);
+  return { body, refs: { coat, headM, glL, glR, lensL, lensR, eyeL, eyeR, board, pen, cap, mouth } };
 }
 
 // 生成一只怪：root 的位置/朝向由主循环控制；body 为悬空/动画子组
@@ -282,7 +475,10 @@ export function createMonster(type) {
         : type === 'broom' ? buildFallbackBroom()
           : type === 'eraser' ? buildFallbackEraser()
             : type === 'bucket' ? buildFallbackBucket()
-              : buildFallbackBoss());
+              : type === 'summoner' ? buildFallbackSummoner()
+                : type === 'bomber' ? buildFallbackBomber()
+                  : type === 'warden' ? buildFallbackWarden()
+                    : buildFallbackBoss());
   root.add(built.body);
   const shadow = blobShadow(root, shadowRadius(type));
   const shadowMat = type === 'boss' ? M.shadow.clone() : M.shadow;
@@ -322,19 +518,46 @@ export function animateMonster(mon, t, dt, moving, charge) {
     body.rotation.x = charge ? -0.62 : Math.sin(t * (moving ? 9 : 4.5) + ph) * 0.08;
     body.position.y = charge ? 0.2 : Math.abs(Math.sin(t * (moving ? 9 : 4.5) + ph)) * 0.13;
     body.rotation.z = Math.sin(t * 7.2 + ph) * (moving ? 0.12 : 0.04);
-    if (refs.eyeL) { const k = 1 + (charge ? 0.5 : Math.sin(t * 6 + ph) * 0.12); refs.eyeL.scale.setScalar(0.06 * k); refs.eyeR.scale.setScalar(0.06 * k); }
+    if (refs.head) refs.head.rotation.z = Math.sin(t * 8 + ph) * 0.12;
+    if (refs.eyeL) { const k = 1 + (charge ? 0.5 : Math.sin(t * 6 + ph) * 0.12); refs.eyeL.scale.setScalar(0.065 * k); refs.eyeR.scale.setScalar(0.065 * k); }
   } else if (type === 'eraser') {
     body.position.y = Math.sin(t * 3.2 + ph) * 0.09;
     body.rotation.z = Math.sin(t * 2.6 + ph) * 0.14;
     body.rotation.x = Math.sin(t * 3.8 + ph) * 0.08 + (charge ? -0.16 : 0);
-    if (refs.eyeL) { const k = 1 + Math.sin(t * 5 + ph) * 0.15; refs.eyeL.scale.setScalar(0.07 * k); refs.eyeR.scale.setScalar(0.07 * k); }
+    if (refs.eyeL) { const k = 1 + Math.sin(t * 5 + ph) * 0.15; refs.eyeL.scale.setScalar(0.075 * k); refs.eyeR.scale.setScalar(0.075 * k); }
+    if (refs.mouth) refs.mouth.scale.y = 0.035 + 0.02 * Math.abs(Math.sin(t * 4 + ph));
   } else if (type === 'bucket') {
     body.position.y = Math.abs(Math.sin(t * (moving ? 6.4 : 2.2) + ph)) * 0.08;
     body.rotation.z = Math.sin(t * 5 + ph) * (moving ? 0.09 : 0.03);
     if (refs.wads) {
-      for (let i = 0; i < refs.wads.length; i++) refs.wads[i].position.y = refs.wadY[i] + Math.sin(t * 3.1 + i * 1.7 + ph) * 0.045;
+      for (let i = 0; i < refs.wads.length; i++) refs.wads[i].position.y = refs.wadY[i] + Math.sin(t * 3.1 + i * 1.7 + ph) * (moving ? 0.08 : 0.045);
     }
-    if (refs.eyeL) { const k = 1 + Math.sin(t * 4.2 + ph) * 0.1; refs.eyeL.scale.setScalar(0.085 * k); refs.eyeR.scale.setScalar(0.085 * k); }
+    if (refs.eyeL) { const k = 1 + Math.sin(t * 4.2 + ph) * 0.1; refs.eyeL.scale.setScalar(0.09 * k); refs.eyeR.scale.setScalar(0.09 * k); }
+  } else if (type === 'summoner') {
+    body.position.y = 0.2 + Math.sin(t * 2.4 + ph) * 0.1;
+    body.rotation.y = Math.sin(t * 1.2 + ph) * 0.2;
+    body.rotation.z = Math.sin(t * 2.8 + ph) * 0.06;
+    if (refs.pages) {
+      for (let i = 0; i < refs.pages.length; i++) {
+        const a = t * 1.8 + (i / refs.pages.length) * Math.PI * 2 + ph;
+        refs.pages[i].position.set(Math.cos(a) * 0.9, 1.3 + Math.sin(t * 3 + i) * 0.25, Math.sin(a) * 0.9);
+        refs.pages[i].rotation.set(t * 2 + i, a, t * 1.5);
+      }
+    }
+    if (refs.eye) refs.eye.scale.setScalar(0.1 + Math.sin(t * 5 + ph) * 0.015);
+    if (refs.pencil) refs.pencil.rotation.z = 0.3 + Math.sin(t * 6 + ph) * 0.08;
+  } else if (type === 'bomber') {
+    body.position.y = Math.abs(Math.sin(t * (moving ? 12 : 5) + ph)) * 0.1;
+    body.rotation.x = charge ? -0.3 : Math.sin(t * (moving ? 12 : 5) + ph) * 0.1;
+    body.rotation.z = Math.sin(t * 9 + ph) * (moving ? 0.15 : 0.05);
+    if (refs.spark) { refs.spark.scale.setScalar(1 + Math.sin(t * 18 + ph) * 0.5 + (charge ? 1.2 : 0)); refs.spark.material = M.orangeGlow; }
+    if (refs.eyeL) { refs.eyeL.scale.setScalar(0.055 * (1 + Math.sin(t * 10 + ph) * 0.2)); refs.eyeR.scale.setScalar(0.055 * (1 + Math.sin(t * 10 + ph) * 0.2)); }
+  } else if (type === 'warden') {
+    body.position.y = Math.sin(t * 1.8 + ph) * 0.05;
+    body.rotation.z = Math.sin(t * 1.4 + ph) * 0.03;
+    if (refs.eyeL) { const k = 1 + Math.sin(t * 3 + ph) * 0.2; refs.eyeL.scale.setScalar(0.06 * k); refs.eyeR.scale.setScalar(0.06 * k); }
+    if (refs.pen) refs.pen.rotation.z = -0.9 + Math.sin(t * 7 + ph) * 0.25;
+    if (refs.board) refs.board.rotation.z = 0.25 + Math.sin(t * 7 + ph) * 0.08;
   } else {
     body.position.y = 4.1 + Math.sin(t * 1.4 + ph) * 0.35;
     body.rotation.z = Math.sin(t * 0.9 + ph) * 0.07;
