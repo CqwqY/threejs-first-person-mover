@@ -20,6 +20,7 @@ export default {
         perftest: path.join(root, 'perftest.html'),
         download: path.join(root, 'download.html'),
         cinematic: path.join(root, 'cinematic.html'),
+        preview: path.join(root, 'preview.html'),
       },
     },
   },

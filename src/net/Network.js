@@ -36,7 +36,7 @@ const RTC_SLOW_BASE_DELAY = 30000; // 慢速兜底起始间隔
 export class Network {
   constructor(url, token) {
     this.url = url;
-    this.token = token || ''; // 登录会话 token；空串表示游客
+    this.token = token || ''; // 登录会话 token（账号登录后才有；服务端已关闭游客通道，无 token 会被拒绝）
     this.ws = null;
 
     // 消息回调列表
@@ -48,12 +48,13 @@ export class Network {
     this._reconnectMaxDelay = 8000; // 退避上限
     this._reconnectTimer = null;   // 待执行的重连定时器（失败判定/手动重试时要能取消）
 
-    // 连接状态机：'connecting' | 'open' | 'reconnecting' | 'failed'
+    // 连接状态机：'connecting' | 'open' | 'reconnecting' | 'failed' | 'authfail'
     // 传给 UI 的语义：
     //   connecting   首次连接中（开局，还没成功过）
     //   open         已连上（正常游玩）
     //   reconnecting 掉线后正在重连（attempt: 第几次 / max: 总次数）
     //   failed       重连 5 次都失败 —— 已脱机，需要提示「网络错误」并提供手动重试
+    //   authfail     服务端拒绝登录（未携带有效账号 / 游客通道已关闭 / 令牌失效）—— 终态，不自动重连
     this._status = 'connecting';
     this._statusHandlers = [];
     this._everOpened = false; // 是否成功连上过（用于区分「首次连接」与「断线重连」）
@@ -211,7 +212,7 @@ export class Network {
       // ⚠ 先记标志再切状态 —— 状态回调里要立刻读它来区分「首次连上」与「重连恢复」
       this._lastOpenWasReconnect = wasReconnect;
       this._setStatus('open');
-      // 连接握手：携带 token 登录；游客 token 为空不发送，服务端按未登录处理
+      // 连接握手：携带 token 登录（服务端已关闭游客通道：无 token 会在超时后被拒绝并断开）
       if (this.token) {
         this.send({ t: 'auth', token: this.token });
       }
@@ -238,7 +239,7 @@ export class Network {
 
   // 断线后按间隔重连；指数退避；超过最大次数则标记 failed（不静默放弃）
   _scheduleReconnect() {
-    if (this._status === 'failed') return; // 已是终态，等手动 retry
+    if (this._status === 'failed' || this._status === 'authfail') return; // 终态：失败等手动 retry；被拒登录需重新登录
     if (this._reconnectAttempts >= this._maxReconnect) {
       // 5 次都失败：判定「网络错误」，通知 UI 并停止自动重连
       this._setStatus('failed');
@@ -279,6 +280,12 @@ export class Network {
   //   客户端当成游戏消息分发后静默丢弃 → RTT 永远 0、P2P 信令回执看不见。
   _dispatch(msg) {
     if (!msg || typeof msg !== 'object') return;
+    // 服务端拒绝登录（仅限已注册账号 / 令牌失效）→ 终态，停掉重连，交给 UI 弹「重新登录」
+    if (msg.t === 'auth' && msg.ok === false) {
+      this._setStatus('authfail');
+      try { if (this.ws) this.ws.close(); } catch { /* 已关闭 */ }
+      return;
+    }
     if (msg.t === 'pong') { this._onPong(msg); return; }
     if (msg.t === 'ping') { this.send({ t: 'pong', c: msg.c }); return; }
     if (msg.t === 'signal_ack') {

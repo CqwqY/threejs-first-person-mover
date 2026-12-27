@@ -357,6 +357,15 @@ export class Game {
     // 远处哑光材质 Lambert 降级：默认开，?lodmat=0 可整块关掉做 A/B 对照
     this._lodMatOn = true;
     try { if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('lodmat') === '0') this._lodMatOn = false; } catch (e) { /* 无 location：保持默认 */ }
+    // 远处纯色化（「距离篡改纹理」）：超过 _lodSolidDist 后，把 base 贴图换成 1×1 平均色 DataTexture，
+    // 保留受光/明暗（Lambert）但不再采样大贴图 —— 远处各层窗户/瓷砖细节本来就糊成一片纯色。
+    // ⚠ 只换 material.map 的指向（贴图槽位仍在 → 着色器程序与廉价副本完全相同，零重编译）；
+    //   贴图取不到（跨域污染/无 image）就整材质跳过，永远保持原样。?lodtex=0 可关。
+    this._lodSolidOn = true;
+    try { if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('lodtex') === '0') this._lodSolidOn = false; } catch (e) { /* 保持默认 */ }
+    this._lodSolidDist = 55;    // 水平距离阈值（米）：比 42m 的廉价材质档再远一档
+    this._solidCache = new Map();     // base.uuid -> 纯色副本材质（失败存 null）
+    this._solidTexCache = new Map();  // map.uuid -> 1×1 平均色 DataTexture（失败存 null）
     this._lodFrame = 0;         // 每 6 帧评估一次，摊薄遍历成本
     // 色调映射：用 ACES 把（太阳光 + 环境 IBL + 用户摆放的灯）的累加柔和压回 [0,1]，
     // 高光不再硬 clip 成死白 —— 解决"白天光跟着太阳叠加更亮、且发硬不柔"。
@@ -444,7 +453,10 @@ export class Game {
         if (this.localPlayer) this.localPlayer.markCollidersDirty();
         return optimizeEditorScene(this.scene);
       })
-      .then(() => this._precompileShaders())   // 预编译材质变体，灭掉首帧重编译冻结（在加载屏期间执行）
+      // ⚠ 候选必须在场景真的加载完之后重扫：_precompileShaders 里的首次扫描可能早于远端 GLB 到场
+      //   （实测线上只扫到 37 个早期网格、0 个带贴图 → 距离分级/纯色化对整片建筑从未生效）。
+      //   重扫后放开 _shadersCompiled 让预热把那批新候选的廉价/纯色程序一并编掉（加载屏内，玩家看不到）。
+      .then(() => { this._rescanLod(); this._shadersCompiled = false; return this._precompileShaders(); })   // 预编译材质变体，灭掉首帧重编译冻结（在加载屏期间执行）
       .then(() => { this._collectFishPonds(); })   // GLB 加载完 → 登记钓鱼池
       .then(() => { if (this._tpParam && this._placed) this._teleportLocal(+this._tpParam[1], 0, +this._tpParam[2]); })  // 调试直达（场景晚于 welcome 到达时补传）
       .then(() => { if (this.mapIndex && this.mapIndex.invalidateBake) this.mapIndex.invalidateBake(); }) // GLB 异步加载完 → 重烘焙俯瞰图（只一次）
@@ -1744,7 +1756,10 @@ export class Game {
         const prevMats = new Array(this._lodCands.length);
         for (let i = 0; i < this._lodCands.length; i++) {
           prevMats[i] = this._lodCands[i].mesh.material;
-          this._lodCands[i].mesh.material = this._lodCheap(this._lodCands[i].base);
+          // 带贴图的候选直接挂纯色副本预热（它与廉价副本的程序键相同：贴图槽位都在 → 一并覆盖两档）
+          const base = this._lodCands[i].base;
+          const sm = (this._lodSolidOn && base && base.map) ? this._lodSolid(base) : null;
+          this._lodCands[i].mesh.material = sm || this._lodCheap(base);
           this._lodCands[i].mesh.userData.__lodFar = false;
         }
         try { if (typeof r.compile === 'function') r.compile(this.scene, this.camera); } catch (e2) { /* 忽略 */ }
@@ -1779,6 +1794,7 @@ export class Game {
   _scanLodCandidates() {
     this._lodCands.length = 0;
     this._cheapCache.clear();
+    this._solidCache.clear(); // 纯色副本随材质扫描重建（_solidTexCache 只按贴图缓存，不用清）
     const tmp = new THREE.Vector3();
     this.scene.traverse((o) => {
       if (!o.isMesh) return;
@@ -1835,7 +1851,55 @@ export class Game {
     return c;
   }
 
-  // 每 6 帧评估一次：远处挂廉价副本、近处还原原材质。__lodFar 标记避免重复赋值。
+  // 贴图 → 1×1 平均色 DataTexture（纯色化用）。图像取不到/画布被污染返回 null（调用方保持原样）。
+  _solidTexture(map) {
+    if (!map) return null;
+    const k = map.uuid;
+    if (this._solidTexCache.has(k)) return this._solidTexCache.get(k);
+    let tex = null, decoded = false;
+    try {
+      const img = map.image;
+      const w = (img && (img.width || img.videoWidth)) || 0;
+      const h = (img && (img.height || img.videoHeight)) || 0;
+      if (w > 0 && h > 0 && typeof document !== 'undefined') {
+        decoded = true;
+        const cv = document.createElement('canvas');
+        cv.width = 1; cv.height = 1;
+        const ctx = cv.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(img, 0, 0, 1, 1); // 1×1 缩放 = 整张图的平均色
+        const px = ctx.getImageData(0, 0, 1, 1).data;
+        tex = new THREE.DataTexture(new Uint8Array([px[0], px[1], px[2], 255]), 1, 1, THREE.RGBAFormat);
+        tex.colorSpace = map.colorSpace; // 与原贴图同色彩空间，纯色才不会偏亮/偏暗
+        tex.magFilter = THREE.LinearFilter;
+        tex.minFilter = THREE.LinearFilter;
+        tex.generateMipmaps = false;
+        tex.needsUpdate = true;
+      }
+    } catch (e) { tex = null; }
+    // ⚠ 贴图还没解码完（image 为空）不能缓存失败：等图像到了还要再试；只有"解码了但取色失败"才记死
+    if (decoded) this._solidTexCache.set(k, tex || null);
+    return tex || null;
+  }
+
+  // 纯色副本：= 廉价副本 + 贴图换成 1×1 平均色。材质程序键与廉价副本完全一致（贴图槽位仍在）→ 零重编译。
+  // 返回 null = 该材质没有贴图或取不到平均色（保持廉价副本即可）。
+  _lodSolid(base) {
+    if (!base || !base.map) return null;
+    const k = base.uuid + '#solid';
+    if (this._solidCache.has(k)) return this._solidCache.get(k);
+    const tex = this._solidTexture(base.map);
+    if (!tex) return null; // 贴图尚未解码 / 取色失败：不缓存失败，下次评估再试（_lodSolid 每 6 帧才跑一次）
+    let c = null;
+    try {
+      c = this._lodCheap(base).clone();
+      c.map = tex;
+      c.needsUpdate = true;
+    } catch (e) { c = null; }
+    this._solidCache.set(k, c);
+    return c;
+  }
+
+  // 每 6 帧评估一次：远处挂廉价副本 / 更远挂纯色副本、近处还原原材质。__lodFar / __lodSolid 标记避免重复赋值。
   _updateLod(camPos) {
     if (!this._lodOn || !camPos) return;
     // 兜底：若预热期世界还没建好导致候选为空，首次评估时补扫一次（之后 _lodCands 非空就跳过）
@@ -1844,17 +1908,36 @@ export class Game {
     this._lodFrame = (this._lodFrame + 1) % 6;
     if (this._lodFrame !== 0) return;
     const d2 = this._lodDist * this._lodDist;
+    const sOn = this._lodSolidOn;
+    const sIn = this._lodSolidDist * this._lodSolidDist;
+    const sOut = Math.max(this._lodDist + 2, this._lodSolidDist - 4); // 4m 回差：边界不来回抖
+    const out2 = sOut * sOut;
     for (let i = 0; i < this._lodCands.length; i++) {
       const e = this._lodCands[i];
       const dx = e.cx - camPos.x, dz = e.cz - camPos.z;
-      const far = (dx * dx + dz * dz) > d2;
+      const q = dx * dx + dz * dz;
+      const far = q > d2;
       const isFar = e.mesh.userData.__lodFar === true;
       if (far && !isFar) {
         e.mesh.userData.__lodFar = true;
+        e.mesh.userData.__lodSolid = false;
         e.mesh.material = this._lodCheap(e.base);
       } else if (!far && isFar) {
         e.mesh.userData.__lodFar = false;
+        e.mesh.userData.__lodSolid = false;
         e.mesh.material = e.base;
+        continue;
+      }
+      if (!far || !sOn || !e.base.map) continue;
+      const isSolid = e.mesh.userData.__lodSolid === true;
+      if (!isSolid) {
+        if (q > sIn) {
+          const sm = this._lodSolid(e.base);
+          if (sm) { e.mesh.userData.__lodSolid = true; e.mesh.material = sm; }
+        }
+      } else if (q < out2) {
+        e.mesh.userData.__lodSolid = false;
+        e.mesh.material = this._lodCheap(e.base);
       }
     }
   }
@@ -1866,7 +1949,9 @@ export class Game {
     if (!on && was) {
       for (let i = 0; i < this._lodCands.length; i++) {
         const e = this._lodCands[i];
-        if (e.mesh.userData.__lodFar) { e.mesh.userData.__lodFar = false; e.mesh.material = e.base; }
+        if (e.mesh.userData.__lodFar) {
+          e.mesh.userData.__lodFar = false; e.mesh.userData.__lodSolid = false; e.mesh.material = e.base;
+        }
       }
     }
   }
@@ -2574,7 +2659,7 @@ export class Game {
           this._syncBagFromCloud(); // 账号确定后（昵称/用户名到位）再同步一次背包
           if (this._buildTool) this._buildTool.refresh(); // 登录态变化后刷新可摆教学楼额度
         } else if (!msg.ok) {
-          // 令牌失效：清掉本地会话，退回游客态（下次进入会重新弹登录）
+          // 令牌失效：清掉本地会话（服务端随后会断开并要求重新登录；游客通道已关闭）
           localStorage.removeItem('fp_token');
           this._profile = null;
           this.playerHUD.setProfile(null, false);
@@ -6742,6 +6827,22 @@ export class Game {
       return;
     }
 
+    if (status === 'authfail') {
+      // 服务端拒绝登录（仅限已注册账号；游客通道已关闭 / 令牌失效）→ 引导重新登录，不自动重连
+      this._netBadgeHide();
+      this._netWasDown = true;
+      this._netErrorShow({
+        title: '需要登录',
+        desc: '仅限已注册账号登录，游客通道已关闭。\n请重新登录后进入校园。',
+        btn: '重新登录',
+        onClick: () => {
+          try { localStorage.removeItem('fp_token'); } catch (e) { /* 忽略 */ }
+          location.reload();
+        },
+      });
+      return;
+    }
+
     if (status === 'reconnecting') {
       this._netWasDown = true;
       this._netErrorHide();
@@ -6775,7 +6876,18 @@ export class Game {
     if (this._netBadge) this._netBadge.style.display = 'none';
   }
 
-  _netErrorShow() {
+  // opts 可选：{ title, desc, btn, onClick }。缺省 = 网络错误（重试连接）。
+  _netErrorShow(opts = {}) {
+    const o = {
+      title: opts.title || '网络错误',
+      desc: opts.desc || '无法连接到服务器，已重试 5 次均失败。\n请检查网络后重试。',
+      btn: opts.btn || '重试连接',
+      onClick: opts.onClick || (() => {
+        this._netErrorHide();
+        this._netBadgeShow('正在重连服务器… (1/5)');
+        if (this.network) this.network.retryNow();
+      }),
+    };
     let el = this._netErrorEl;
     if (!el) {
       el = document.createElement('div');
@@ -6791,22 +6903,17 @@ export class Game {
         'padding:22px 20px;border-radius:14px;border:1px solid rgba(255,255,255,.14);' +
         'box-shadow:0 12px 40px rgba(0,0,0,.5);font:14px/1.5 var(--kui-font);';
       const title = document.createElement('div');
-      title.textContent = '网络错误';
       title.style.cssText = 'font-size:19px;font-weight:700;margin-bottom:8px;color:#ff8a8a;';
       const desc = document.createElement('div');
-      desc.textContent = '无法连接到服务器，已重试 5 次均失败。\n请检查网络后重试。';
       desc.style.cssText = 'opacity:.85;margin-bottom:16px;white-space:pre-line;';
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.textContent = '重试连接';
       btn.style.cssText =
         'cursor:pointer;border:0;border-radius:10px;padding:10px 22px;' +
         'background:var(--kui-blue,#2b6cb0);color:#fff;font:600 14px var(--kui-font);' +
         'touch-action:manipulation;';
       btn.addEventListener('click', () => {
-        this._netErrorHide();
-        this._netBadgeShow('正在重连服务器… (1/5)');
-        if (this.network) this.network.retryNow();
+        if (typeof this._netErrAction === 'function') this._netErrAction();
       });
       card.appendChild(title);
       card.appendChild(desc);
@@ -6814,7 +6921,14 @@ export class Game {
       el.appendChild(card);
       document.body.appendChild(el);
       this._netErrorEl = el;
+      this._netErrTitle = title;
+      this._netErrDesc = desc;
+      this._netErrBtn = btn;
     }
+    this._netErrTitle.textContent = o.title;
+    this._netErrDesc.textContent = o.desc;
+    this._netErrBtn.textContent = o.btn;
+    this._netErrAction = o.onClick;
     el.style.display = 'flex';
   }
 

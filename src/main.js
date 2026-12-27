@@ -73,23 +73,24 @@ async function main() {
   home.setStatus('正在检测登录…');
 
   // 每次进入都重新校验 token，但**并发**进行：主页按钮此刻已经可点，不必等接口返回。
-  // 登录流程任何异常都不能让页面卡死：失败按游客继续。
+  // 不再开放游客：未登录时弹登录窗且无法跳过；登录流程出现意外异常也不得以游客身份进入。
   const authPromise = ensureAuth({
     onNeedLogin: () => {
-      home.setStatus('请登录', '登录后即可进入校园');
+      home.setStatus('请登录', '仅限已注册账号登录');
       home.setHint('请登录后进入游戏');
     },
   }).catch((e) => {
-    console.warn('[main] 登录流程失败，以游客身份进入:', e);
-    return { token: '', profile: null };
+    console.warn('[main] 登录流程异常，停在主页等待登录:', e);
+    home.setStatus('登录失败', '请刷新页面重试');
+    return new Promise(() => {}); // 永不 resolve：没有账号就不进入游戏
   });
-  // 登录结果一到就把中间文字换成玩家名（或登录态）；纯展示，不阻塞进入流程。
+  // 登录结果一到就把中间文字换成玩家名；纯展示，不阻塞进入流程。
   // token 有效但账号接口暂时不通时，用上次缓存的昵称把名字补上。
   authPromise.then((auth) => {
-    const shownProfile = auth.profile || (auth.token ? cachedProfile() : null);
+    const shownProfile = auth.profile || cachedProfile();
     if (shownProfile) home.setProfile(shownProfile);
-    else home.setStatus(auth.token ? '已登录' : '游客模式', '未登录也能进入，云端功能不可用');
-    // 登录态检测完成：按钮从「正在检测登录…」变成可点的「进入游戏」
+    else home.setStatus('已登录', '');
+    // 登录态确定（或已弹登录窗）：按钮从「正在检测登录…」变成可点的「进入游戏」
     home.setAuthReady(true);
   }).catch((e) => {
     console.warn('[main] 更新主页登录态失败（不影响进入）:', e);

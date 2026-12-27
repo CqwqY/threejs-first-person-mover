@@ -1,5 +1,5 @@
-// 职责：进游戏前的登录/注册弹窗。返回 Promise<{token, profile}>。
-// token：会话令牌（游客为空串）；profile：登录/注册成功返回的用户资料（含昵称/颜色/称号/皮肤/背包预留位）。
+// 职责：进游戏前的登录弹窗（仅登录；注册与游客通道已关闭）。返回 Promise<{token, profile}>。
+// token：会话令牌；profile：登录成功返回的用户资料（含昵称/颜色/称号/皮肤/背包预留位）。
 import { Config } from '../config.js';
 import { ensureTheme } from './theme.js';
 
@@ -54,7 +54,7 @@ export function cachedProfile() {
   } catch (e) { return null; }
 }
 
-// 显示登录/注册弹窗；用户完成一次交互后 resolve
+// 显示登录弹窗（只有登录，没有注册与游客跳过）；用户登录成功后才 resolve
 function showModal(done) {
   ensureTheme();
 
@@ -64,54 +64,34 @@ function showModal(done) {
   root.innerHTML = `
     <div class="kui-panel" style="width:340px;">
       <div class="kui-panel__body">
-        <div class="kui-title" style="margin-bottom:18px;">请登录</div>
+        <div class="kui-title" style="margin-bottom:6px;">请登录</div>
+        <div style="font-size:12px;opacity:.72;margin-bottom:14px;line-height:1.5;">仅限已注册账号登录，注册与游客通道已关闭</div>
         <input id="au-name" class="kui-input" placeholder="用户名" style="margin-bottom:10px;" />
-        <input id="au-nick" class="kui-input" placeholder="昵称（注册时可起，可留空）" style="margin-bottom:10px;display:none;" />
         <input id="au-pass" class="kui-input" type="password" placeholder="密码" style="margin-bottom:10px;" />
         <div id="au-err" style="color:var(--kui-danger);font-size:13px;margin-bottom:10px;min-height:18px;"></div>
         <button id="au-submit" class="kui-btn kui-btn--primary" style="width:100%;">登 录</button>
-        <div style="display:flex;justify-content:space-between;margin-top:12px;">
-          <a id="au-toggle" class="kui-btn kui-btn--ghost" href="javascript:void(0)" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none;">没有账号？去注册</a>
-          <a id="au-skip" class="kui-btn kui-btn--ghost" href="javascript:void(0)" style="display:inline-flex;align-items:center;justify-content:center;text-decoration:none;font-size:12px;opacity:.7;">暂不登录（游客）</a>
-        </div>
       </div>
     </div>`;
 
   document.body.appendChild(root);
 
-  let mode = 'login'; // 'login' | 'register'
   const name = root.querySelector('#au-name');
-  const nick = root.querySelector('#au-nick');
   const pass = root.querySelector('#au-pass');
   const err = root.querySelector('#au-err');
   const submit = root.querySelector('#au-submit');
-  const toggle = root.querySelector('#au-toggle');
-  const skip = root.querySelector('#au-skip');
 
   // 角色外观统一为卡通学生，不再提供男/女选择。
   // 保留 gender 字段值仅为网络协议/云存档兼容（服务端仍转发 gender），不影响外观。
   const selectedGender = 'boy';
   const genderChosen = false;
 
-  function setMode(m) {
-    mode = m;
-    nick.style.display = m === 'register' ? '' : 'none';
-    submit.textContent = m === 'register' ? '注 册' : '登 录';
-    toggle.textContent = m === 'register' ? '已有账号？去登录' : '没有账号？去注册';
-    err.textContent = '';
-  }
-
-  toggle.addEventListener('click', () => setMode(mode === 'login' ? 'register' : 'login'));
-
   async function submitForm() {
     err.textContent = '';
     const body = { username: name.value.trim(), password: pass.value };
-    const path = mode === 'register' ? '/api/register' : '/api/login';
-    if (mode === 'register') body.nickname = nick.value.trim();
     submit.disabled = true;
     try {
-      const out = await api('POST', path, body);
-      if (!out.ok) { err.textContent = out.error || '操作失败'; return; }
+      const out = await api('POST', '/api/login', body);
+      if (!out.ok) { err.textContent = out.error || '登录失败'; return; }
       localStorage.setItem('fp_token', out.token);
       finish(out.token, out.profile);
     } catch (e) {
@@ -130,12 +110,11 @@ function showModal(done) {
   submit.addEventListener('click', submitForm);
   name.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitForm(); });
   pass.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitForm(); });
-  skip.addEventListener('click', () => finish('', null));
   name.focus();
 }
 
 // 进入游戏前的登录流程：**每次打开主页都重新校验一遍登录态**。
-// 已保存 token → 拉一次资料确认有效；失效/没有 token → 弹「请登录」窗。
+// 已保存 token → 拉一次资料确认有效；失效/没有 token → 弹「请登录」窗（不能跳过）。
 // opts.onNeedLogin：即将弹窗时通知主页把中间文字切成「请登录」。
 export async function ensureAuth(opts = {}) {
   const needLogin = () => {
@@ -156,7 +135,7 @@ export async function ensureAuth(opts = {}) {
         // 服务端明确判定失效：清掉本地会话，走登录流程
         localStorage.removeItem('fp_token');
       } else {
-        return { token: saved, profile: null }; // 返回体异常，保守放行
+        return { token: saved, profile: null }; // 返回体异常，保守放行（WS 侧仍会再校验）
       }
     } catch {
       // 网络不通：仍带 token 进入（WS 侧会再校验），主页用缓存昵称显示

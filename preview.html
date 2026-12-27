@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <title>花草中学 · 校园预览</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+  <style>
+    :root {
+      --ink: #f2f6fb;
+      --ink-dim: rgba(242, 246, 251, 0.68);
+      --glass: rgba(14, 22, 34, 0.62);
+      --glass-line: rgba(255, 255, 255, 0.14);
+      --accent: #5aa9ff;
+    }
+    html, body {
+      margin: 0; padding: 0; height: 100%; overflow: hidden;
+      background: #0c1420; color: var(--ink);
+      font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+      touch-action: none; overscroll-behavior: none;
+      -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none; -webkit-user-select: none;
+    }
+    #app { position: fixed; inset: 0; width: 100%; height: 100%; }
+    #app canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+    #app canvas.dragging { cursor: grabbing; }
+
+    /* 左上品牌 */
+    #brand {
+      position: fixed; left: max(14px, env(safe-area-inset-left)); top: max(12px, env(safe-area-inset-top));
+      z-index: 20; pointer-events: none;
+    }
+    #brand .title { font-size: 17px; font-weight: 700; letter-spacing: 1px; text-shadow: 0 2px 10px rgba(0,0,0,.45); }
+    #brand .sub { margin-top: 3px; font-size: 12px; color: var(--ink-dim); text-shadow: 0 1px 6px rgba(0,0,0,.5); }
+
+    /* 右上时段切换 */
+    #timebar {
+      position: fixed; right: max(14px, env(safe-area-inset-right)); top: max(12px, env(safe-area-inset-top));
+      z-index: 20; display: flex; gap: 2px; padding: 3px;
+      background: var(--glass); border: 1px solid var(--glass-line); border-radius: 999px;
+      backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    }
+    #timebar button {
+      border: 0; background: transparent; color: var(--ink-dim); font: inherit; font-size: 12px;
+      padding: 6px 11px; border-radius: 999px; cursor: pointer; touch-action: manipulation;
+    }
+    #timebar button.on { background: var(--accent); color: #08111d; font-weight: 700; }
+
+    /* 底部操作提示 */
+    #hint {
+      position: fixed; left: 50%; bottom: max(14px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+      z-index: 20; max-width: min(92vw, 760px); box-sizing: border-box;
+      padding: 8px 16px; border-radius: 999px; text-align: center;
+      background: var(--glass); border: 1px solid var(--glass-line);
+      backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+      font-size: 12.5px; line-height: 1.5; color: var(--ink-dim); white-space: nowrap;
+      overflow: hidden; text-overflow: ellipsis; pointer-events: none;
+      transition: opacity .25s;
+    }
+    #hint b { color: var(--ink); font-weight: 600; }
+    #hint.hide { opacity: 0; }
+    #hint .touch { display: none; }
+    body.touch #hint .desk { display: none; }
+    body.touch #hint .touch { display: inline; }
+
+    /* 触屏飞行控件：右侧升降/回起点 */
+    #touchpad { position: fixed; right: max(14px, env(safe-area-inset-right)); bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px); z-index: 21; display: none; flex-direction: column; gap: 10px; }
+    body.touch #touchpad { display: flex; }
+    #touchpad button {
+      width: 52px; height: 52px; border-radius: 50%; border: 1px solid var(--glass-line);
+      background: var(--glass); color: var(--ink); font-size: 18px; font-weight: 700;
+      backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); touch-action: none;
+    }
+    #touchpad button:active { background: rgba(90, 169, 255, 0.55); }
+    /* 触屏左侧虚拟摇杆 */
+    #joy { position: fixed; z-index: 21; width: 112px; height: 112px; margin: -56px 0 0 -56px; border-radius: 50%;
+      border: 1.5px solid rgba(255,255,255,.35); background: rgba(14,22,34,.28); display: none; pointer-events: none; }
+    #joy i { position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%;
+      background: rgba(255,255,255,.55); box-shadow: 0 2px 10px rgba(0,0,0,.35); }
+
+    /* 加载遮罩 */
+    #loading {
+      position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      background: radial-gradient(120% 90% at 50% 20%, #1b3350 0%, #0b1320 62%, #070c14 100%);
+      transition: opacity .6s ease; opacity: 1;
+    }
+    #loading.done { opacity: 0; pointer-events: none; }
+    #loading .lg-title { font-size: 26px; font-weight: 800; letter-spacing: 4px; }
+    #loading .lg-sub { margin-top: 8px; font-size: 13px; color: var(--ink-dim); letter-spacing: 1px; }
+    #loading .lg-bar { margin-top: 26px; width: min(260px, 62vw); height: 4px; border-radius: 99px; background: rgba(255,255,255,.14); overflow: hidden; }
+    #loading .lg-bar i { display: block; height: 100%; width: 8%; border-radius: 99px; background: linear-gradient(90deg, #5aa9ff, #9fd0ff); transition: width .25s; }
+    #loading .lg-stage { margin-top: 12px; font-size: 12px; color: var(--ink-dim); min-height: 16px; }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+
+  <div id="brand">
+    <div class="title">花草中学</div>
+    <div class="sub">校园全景预览 · 自由飞行 · 无需登录</div>
+  </div>
+
+  <div id="timebar" aria-label="时段">
+    <button type="button" data-t="0.30">清晨</button>
+    <button type="button" data-t="0.44" class="on">白天</button>
+    <button type="button" data-t="0.71">黄昏</button>
+    <button type="button" data-t="0.92">夜晚</button>
+  </div>
+
+  <div id="hint">
+    <span class="desk"><b>拖动鼠标</b> 看四周 · <b>W A S D</b> 飞行 · <b>空格 / E</b> 升 · <b>Q / C</b> 降 · <b>Shift</b> 加速 · <b>滚轮</b> 调速 · <b>R</b> 回起点 · <b>H</b> 隐藏提示</span>
+    <span class="touch"><b>左半屏</b> 摇杆飞行 · <b>右半屏</b> 拖动看四周 · 右侧按钮升降</span>
+  </div>
+
+  <div id="touchpad">
+    <button type="button" id="tp-up" aria-label="上升">升</button>
+    <button type="button" id="tp-down" aria-label="下降">降</button>
+    <button type="button" id="tp-home" aria-label="回起点">回</button>
+  </div>
+  <div id="joy"><i></i></div>
+
+  <div id="loading">
+    <div class="lg-title">花草中学</div>
+    <div class="lg-sub">校园全景预览</div>
+    <div class="lg-bar"><i id="lg-fill"></i></div>
+    <div class="lg-stage" id="lg-stage">正在连接校园场景…</div>
+  </div>
+
+  <script type="module" src="./src/preview.js"></script>
+</body>
+</html>
