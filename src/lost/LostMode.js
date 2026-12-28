@@ -21,7 +21,7 @@ import { stats, quietFor } from '../world/loadTracker.js';
 import { moveSphereWorld } from '../world/collision/worldQuery.js';
 import { ADAPT, adaptScaleDecision } from '../core/AdaptiveScale.js';
 import { isEditableTarget } from '../core/Input.js';
-import { ZONES, DEFAULT_ZONE, PLAYER_DEF, MONSTERS, WAVES, MAX_ALIVE, UPGRADES, PASSIVES, PASSIVES_BY_ID, RARITY, SKILLS, SKILLS_BY_ID, ELITES, ELITE_IDS } from './config.js';
+import { ZONES, DEFAULT_ZONE, MODES, MODES_BY_ID, PLAYER_DEF, MONSTERS, WAVES, MAX_ALIVE, UPGRADES, PASSIVES, PASSIVES_BY_ID, RARITY, SKILLS, SKILLS_BY_ID, ELITES, ELITE_IDS } from './config.js';
 import { createMonster, animateMonster, createWeaponModel, preloadLostAssets } from './models.js';
 import { createVFX, createFogWall } from './vfx.js';
 import { initAudio, sfx, toggleMute, isMuted, audioBus } from './audio.js';
@@ -439,6 +439,7 @@ export class LostMode {
     this.worldReady = false;
     this.loadToken = 0;
     this.zoneId = DEFAULT_ZONE.id;
+    this.modeId = MODES[0].id;
     // 玩家设置（灵敏度 / 辅助瞄准 / 键位），localStorage 持久化
     this.cfg = this._loadCfg();
     this._rebind = null;
@@ -461,6 +462,7 @@ export class LostMode {
       lastWallToast: -9, lastPickupSfx: -9, ambientAcc: 0, lookDx: 0, lookDy: 0, menuT: 0,
       endless: false, endlessWave: 0,        // 无尽模式：是否已进入 / 已通过的无尽波数
       dynHpK: 1.6, dynDmgK: 1.33,            // 开局即高压，不等第一波打完才加压
+      runStart: 0,
     };
     this.P = {
       pos: { x: DEFAULT_ZONE.spawnX, y: 1.3, z: DEFAULT_ZONE.spawnZ, vx: 0, vy: 0, vz: 0 },
@@ -994,6 +996,15 @@ export class LostMode {
       tabs.appendChild(b);
     });
     mp.appendChild(tabs);
+    const mtabs = h('div', 'kui-tabs lv-ztabs'); ui.modeTabs = mtabs;
+    MODES.forEach((m) => {
+      const b = h('button', 'kui-tab', '', m.name);
+      b.type = 'button';
+      b.dataset.mode = m.id;
+      b.addEventListener('click', () => { this.modeId = m.id; this._refreshMenu(); });
+      mtabs.appendChild(b);
+    });
+    mp.appendChild(mtabs);
     const zi = h('div', 'lv-zoneinfo');
     const ziHead = h('div', 'lv-hrow');
     ui.zoneName = h('span', 'lv-zname');
@@ -1488,7 +1499,8 @@ export class LostMode {
   _bestKey(zoneId) {
     const p = this.game && this.game._profile;
     const id = p ? (p.username || p.nickname || '') : '';
-    return 'fp_lost_best__' + (id || 'guest') + '__' + zoneId;
+    const modeSuffix = this.modeId && this.modeId !== 'standard' ? '__' + this.modeId : '';
+    return 'fp_lost_best__' + (id || 'guest') + '__' + zoneId + modeSuffix;
   }
   _loadBest(zoneId) {
     try {
@@ -1572,14 +1584,20 @@ export class LostMode {
       .catch((e) => { console.info('[lost] 云端战绩读取失败（用本地记录）:', e && e.message); });
   }
 
+  _mode() { return MODES_BY_ID[this.modeId] || MODES[0]; }
+
   _refreshMenu() {
     const ui = this.ui;
     const z = ZONES.find((x) => x.id === this.zoneId) || ZONES[0];
+    const m = this._mode();
     for (const b of ui.zoneTabs.children) b.classList.toggle('is-active', b.dataset.zone === z.id);
+    if (ui.modeTabs) for (const b of ui.modeTabs.children) b.classList.toggle('is-active', b.dataset.mode === m.id);
     ui.zoneName.textContent = z.name;
-    ui.zoneSub.textContent = z.sub;
-    ui.zoneBlurb.textContent = z.blurb;
-    ui.zoneMeta.textContent = '活动半径 ' + z.r + 'm · 视距 ' + z.far + 'm · 雾浓度 ' + z.fogDensity.toFixed(3) + ' · ' + WAVES.length + ' 波 + 无尽';
+    ui.zoneSub.textContent = z.sub + ' · ' + m.name;
+    ui.zoneBlurb.textContent = z.blurb + ' 【' + m.tag + '】' + m.blurb;
+    ui.zoneMeta.textContent = '活动半径 ' + z.r + 'm · 视距 ' + z.far + 'm · 雾浓度 ' + z.fogDensity.toFixed(3)
+      + ' · ' + (m.bossRush ? '8 波四连 Boss' : (m.timeLimit ? m.timeLimit + ' 秒撤离' : WAVES.length + ' 波 + 无尽'))
+      + ' · 怪血 ×' + m.hp + ' 怪伤 ×' + m.dmg;
     // 本地最佳 + 云端最佳 / 无尽榜（云端由 GET /api/lost/record 懒加载，离线时只显示本地）
     const best = this._loadBest(z.id);
     const cloud = this._cloud;
@@ -1615,8 +1633,10 @@ export class LostMode {
   _refreshReady() {
     const ui = this.ui;
     const z = this.world.zone;
-    ui.readyTitle.textContent = z.sub + ' · ' + z.name;
-    ui.readyBlurb.textContent = z.blurb + ' 共 ' + WAVES.length + ' 波，最后一波是 Boss「广播怪」；打完 ' + WAVES.length + ' 波可选择进入无尽模式（波次不封顶，成绩存云端）。';
+    const m = this._mode();
+    ui.readyTitle.textContent = z.sub + ' · ' + z.name + ' · ' + m.name;
+    ui.readyBlurb.textContent = z.blurb + ' 【' + m.tag + '】' + m.blurb
+      + (m.bossRush ? '' : (m.timeLimit ? ' 撑满 ' + m.timeLimit + ' 秒即撤离成功。' : ' 打完 ' + WAVES.length + ' 波可选择进入无尽模式（成绩存云端）。'));
   }
 
   // ---------------------------------------------------------------------------
@@ -2128,13 +2148,24 @@ export class LostMode {
   // ---------------------------------------------------------------------------
   // 波次定义：前 10 波来自配置 WAVES；之后是无尽波次（每 5 波一个 Boss，数量 / 血量 / 速度随波数抬升）
   _waveDef(idx) {
-    if (idx < WAVES.length) return WAVES[idx] || WAVES[WAVES.length - 1];
+    const m = this._mode();
+    if (m.bossRush) {
+      // 创新「广播连战」：8 波，偶数波为 Boss（后两波双 Boss），奇数波为小怪护卫潮
+      if (idx >= 8) return null;
+      if ((idx + 1) % 2 === 0) return { n: idx + 1, dur: 999, boss: true, bossCount: idx >= 5 ? 2 : 1 };
+      return { n: idx + 1, dur: 20, count: 22 + idx * 4,
+        types: ['wisp', 'paper', 'broom', 'eraser', 'desk', 'bomber', 'warden'], elite: 0.16 + idx * 0.03 };
+    }
+    if (idx < WAVES.length) {
+      const w = WAVES[idx] || WAVES[WAVES.length - 1];
+      return m.timeLimit ? { ...w, dur: Math.max(10, w.dur * 0.75) } : w;
+    }
     const k = idx - WAVES.length + 1;                 // 无尽第 k 波（从 1 起）
     if (k % 5 === 0) return { n: idx + 1, dur: 999, boss: true, bossCount: 1 + Math.floor((k - 5) / 10) };
     const types = k <= 2
       ? ['wisp', 'paper', 'broom', 'eraser', 'desk', 'bucket']
       : ['wisp', 'broom', 'eraser', 'desk', 'bucket', 'bucket'];
-    return { n: idx + 1, dur: 24 + Math.min(12, k * 0.8), count: Math.min(46, 22 + k * 2), types, elite: Math.min(0.35, 0.18 + k * 0.02) };
+    return { n: idx + 1, dur: 24 + Math.min(16, k * 1.0), count: Math.min(110, 40 + k * 6), types, elite: Math.min(0.40, 0.18 + k * 0.02) };
   }
 
   _startWave(idx, silent) {
@@ -2155,7 +2186,8 @@ export class LostMode {
         if (!silent) { this._toast('无尽 · 第 ' + (idx + 1) + ' 波 · 广播怪', 2000); sfx('boss'); }
       } else { musicMode('calm'); if (!silent) { this._toast('无尽 · 第 ' + (idx + 1) + ' 波', 1300); sfx('wave'); } }
     } else {
-      ui.waveLabel.textContent = w.boss ? '最终波 · 广播怪' : ('第 ' + (idx + 1) + ' / ' + WAVES.length + ' 波');
+      const totalW = this._mode().bossRush ? 8 : WAVES.length;
+      ui.waveLabel.textContent = w.boss ? '最终波 · 广播怪' : ('第 ' + (idx + 1) + ' / ' + totalW + ' 波');
       if (w.boss) { musicMode('boss'); if (!silent) { this._toast('最终波 · 广播怪', 2200); sfx('boss'); } }
       else { musicMode('calm'); if (!silent) { this._toast('第 ' + w.n + ' 波 来袭', 1500); sfx('wave'); } }
     }
@@ -2183,6 +2215,16 @@ export class LostMode {
   _updateWaves(dt) {
     const G = this.G;
     G.time += dt;
+    const m = this._mode();
+    if (m.timeLimit && G.time >= m.timeLimit && this.state === STATE.PLAYING) {
+      // 创新「限时突围」：撑满倒计时即撤离成功
+      musicMode('calm');
+      this.state = STATE.ENDING;
+      G.endTimer = 0.95;
+      this.mouseFire = false; this.touchFire = false;
+      this._toast('撤离成功 · 挺过 ' + m.timeLimit + ' 秒', 2200);
+      return;
+    }
     const w = this._waveDef(G.waveIdx);
     if (!w) return;
     G.waveTime += dt;
@@ -2319,9 +2361,10 @@ export class LostMode {
       // ④ 受击：掉血 ≤ 30% 加压；掉得多只轻微减压
       const hurtRatio = (G.wvHurt || 0) / Math.max(1, P.maxHp || 100);
       put(1 + clamp(0.30 - hurtRatio, -0.10, 0.35), 0.05);
-      let k = wsum > 0 ? acc / wsum : 1.6;
+      const startK = this._mode().dynStart;
+      let k = wsum > 0 ? acc / wsum : startK;
       k = clamp(k, 1.0, 4.5);
-      const prev = G.dynHpK || 1.6;
+      const prev = G.dynHpK || startK;
       G.dynHpK = clamp(prev * 0.25 + k * 0.75, Math.max(1.0, prev * 0.95), 4.5);
       G.dynDmgK = 1 + (G.dynHpK - 1) * 0.6;
     }
@@ -2339,14 +2382,16 @@ export class LostMode {
     const G = this.G;
     const wv = Math.max(0, G.waveIdx);
     const over = Math.max(0, wv - (WAVES.length - 1));     // 无尽额外强度层数（第 11 波起 = 1）
+    const m = this._mode();
     const dyn = this._dynHp();
-    const hpMul = (def.boss ? (1 + 0.35 * over) : (1 + 0.10 * wv) * (1 + 0.25 * over)) * dyn;
-    const spdMul = (1 + 0.03 * wv) * (1 + Math.min(0.6, 0.02 * over));
+    const modeHp = def.boss ? m.bossHp : m.hp;
+    const hpMul = (def.boss ? (1 + 0.35 * over) : (1 + 0.10 * wv) * (1 + 0.25 * over)) * dyn * modeHp;
+    const spdMul = (1 + 0.03 * wv) * (1 + Math.min(0.6, 0.02 * over)) * m.speed;
     // 精英修饰词：按本波 elite 概率随机套一种（Boss / 分裂出来的小怪不套）
     let elite = null;
     if (!def.boss && !opts.noElite) {
       const wdef = this._waveDef(wv) || {};
-      const chance = Math.min(0.75, (wdef.elite || 0) * 1.25 * dyn);
+      const chance = Math.min(0.85, (wdef.elite || 0) * 1.25 * m.elite * dyn);
       if (chance > 0 && Math.random() < chance) elite = ELITES[ELITE_IDS[(Math.random() * ELITE_IDS.length) | 0]];
     }
     const st0 = opts.spawnT != null ? opts.spawnT : (def.boss ? 1.25 : 0.85);
@@ -2716,7 +2761,8 @@ export class LostMode {
         this.ui.bossWrap.classList.remove('is-enraged');
         this._updateBossBar();
       }
-      if (!G.endless && !nextBoss && G.waveIdx >= WAVES.length - 1 && this.state === STATE.PLAYING) {
+      const winWave = this._mode().bossRush ? G.waveIdx >= 7 : G.waveIdx >= WAVES.length - 1;
+      if (!G.endless && !nextBoss && winWave && this.state === STATE.PLAYING) {
         musicMode('calm');
         this.state = STATE.ENDING;
         G.endTimer = 0.95;
@@ -2726,7 +2772,7 @@ export class LostMode {
     let orbN = isBoss ? 6 : e.type === 'desk' ? 3 : (e.type === 'paper' || e.type === 'eraser' || e.type === 'bucket') ? 2 : 1;
     // 学生证：击杀掉落经验 +10%/层（满 5 层精英/Boss 额外掉大晶球 → 该怪经验翻倍）
     // 夜猫子：击杀经验 +12%/层
-    let orbVal = e.def.xp * (e.elite ? e.elite.xp : 1) * (1 + 0.10 * (plk.studentcard || 0)) * (1 + 0.12 * (plk.nightowl || 0));
+    let orbVal = e.def.xp * this._mode().xp * (e.elite ? e.elite.xp : 1) * (1 + 0.10 * (plk.studentcard || 0)) * (1 + 0.12 * (plk.nightowl || 0));
     if ((plk.studentcard || 0) >= 5 && (isBoss || e.type === 'desk' || e.type === 'bucket')) { orbVal *= 2; orbN += 1; }
     for (let i = 0; i < orbN; i++) this._spawnOrb(e.x, e.z, orbVal / orbN);
     if (this._lockTarget === e) this._lockTarget = null;
@@ -2779,7 +2825,7 @@ export class LostMode {
     if (this.state !== STATE.PLAYING || P.hurtIframe > 0) return;
     if (G.time < (P.godT || 0) || G.time < (P.rushInvulnT || 0)) return;
     const pl = P.passives || {};
-    dmg *= this._dynDmg();               // 动态难度：随玩家等级小幅上调怪物伤害
+    dmg *= this._dynDmg() * this._mode().dmg;   // 动态难度 + 模式倍率
     if (pl.deangaze) dmg *= 1.10;        // 教导主任的凝视：自身受伤 +10%
     P.hurtIframe = 0.14;
     P.lastHurtT = G.time;          // 脱战回血计时：每次受击都重置（需连续 5 秒未受伤）
@@ -5073,7 +5119,7 @@ export class LostMode {
     const regenOn = P.hp < P.maxHp - 0.001 && idleT >= PLAYER_DEF.regenDelay;
     if (regenOn && !this._regenOn) sfx('regen');
     this._regenOn = regenOn;
-    const regenRate = (regenOn ? PLAYER_DEF.regenRate * P.healMul : 0) + (P.regen > 0 ? P.regen : 0);
+    const regenRate = (regenOn ? PLAYER_DEF.regenRate * P.healMul * this._mode().regen : 0) + (P.regen > 0 ? P.regen * this._mode().regen : 0);
     if (regenRate > 0 && P.hp < P.maxHp) P.hp = Math.min(P.maxHp, P.hp + regenRate * dt);
     // 路灯导航：贴靠边界光幕（距边界 3m 内）定期回血（满 5 层每秒 1%，否则每 2 秒 1%）
     if (pl('lamp') && edgeNow <= 3) {
@@ -5272,7 +5318,7 @@ export class LostMode {
     P.speed = P.baseSpeed;
     P.baseDmgMul = (1 + 0.25 * (s.dmg || 0)) * (pl('curse') ? 1.30 : 1) * LB.dmg;
     P.damageMul = P.baseDmgMul;
-    P.baseFireRate = PLAYER_DEF.fireRate * (1 + 0.22 * (s.rate || 0)) * LB.rate;
+    P.baseFireRate = PLAYER_DEF.fireRate * (1 + 0.22 * (s.rate || 0)) * LB.rate * (this._mode().rateBonus || 1);
     P.fireRate = P.baseFireRate;
     // 弹匣扩容：每层 +8 发容量、换弹时长 ×0.88
     P.magSize = PLAYER_DEF.magSize + 8 * (s.mag || 0);
@@ -6054,7 +6100,9 @@ export class LostMode {
       ui.ammoMax.textContent = '/ ' + P.magSize;
     }
     G.time = 0; G.kills = 0; G.dmgDealt = 0; G.dmgFlash = 0; G.shake = 0; G.recoil = 0;
-    G.waveK = 1; G.dynHpK = 1.6; G.dynDmgK = 1.33; G.wvHurt = 0; G.wvHits = 0;
+    const ms = this._mode().dynStart;
+    G.waveK = 1; G.dynHpK = ms; G.dynDmgK = 1 + (ms - 1) * 0.6; G.runStart = 0;
+    G.wvHurt = 0; G.wvHits = 0;
     G.waveIdx = -1; G.waveTime = 0; G.waveSpawned = 0; G.waveAcc = 0;
     G.endless = false; G.endlessWave = 0;
     G.endShown = false; G.endTimer = 0; G.lastWallToast = -9; G.lastPickupSfx = -9;

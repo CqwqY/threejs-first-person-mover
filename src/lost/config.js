@@ -22,8 +22,59 @@ export const ZONES = [
     x: 90, z: 22, r: 34, spawnX: 84, spawnZ: 22,
     time: 0.9, fogColor: 0x10242e, fogColor2: 0x143240, fogDensity: 0.052, far: 70, loadR: 56, track: false,
   },
+  {
+    id: 'court', name: '迷雾篮球场', sub: '失落地块 04',
+    blurb: '篮板与看台围出的半开放球场，视野开阔却缺少掩体。远程试卷怪与冲刺扫帚怪交叉封锁。',
+    x: -36, z: -14, r: 32, spawnX: -36, spawnZ: -8,
+    time: 0.84, fogColor: 0x162738, fogColor2: 0x1d3c50, fogDensity: 0.045, far: 78, loadR: 62, track: false,
+  },
+  {
+    id: 'library', name: '图书馆后巷', sub: '失落地块 05',
+    blurb: '书架废墟与窄道交错，视线被墙垛切碎。适合贴墙拉扯，但要留神拐角冲出的课桌怪。',
+    x: -24, z: 62, r: 33, spawnX: -24, spawnZ: 56,
+    time: 0.88, fogColor: 0x112432, fogColor2: 0x173244, fogDensity: 0.048, far: 74, loadR: 58, track: false,
+  },
+  {
+    id: 'canteen', name: '食堂废墟', sub: '失落地块 06',
+    blurb: '倾倒餐桌与铁架把空地割成迷宫，爆竹粉笔最容易贴脸引爆。范围中等，压力密集。',
+    x: 66, z: -34, r: 35, spawnX: 66, spawnZ: -28,
+    time: 0.87, fogColor: 0x182632, fogColor2: 0x22394a, fogDensity: 0.047, far: 76, loadR: 60, track: false,
+  },
+  {
+    id: 'roof', name: '教学楼天台', sub: '失落地块 07',
+    blurb: '雾气最薄的制高点，活动半径最小。几乎无处可退，只能靠走位与火力硬扛成群精英。',
+    x: 10, z: -92, r: 30, spawnX: 10, spawnZ: -86,
+    time: 0.80, fogColor: 0x1a2a3d, fogColor2: 0x244256, fogDensity: 0.038, far: 82, loadR: 66, track: false,
+  },
 ];
 export const DEFAULT_ZONE = ZONES[0];
+
+// 落失校园 · 玩法模式：标准 / 三档困难 / 两档创新
+// hp/dmg/speed/elite/bossHp=怪物侧倍率；regen/xp=玩家侧倍率；dynStart=开局动态难度系数
+// timeLimit=倒计时撤离秒数；bossRush=四连 Boss 特殊波次表
+export const MODES = [
+  { id: 'standard', name: '失落地带', sub: '标准十波', tag: '常规', rarity: 1,
+    blurb: '标准十波 + 广播怪，通关后可进无尽。',
+    hp: 1, dmg: 1, speed: 1, elite: 1, bossHp: 1, regen: 1, xp: 1, dynStart: 1.6 },
+  { id: 'hard', name: '黄昏警戒', sub: '困难 I', tag: '困难', rarity: 2,
+    blurb: '怪物生命 ×1.5、伤害 ×1.35、精英 ×1.5，脱战回血 -20%。',
+    hp: 1.5, dmg: 1.35, speed: 1.08, elite: 1.5, bossHp: 1.4, regen: 0.8, xp: 1.12, dynStart: 2.0 },
+  { id: 'nightmare', name: '深夜封校', sub: '困难 II', tag: '噩梦', rarity: 3,
+    blurb: '怪物生命 ×2.3、伤害 ×1.8、精英 ×2，脱战回血减半，Boss ×2。',
+    hp: 2.3, dmg: 1.8, speed: 1.15, elite: 2.0, bossHp: 2.0, regen: 0.5, xp: 1.25, dynStart: 2.5 },
+  { id: 'hell', name: '零号警报', sub: '困难 III', tag: '炼狱', rarity: 3,
+    blurb: '怪物生命 ×3.4、伤害 ×2.4、精英 ×2.6、Boss ×3，脱战回血归零。',
+    hp: 3.4, dmg: 2.4, speed: 1.22, elite: 2.6, bossHp: 3.0, regen: 0, xp: 1.4, dynStart: 3.0 },
+  { id: 'blitz', name: '限时突围', sub: '创新 · 180 秒', tag: '竞速', rarity: 2,
+    blurb: '180 秒内撑到撤离即胜；怪物更快、经验 ×1.65、射速 +20%，波次节奏压缩。',
+    hp: 0.9, dmg: 1.2, speed: 1.18, elite: 1.2, bossHp: 1.0, regen: 1, xp: 1.65, dynStart: 1.6,
+    timeLimit: 180, rateBonus: 1.2 },
+  { id: 'bossrush', name: '广播连战', sub: '创新 · 四连 Boss', tag: '连战', rarity: 3,
+    blurb: '取消普通十波：8 波里 4 只广播怪轮番登场，每只带小怪护卫；经验 ×1.5，回血 +20%。',
+    hp: 1.1, dmg: 1.3, speed: 1.1, elite: 1.3, bossHp: 0.7, regen: 1.2, xp: 1.5, dynStart: 1.8,
+    bossRush: true },
+];
+export const MODES_BY_ID = Object.fromEntries(MODES.map((m) => [m.id, m]));
 
 export const PLAYER_DEF = {
   maxHp: 100,
@@ -239,18 +290,18 @@ export const MONSTERS = {
 // 波次：10 波。第 10 波最终 Boss「广播怪」；打完 10 波后可选择进入无尽模式（无尽波次由 LostMode._waveDef 生成）。
 // dur=本波时长(秒) count=本波怪数；开场慢：第 1 波只漏 6 只慢速雾尘。
 export const WAVES = [
-  { n: 1, dur: 18, count: 9, types: ['wisp'] },
-  { n: 2, dur: 20, count: 14, types: ['wisp', 'wisp', 'paper'] },
-  { n: 3, dur: 22, count: 18, types: ['wisp', 'wisp', 'paper', 'broom'] },
-  { n: 4, dur: 24, count: 23, types: ['wisp', 'paper', 'broom', 'eraser'], elite: 0.08 },
-  { n: 5, dur: 24, count: 27, types: ['wisp', 'wisp', 'paper', 'broom', 'desk', 'bomber'], elite: 0.12 },
-  { n: 6, dur: 26, count: 31, types: ['wisp', 'paper', 'paper', 'eraser', 'desk', 'bucket', 'bomber'], elite: 0.16 },
-  { n: 7, dur: 28, count: 36, types: ['wisp', 'broom', 'broom', 'eraser', 'desk', 'bucket', 'summoner'], elite: 0.20 },
-  { n: 8, dur: 28, count: 40, types: ['wisp', 'broom', 'eraser', 'desk', 'bucket', 'summoner', 'warden'], elite: 0.24 },
-  { n: 9, dur: 30, count: 44, types: ['wisp', 'paper', 'broom', 'eraser', 'desk', 'bucket', 'bucket', 'summoner', 'warden'], elite: 0.28 },
+  { n: 1, dur: 18, count: 14, types: ['wisp'] },
+  { n: 2, dur: 20, count: 20, types: ['wisp', 'wisp', 'paper'] },
+  { n: 3, dur: 22, count: 28, types: ['wisp', 'wisp', 'paper', 'broom'] },
+  { n: 4, dur: 24, count: 36, types: ['wisp', 'paper', 'broom', 'eraser'], elite: 0.08 },
+  { n: 5, dur: 24, count: 46, types: ['wisp', 'wisp', 'paper', 'broom', 'desk', 'bomber'], elite: 0.12 },
+  { n: 6, dur: 26, count: 56, types: ['wisp', 'paper', 'paper', 'eraser', 'desk', 'bucket', 'bomber'], elite: 0.16 },
+  { n: 7, dur: 28, count: 66, types: ['wisp', 'broom', 'broom', 'eraser', 'desk', 'bucket', 'summoner'], elite: 0.20 },
+  { n: 8, dur: 28, count: 76, types: ['wisp', 'broom', 'eraser', 'desk', 'bucket', 'summoner', 'warden'], elite: 0.24 },
+  { n: 9, dur: 30, count: 88, types: ['wisp', 'paper', 'broom', 'eraser', 'desk', 'bucket', 'bucket', 'summoner', 'warden'], elite: 0.28 },
   { n: 10, dur: 999, boss: true },
 ];
-export const MAX_ALIVE = 48;
+export const MAX_ALIVE = 72;
 
 // 精英修饰词：spawn 时按波次 elite 概率随机套一种到普通怪上（Boss 不套）；xp=经验倍率
 export const ELITES = {
