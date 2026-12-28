@@ -1041,6 +1041,13 @@ export class LostMode {
     ui.btnSettings.type = 'button';
     mRow.appendChild(ui.btnEnter); mRow.appendChild(ui.btnSettings); mRow.appendChild(ui.btnMenuExit);
     mp.appendChild(mRow);
+    // 本地存档（自动 + 两个手动槽）
+    ui.saveRow = h('div', 'lv-row', 'margin-top:8px;');
+    ui.btnLoadAuto = h('button', 'kui-btn kui-btn--primary', '', '继续自动存档');
+    ui.btnLoad1 = h('button', 'kui-btn kui-btn--grey', '', '读取存档 1');
+    ui.btnLoad2 = h('button', 'kui-btn kui-btn--grey', '', '读取存档 2');
+    for (const b of [ui.btnLoadAuto, ui.btnLoad1, ui.btnLoad2]) { b.type = 'button'; ui.saveRow.appendChild(b); }
+    mp.appendChild(ui.saveRow);
     mp.appendChild(h('div', 'lv-help', '',
       '操作：WASD 移动 · Shift 疾跑 · 空格 跳跃 · 左键 开火 · F 切换粉笔枪 / 雾榴弹发射器 · 右键按住 开镜 · 1-5 手动放技能 · M 静音 · Esc 暂停。技能默认没有：升级三选一里解锁与强化。手机端自动出现摇杆、开火与开镜键。'));
     menu.appendChild(mp);
@@ -1227,6 +1234,8 @@ export class LostMode {
     };
     ui.btnResume = mkP('继续净化', 'kui-btn--primary');
     ui.btnRestart = mkP('重新开始本局', 'kui-btn--grey');
+    ui.btnSave1 = mkP('本地存档 · 槽 1', 'kui-btn--grey');
+    ui.btnSave2 = mkP('本地存档 · 槽 2', 'kui-btn--grey');
     ui.btnPauseSet = mkP('设置（灵敏度 / 辅助瞄准 / 键位）', 'kui-btn--grey');
     ui.btnPauseChange = mkP('换一块地', 'kui-btn--grey');
     ui.btnPauseExit = mkP('退出到校园', 'kui-btn--grey');
@@ -1419,6 +1428,11 @@ export class LostMode {
     ui.btnEnter.addEventListener('click', () => { this._onEnterClick(); });
     ui.btnMenuExit.addEventListener('click', () => this.leave());
     ui.btnStart.addEventListener('click', () => this._startRun());
+    ui.btnLoadAuto.addEventListener('click', () => this._loadSave('auto'));
+    ui.btnLoad1.addEventListener('click', () => this._loadSave('1'));
+    ui.btnLoad2.addEventListener('click', () => this._loadSave('2'));
+    ui.btnSave1.addEventListener('click', () => { this._writeSave('1'); this._refreshMenu(); });
+    ui.btnSave2.addEventListener('click', () => { this._writeSave('2'); this._refreshMenu(); });
     ui.btnChange.addEventListener('click', () => this._backToMenu());
     ui.btnReadyExit.addEventListener('click', () => this.leave());
     ui.pauseBtn.addEventListener('click', () => { this._pause(); ui.pauseBtn.blur(); });
@@ -1535,6 +1549,88 @@ export class LostMode {
   // ---------------------------------------------------------------------------
   // 记录（localStorage）
   // ---------------------------------------------------------------------------
+  // ---- 本地进度存档：自动槽 + 两个手动槽，可随时从该波次继续玩 ----
+  _profileId() {
+    const p = this.game && this.game._profile;
+    return (p && (p.username || p.nickname)) || 'guest';
+  }
+  _saveKey(slot) { return 'fp_lost_save__' + this._profileId() + '__' + slot; }
+  _readSave(slot) {
+    try {
+      const d = JSON.parse(localStorage.getItem(this._saveKey(slot)) || 'null');
+      return d && d.v === 1 && d.zoneId && Number.isFinite(d.waveIdx) ? d : null;
+    } catch (e) { return null; }
+  }
+  _writeSave(slot, silent) {
+    const w = this.world, P = this.P, G = this.G;
+    if (!w || !this.worldReady || !P || !G) return false;
+    if (this.state !== STATE.PLAYING && this.state !== STATE.PAUSED) return false;
+    const data = {
+      v: 1, slot, savedAt: Date.now(),
+      zoneId: w.zone.id, modeId: this.modeId, quality: this.cfg.quality,
+      waveIdx: G.waveIdx, time: Math.round(G.time * 10) / 10, kills: G.kills,
+      dynHpK: G.dynHpK, dynDmgK: G.dynDmgK, endless: !!G.endless, endlessWave: G.endlessWave || 0,
+      level: P.level, xp: P.xp, xpNeed: P.xpNeed, hp: Math.max(1, Math.round(P.hp)),
+      stacks: Object.assign({}, P.stacks), passives: Object.assign({}, P.passives),
+      skillLv: Object.assign({}, P.skillLv), skillOrder: (P.skillOrder || []).slice(),
+      weapon: P.weapon || 'chalk', ammoSave: Object.assign({}, P.ammoSave),
+    };
+    try {
+      localStorage.setItem(this._saveKey(slot), JSON.stringify(data));
+      if (!silent) this._toast('已存到本地' + (slot === 'auto' ? '自动存档' : ('存档 ' + slot)) + ' · 第 ' + (G.waveIdx + 1) + ' 波', 1500);
+      return true;
+    } catch (e) { this._toast('本地存档失败（存储不可用）', 1800); return false; }
+  }
+  _restoreSave(d) {
+    const P = this.P, G = this.G;
+    P.level = Math.max(1, d.level | 0);
+    P.xp = Number(d.xp) || 0;
+    P.xpNeed = Number(d.xpNeed) || xpNeedFor(P.level);
+    P.stacks = Object.assign({}, d.stacks);
+    P.passives = Object.assign({}, d.passives);
+    P.skillLv = Object.assign({}, d.skillLv);
+    P.skillOrder = Array.isArray(d.skillOrder) ? d.skillOrder.slice() : [];
+    P.weapon = d.weapon === 'grenade' ? 'grenade' : 'chalk';
+    P.ammoSave = Object.assign({}, d.ammoSave);
+    P.hp = Math.max(1, Number(d.hp) || PLAYER_DEF.maxHp);
+    this._recomputeStats();
+    P.hp = Math.min(P.maxHp, P.hp);
+    P.ammo = P.magSize;
+    P.reloading = false; P.reloadEnd = 0;
+    G.time = Math.max(0, Number(d.time) || 0);
+    G.kills = Math.max(0, d.kills | 0);
+    G.dynHpK = Number(d.dynHpK) || this._mode().dynStart;
+    G.dynDmgK = Number(d.dynDmgK) || (1 + (G.dynHpK - 1) * 0.40);
+    G.endless = !!d.endless;
+    G.endlessWave = d.endlessWave | 0;
+    if (d.quality && LOST_QUALITY_BY_ID[d.quality]) {
+      this.cfg.quality = d.quality;
+      this._applyQuality();
+      this._applyPixelRatio();
+    }
+    this._mountWeaponModel();
+    this._buildPassiveBar();
+    this._buildSkillSlots();
+    this._updateHpHud(); this._updateXpHud();
+  }
+  async _loadSave(slot) {
+    const d = this._readSave(slot);
+    if (!d) { this._toast('没有找到本地存档', 1200); return; }
+    this.modeId = MODES_BY_ID[d.modeId] ? d.modeId : 'standard';
+    if (!this.world || this.world.zone.id !== d.zoneId) {
+      await this._loadZone(d.zoneId);
+      if (!this.worldReady) return;
+    }
+    this.zoneId = d.zoneId;
+    this._restoreSave(d);
+    this._startRun(true);
+    this._startWave(d.waveIdx, true);
+    this.G.dynHpK = Number(d.dynHpK) || this._mode().dynStart;
+    this.G.dynDmgK = Number(d.dynDmgK) || (1 + (this.G.dynHpK - 1) * 0.40);
+    this._updateHud(0);
+    this._toast('已从本地' + (slot === 'auto' ? '自动存档' : ('存档 ' + slot)) + '继续 · 第 ' + (d.waveIdx + 1) + ' 波', 2000);
+  }
+
   _bestKey(zoneId) {
     const p = this.game && this.game._profile;
     const id = p ? (p.username || p.nickname || '') : '';
@@ -1548,6 +1644,8 @@ export class LostMode {
     } catch (e) { return null; }
   }
   _saveBest(win) {
+    // 本局已结束：清掉自动存档，手动存档 1/2 仍保留供回读继续
+    try { localStorage.removeItem(this._saveKey('auto')); } catch (e) { /* 忽略 */ }
     if (!this.world) return;
     try {
       const key = this._bestKey(this.world.zone.id);
@@ -1665,6 +1763,16 @@ export class LostMode {
       ui.zoneBest.appendChild(document.createElement('br'));
       ui.zoneBest.appendChild(document.createTextNode('无尽榜：'));
       ui.zoneBest.appendChild(h('b', '', '', topTxt));
+    }
+    if (ui.btnLoadAuto) {
+      for (const [slot, btn, label] of [['auto', ui.btnLoadAuto, '继续自动存档'], ['1', ui.btnLoad1, '存档 1'], ['2', ui.btnLoad2, '存档 2']]) {
+        const s = this._readSave(slot);
+        btn.style.display = s ? '' : 'none';
+        if (s) {
+          const zn = ZONES.find((x) => x.id === s.zoneId);
+          btn.textContent = label + ' · ' + (zn ? zn.name : s.zoneId) + ' 第' + (s.waveIdx + 1) + '波 Lv.' + s.level;
+        }
+      }
     }
     this._loadCloud(false);
   }
@@ -2099,19 +2207,20 @@ export class LostMode {
     this._showLayer('menu');
   }
 
-  _startRun() {
+  _startRun(skipReset) {
     if (!this.world || !this.worldReady) return;
     initAudio();
     this._blurAll();
     this._showLayer('');
     this._hudShow(true);
     if (this.world.weapon) this.world.weapon.group.visible = true;
-    this._resetRun();
+    if (!skipReset) this._resetRun();
     this.state = STATE.PLAYING;
     this._lastFrame = performance.now();
     initMusic(audioBus());
     musicStart('calm');
     if (this.world.weapon && this.world.weapon.play) this.world.weapon.play('Equip', 0.04);
+    if (!skipReset) this._writeSave('auto', true);
     if (!this.isCoarse) this._lockPointer();
   }
 
@@ -2281,6 +2390,8 @@ export class LostMode {
         this._updateBossBar();
       }
     }
+    // 每波开始静默写入自动存档（_resetRun 的 idx=0 / silent 不触发，避免覆盖已有进度）
+    if (idx > 0 && !silent && this.state === STATE.PLAYING) this._writeSave('auto', true);
   }
 
   // 波次推进：打完才进下一波（不看时间）。本波怪全部刷出、且场上清空 → 下一波
