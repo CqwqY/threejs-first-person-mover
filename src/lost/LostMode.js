@@ -460,6 +460,7 @@ export class LostMode {
       dmgDealt: 0, dmgFlash: 0, shake: 0, recoil: 0, endTimer: 0, endShown: false,
       lastWallToast: -9, lastPickupSfx: -9, ambientAcc: 0, lookDx: 0, lookDy: 0, menuT: 0,
       endless: false, endlessWave: 0,        // 无尽模式：是否已进入 / 已通过的无尽波数
+      dynHpK: 1.6, dynDmgK: 1.33,            // 开局即高压，不等第一波打完才加压
     };
     this.P = {
       pos: { x: DEFAULT_ZONE.spawnX, y: 1.3, z: DEFAULT_ZONE.spawnZ, vx: 0, vy: 0, vz: 0 },
@@ -2302,7 +2303,7 @@ export class LostMode {
       const dur = Math.max(1, G.waveTime || 1);
       const q = (p) => log[Math.min(log.length - 1, Math.floor(log.length * p))] || 0;
       let acc = 0, wsum = 0;
-      const put = (kPart, weight) => { acc += clamp(kPart, 0.9, 3.4) * weight; wsum += weight; };
+      const put = (kPart, weight) => { acc += clamp(kPart, 1.0, 4.5) * weight; wsum += weight; };
       if (log.length >= 12) {
         // ① 命中分布：P25 / P50 / P75 各算「几发能死」，目标 4.5 发
         const shotsOf = (v) => base / Math.max(1, v);
@@ -2318,11 +2319,11 @@ export class LostMode {
       // ④ 受击：掉血 ≤ 30% 加压；掉得多只轻微减压
       const hurtRatio = (G.wvHurt || 0) / Math.max(1, P.maxHp || 100);
       put(1 + clamp(0.30 - hurtRatio, -0.10, 0.35), 0.05);
-      let k = wsum > 0 ? acc / wsum : 1;
-      k = clamp(k, 0.9, 3.4);
-      const prev = G.dynHpK || 1;
-      G.dynHpK = clamp(prev * 0.35 + k * 0.65, Math.max(0.9, prev * 0.92), 3.4);
-      G.dynDmgK = 1 + (G.dynHpK - 1) * 0.55;
+      let k = wsum > 0 ? acc / wsum : 1.6;
+      k = clamp(k, 1.0, 4.5);
+      const prev = G.dynHpK || 1.6;
+      G.dynHpK = clamp(prev * 0.25 + k * 0.75, Math.max(1.0, prev * 0.95), 4.5);
+      G.dynDmgK = 1 + (G.dynHpK - 1) * 0.6;
     }
     G.hitLog = [];
     G.wvDmg = 0; G.wvHurt = 0; G.wvHits = 0;
@@ -2339,7 +2340,7 @@ export class LostMode {
     const wv = Math.max(0, G.waveIdx);
     const over = Math.max(0, wv - (WAVES.length - 1));     // 无尽额外强度层数（第 11 波起 = 1）
     const dyn = this._dynHp();
-    const hpMul = (def.boss ? (1 + 0.18 * over) : (1 + 0.10 * wv) * (1 + 0.25 * over)) * dyn;
+    const hpMul = (def.boss ? (1 + 0.35 * over) : (1 + 0.10 * wv) * (1 + 0.25 * over)) * dyn;
     const spdMul = (1 + 0.03 * wv) * (1 + Math.min(0.6, 0.02 * over));
     // 精英修饰词：按本波 elite 概率随机套一种（Boss / 分裂出来的小怪不套）
     let elite = null;
@@ -2371,7 +2372,9 @@ export class LostMode {
       fireCd: 1.0 + Math.random() * 1.4,
       chargeState: 0, chargeT: 0, chargeCd: 2 + Math.random() * 2.5, chargeDx: 0, chargeDz: 1,
       lungeCd: 1.2 + Math.random() * 1.6,
-      ringCd: 2.6, summonCd: 7.5, rainCd: 6.5, fanCd: 4.0, slamCd: 6.0, enraged: false,
+      ringCd: 2.6, summonCd: 7.5, rainCd: 6.5, fanCd: 4.0, slamCd: 6.0,
+      homingCd: 3.5, spiralCd: 5.0, crossCd: 8.0, spiralLeft: 0, spiralTick: 0, spiralA: 0,
+      enraged: false,
       sideSeed: Math.random() < 0.5 ? 1 : 0,
       orbitNext: 0, boomNext: 0,
     };
@@ -4252,6 +4255,18 @@ export class LostMode {
             this._applyDamage(e, d.dmg * (e.def.boss ? 0.75 : 1), false, e.x, e.def.hover > 0 ? e.def.hover : 1.0, e.z);
           }
         }
+      } else if (d.kind === 'bossCross') {
+        // Boss 十字声波：以预警点为中心的横竖两条宽光带，横向/纵向走位躲开
+        const dx = Math.abs(P.pos.x - d.x), dz = Math.abs(P.pos.z - d.z);
+        for (let s = -2; s <= 2; s++) {
+          w.vfx.shockwave(d.x + s * 5, 0.35, d.z, 4.5, 0xff3f7a, 0.5, 0.3);
+          w.vfx.shockwave(d.x, 0.35, d.z + s * 5, 4.5, 0xff3f7a, 0.5, 0.3);
+        }
+        w.vfx.burst(d.x, 0.8, d.z, [1, 0.28, 0.5], 24, 12, 0.6, 0.55);
+        this.G.shake = Math.max(this.G.shake, 0.7);
+        if ((dz <= d.arm * 0.5 && dx <= d.r) || (dx <= d.arm * 0.5 && dz <= d.r)) {
+          this._hurtPlayer(d.dmg, P.pos.x - d.x, P.pos.z - d.z);
+        }
       } else {
         // Boss 技能打击（只伤玩家）：落雷雨 / 震地冲击
         const big = d.kind === 'bossSlam';
@@ -4505,69 +4520,123 @@ export class LostMode {
         if (!spawning) {
           e.x += mvx * e.speed * dt; e.z += mvz * e.speed * dt;
           moving = true;
-          if (!e.enraged && e.hp < e.maxHp * 0.5) {
+          if (!e.enraged && e.hp < e.maxHp * 0.65) {
             e.enraged = true;
             this.ui.bossWrap.classList.add('is-enraged');
             this._toast('广播怪进入暴走', 1800);
             sfx('boss');
             G.shake = Math.max(G.shake, 0.5);
           }
+          // ① 环形广播弹幕
           e.ringCd -= dt;
           if (e.ringCd <= 0 && !silenced) {
-            const n = e.enraged ? 16 : 12;
-            const spd = e.enraged ? 10.6 : 9.2;
+            const n = e.enraged ? 22 : 16;
+            const spd = e.enraged ? 11.4 : 9.8;
             const baseA = Math.random() * Math.PI * 2;
             for (let k = 0; k < n; k++) {
               const a = baseA + (k / n) * Math.PI * 2;
-              this._fireEnemyProj(e.x, 1.1, e.z, Math.cos(a) * spd, 0, Math.sin(a) * spd, e.enraged ? 0xff5a7a : 0xe45cff, e.enraged ? 9 : 7);
+              this._fireEnemyProj(e.x, 1.1, e.z, Math.cos(a) * spd, 0, Math.sin(a) * spd, e.enraged ? 0xff5a7a : 0xe45cff, e.enraged ? 14 : 10);
             }
-            w.vfx.shockwave(e.x, 1.0, e.z, 4.5, 0xe45cff, 0.45, 1.0);
+            w.vfx.shockwave(e.x, 1.0, e.z, 5.2, 0xe45cff, 0.45, 1.0);
             sfx('boss');
-            e.ringCd = e.enraged ? 1.75 : 2.6;
+            e.ringCd = e.enraged ? 1.45 : 2.3;
           }
+          // ② 召唤：暴走时混编扫帚怪 / 爆竹粉笔
           e.summonCd -= dt;
           if (e.summonCd <= 0 && !silenced) {
-            for (let k = 0; k < 4; k++) {
+            const n = e.enraged ? 6 : 4;
+            for (let k = 0; k < n; k++) {
               const a = Math.random() * Math.PI * 2;
               const [sx, sz] = this._clampToZone(e.x + Math.cos(a) * 4.5, e.z + Math.sin(a) * 4.5, 2.5);
-              this._spawnEnemy('wisp', sx, sz, { spawnT: 0.7 });
+              const t = e.enraged && k >= 4 ? (k === 4 ? 'broom' : 'bomber') : 'wisp';
+              this._spawnEnemy(t, sx, sz, { spawnT: 0.7 });
               w.vfx.puff(sx, 0.5, sz, [0.16, 0.22, 0.3], 3, 1.0, 0.6);
             }
-            e.summonCd = e.enraged ? 7.5 : 9.5;
+            e.summonCd = e.enraged ? 6.0 : 8.5;
           }
-          // 扇形弹幕：朝玩家扇面连射（左右能横移躲开）
+          // ③ 扇形弹幕
           e.fanCd -= dt;
           if (e.fanCd <= 0 && !silenced) {
-            const n = e.enraged ? 9 : 7, arc = e.enraged ? 0.6 : 0.48, spd = e.enraged ? 13 : 11;
+            const n = e.enraged ? 11 : 7, arc = e.enraged ? 0.68 : 0.48, spd = e.enraged ? 14 : 11;
             const baseA = Math.atan2(nz, nx);
             for (let k = 0; k < n; k++) {
               const a = baseA + (k / (n - 1) - 0.5) * arc * 2;
-              this._fireEnemyProj(e.x, 1.45, e.z, Math.cos(a) * spd, 0, Math.sin(a) * spd, 0xff6a8a, 8);
+              this._fireEnemyProj(e.x, 1.45, e.z, Math.cos(a) * spd, 0, Math.sin(a) * spd, 0xff6a8a, e.enraged ? 13 : 10);
             }
             w.vfx.burst(e.x, 1.45, e.z, [1, 0.42, 0.56], 8, 4, 0.34, 0.3);
             sfx('warn');
-            e.fanCd = e.enraged ? 2.7 : 3.9;
+            e.fanCd = e.enraged ? 2.2 : 3.5;
           }
-          // 落雷雨：在玩家周围点名落点（地面先出红圈，1.15 秒后炸）
+          // ④ 追踪声波弹（新）：慢速折向玩家，必须靠绕障 / 变向甩开
+          e.homingCd -= dt;
+          if (e.homingCd <= 0 && !silenced) {
+            const n = e.enraged ? 5 : 3, baseA = Math.atan2(nz, nx);
+            for (let k = 0; k < n; k++) {
+              const a = baseA + (k - (n - 1) / 2) * 0.34;
+              this._fireEnemyProj(e.x, 1.6, e.z, Math.cos(a) * 7.5, 0, Math.sin(a) * 7.5,
+                0xffa64d, e.enraged ? 17 : 13, e.enraged ? 2.2 : 1.5);
+            }
+            w.vfx.shockwave(e.x, 1.6, e.z, 2.6, 0xffa64d, 0.4, 0.8);
+            sfx('warn');
+            e.homingCd = e.enraged ? 4.8 : 6.8;
+          }
+          // ⑤ 螺旋弹幕（新）：旋转枪口连续 2 秒高密度扫射
+          e.spiralCd -= dt;
+          if (e.spiralCd <= 0 && !silenced) {
+            e.spiralLeft = e.enraged ? 16 : 10;
+            e.spiralA = Math.random() * Math.PI * 2;
+            e.spiralTick = 0;
+            e.spiralCd = e.enraged ? 6.2 : 8.8;
+          }
+          if (e.spiralLeft > 0 && !silenced) {
+            e.spiralTick -= dt;
+            if (e.spiralTick <= 0) {
+              e.spiralTick = 0.14;
+              e.spiralLeft--;
+              e.spiralA += e.enraged ? 0.34 : 0.28;
+              const n = e.enraged ? 5 : 4;
+              for (let k = 0; k < n; k++) {
+                const a = e.spiralA + (k / n) * Math.PI * 2;
+                this._fireEnemyProj(e.x, 1.3, e.z, Math.cos(a) * 8.8, 0, Math.sin(a) * 8.8, 0xff3f9a, e.enraged ? 13 : 9);
+              }
+            }
+          }
+          // ⑥ 十字声波（新）：玩家脚下十字预警，1.0 秒后横竖双带爆发
+          e.crossCd -= dt;
+          if (e.crossCd <= 0 && !silenced) {
+            const tx = P.pos.x, tz = P.pos.z;
+            for (let k = -2; k <= 2; k++) {
+              w.vfx.spawnMark(tx + k * 5, tz, 1.0, 2.0, 0xff3f7a);
+              w.vfx.spawnMark(tx, tz + k * 5, 1.0, 2.0, 0xff3f7a);
+            }
+            this._delayed.push({ kind: 'bossCross', t: 1.0, x: tx, z: tz, r: 26, arm: 2.8, dmg: e.enraged ? 30 : 22 });
+            sfx('warn');
+            e.crossCd = e.enraged ? 6.4 : 9.0;
+          }
+          // ⑦ 落雷雨：玩家周围点名落点（地面先出红圈，1.15 秒后炸）
           e.rainCd -= dt;
           if (e.rainCd <= 0 && !silenced) {
-            const n = e.enraged ? 6 : 4;
+            const n = e.enraged ? 8 : 5;
             for (let k = 0; k < n; k++) {
-              const a = Math.random() * Math.PI * 2, d = k === 0 ? 0 : rand(1.5, 5.5);
+              const a = Math.random() * Math.PI * 2, d = k === 0 ? 0 : rand(1.5, 6.0);
               const tx = P.pos.x + Math.cos(a) * d, tz = P.pos.z + Math.sin(a) * d;
               w.vfx.spawnMark(tx, tz, 1.15, 2.3, 0xff5a7a);
-              this._delayed.push({ kind: 'bossRain', t: 1.15, x: tx, z: tz, r: 2.6, dmg: e.enraged ? 16 : 12 });
+              this._delayed.push({ kind: 'bossRain', t: 1.15, x: tx, z: tz, r: 2.8, dmg: e.enraged ? 24 : 18 });
             }
             sfx('boss');
-            e.rainCd = e.enraged ? 5.2 : 7.5;
+            e.rainCd = e.enraged ? 4.4 : 6.5;
           }
-          // 震地冲击：原地蓄力 0.75 秒后 8m 冲击波（跑出红圈可躲）
+          // ⑧ 连环震地（强化）：暴走时三段同心冲击波，逐圈向外追人
           e.slamCd -= dt;
-          if (e.slamCd <= 0 && dist < 20 && !silenced) {
-            w.vfx.spawnMark(e.x, e.z, 0.75, 8, 0xff5a7a);
-            this._delayed.push({ kind: 'bossSlam', t: 0.75, x: e.x, z: e.z, r: 8, dmg: e.enraged ? 22 : 18 });
+          if (e.slamCd <= 0 && dist < 22 && !silenced) {
+            const rings = e.enraged ? 3 : 1;
+            for (let k = 0; k < rings; k++) {
+              const r = 8 + k * 3.5;
+              w.vfx.spawnMark(e.x, e.z, 0.75 + k * 0.3, r, 0xff5a7a);
+              this._delayed.push({ kind: 'bossSlam', t: 0.75 + k * 0.3, x: e.x, z: e.z, r, dmg: (e.enraged ? 28 : 22) + k * 4 });
+            }
             sfx('warn');
-            e.slamCd = e.enraged ? 5.6 : 7.6;
+            e.slamCd = e.enraged ? 5.2 : 7.2;
           }
         }
       } else if (def.ranged) {
@@ -4788,7 +4857,7 @@ export class LostMode {
     return m;
   }
 
-  _fireEnemyProj(x, y, z, vx, vy, vz, color, dmg) {
+  _fireEnemyProj(x, y, z, vx, vy, vz, color, dmg, homing = 0) {
     const w = this.world;
     if (!w || !this._projGeo) return;
     let mesh = this.projPool.pop();
@@ -4800,7 +4869,7 @@ export class LostMode {
     mesh.position.set(x, y, z);
     mesh.visible = true;
     if (!mesh.parent) w.scene.add(mesh);
-    this.projectiles.push({ x, y, z, vx, vy, vz, color, dmg, life: 5.5, mesh, phase: Math.random() * 6.28 });
+    this.projectiles.push({ x, y, z, vx, vy, vz, color, dmg, homing, life: 5.5, mesh, phase: Math.random() * 6.28 });
   }
 
   _releaseProj(idx) {
@@ -4817,6 +4886,17 @@ export class LostMode {
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
       const ox0 = p.x, oz0 = p.z;
+      if (p.homing > 0) {
+        // Boss 追踪声波弹：保持速度大小，按转向速率缓慢折向玩家
+        const tx = P.pos.x - p.x, tz = P.pos.z - p.z;
+        const td = Math.hypot(tx, tz) || 1;
+        const spd = Math.hypot(p.vx, p.vz) || 1;
+        const k = Math.min(1, p.homing * dt);
+        p.vx = p.vx + (tx / td * spd - p.vx) * k;
+        p.vz = p.vz + (tz / td * spd - p.vz) * k;
+        const nl = Math.hypot(p.vx, p.vz) || 1;
+        p.vx = p.vx / nl * spd; p.vz = p.vz / nl * spd;
+      }
       p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
       p.life -= dt;
       p.mesh.position.set(p.x, p.y, p.z);
@@ -5974,7 +6054,7 @@ export class LostMode {
       ui.ammoMax.textContent = '/ ' + P.magSize;
     }
     G.time = 0; G.kills = 0; G.dmgDealt = 0; G.dmgFlash = 0; G.shake = 0; G.recoil = 0;
-    G.waveK = 1; G.dynHpK = 1; G.dynDmgK = 1; G.wvHurt = 0; G.wvHits = 0;
+    G.waveK = 1; G.dynHpK = 1.6; G.dynDmgK = 1.33; G.wvHurt = 0; G.wvHits = 0;
     G.waveIdx = -1; G.waveTime = 0; G.waveSpawned = 0; G.waveAcc = 0;
     G.endless = false; G.endlessWave = 0;
     G.endShown = false; G.endTimer = 0; G.lastWallToast = -9; G.lastPickupSfx = -9;
