@@ -21,8 +21,8 @@ import { stats, quietFor } from '../world/loadTracker.js';
 import { moveSphereWorld } from '../world/collision/worldQuery.js';
 import { ADAPT, adaptScaleDecision } from '../core/AdaptiveScale.js';
 import { isEditableTarget } from '../core/Input.js';
-import { ZONES, DEFAULT_ZONE, MODES, MODES_BY_ID, PLAYER_DEF, MONSTERS, WAVES, MAX_ALIVE, UPGRADES, PASSIVES, PASSIVES_BY_ID, RARITY, SKILLS, SKILLS_BY_ID, ELITES, ELITE_IDS } from './config.js';
-import { createMonster, animateMonster, createWeaponModel, preloadLostAssets } from './models.js';
+import { ZONES, DEFAULT_ZONE, MODES, MODES_BY_ID, PLAYER_DEF, GRENADE_DEF, MONSTERS, LEGACY_MONSTERS, LEGACY_WAVES, WAVES, MAX_ALIVE, UPGRADES, PASSIVES, PASSIVES_BY_ID, RARITY, SKILLS, SKILLS_BY_ID, ELITES, ELITE_IDS } from './config.js';
+import { createMonster, animateMonster, createWeaponModel, createGrenadeLauncherModel, preloadLostAssets } from './models.js';
 import { createVFX, createFogWall } from './vfx.js';
 import { initAudio, sfx, toggleMute, isMuted, audioBus } from './audio.js';
 import { initMusic, musicStart, musicMode, musicIntensity, musicStop, musicMute } from './music.js';
@@ -95,11 +95,19 @@ const AIM_ASSIST = [
 ];
 const LOCK_CONE = 0.42;          // 目标锁定：偏离锁定目标超过 ~24° 才脱锁
 const DEFAULT_LOST_CFG = {
-  sens: 1, assist: 1, lock: true,
+  sens: 1, assist: 1, lock: true, quality: 'mid',
   keys: { up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD', jump: 'Space', sprint: 'ShiftLeft', reload: 'KeyR' },
   // 触屏按钮布局（屏幕归一化 0-1，x 相对左/右边缘、y 相对底边；null = 用默认 CSS 位置）
   layout: null,
 };
+// 落失校园画质档：控制 DPR 封顶 / 自适应起点与下限 / 阴影 / 雾墙
+const LOST_QUALITY = [
+  { id: 'high',   name: '高',   dprCap: 1.75, start: 0.90, floor: 0.50, shadow: true,  shadowSize: 1024, fogWall: true },
+  { id: 'mid',    name: '中',   dprCap: 1.35, start: 0.75, floor: 0.45, shadow: true,  shadowSize: 768,  fogWall: true },
+  { id: 'low',    name: '低',   dprCap: 1.00, start: 0.65, floor: 0.40, shadow: true,  shadowSize: 512,  fogWall: true },
+  { id: 'potato', name: '极速', dprCap: 0.75, start: 0.55, floor: 0.35, shadow: false, shadowSize: 256,  fogWall: false },
+];
+const LOST_QUALITY_BY_ID = Object.fromEntries(LOST_QUALITY.map((q) => [q.id, q]));
 // 可调位置的触屏控件：id → [类名, 默认锚点说明]
 const TOUCH_SLOTS = [
   ['joy', '摇杆'],
@@ -461,7 +469,7 @@ export class LostMode {
       dmgDealt: 0, dmgFlash: 0, shake: 0, recoil: 0, endTimer: 0, endShown: false,
       lastWallToast: -9, lastPickupSfx: -9, ambientAcc: 0, lookDx: 0, lookDy: 0, menuT: 0,
       endless: false, endlessWave: 0,        // 无尽模式：是否已进入 / 已通过的无尽波数
-      dynHpK: 1.6, dynDmgK: 1.33,            // 开局即高压，不等第一波打完才加压
+      dynHpK: 1.25, dynDmgK: 1.10,           // 开局温和，随表现平滑加压
       runStart: 0,
     };
     this.P = {
@@ -479,6 +487,7 @@ export class LostMode {
       nightReadT: 0, shockNext: 0, stealthT: 0, stillT: 0, inFogEdge: false,
       pickupBuffT: 0, lampHealAcc: 0,
       ammo: PLAYER_DEF.magSize, magSize: PLAYER_DEF.magSize, reloading: false, reloadEnd: 0,
+      weapon: 'chalk', ammoSave: {},
       // 技能：默认一个都没有（skillLv 为空），升级三选一解锁；skillOrder=习得顺序（决定 HUD 槽位与 1..N 键位）
       skillLv: {}, skillOrder: [],
       skillNext: Object.fromEntries(SKILLS.map((k) => [k.id, 0])),
@@ -504,6 +513,8 @@ export class LostMode {
     this.dying = [];
     this.orbs = [];
     this.projectiles = [];
+    this.grenades = [];
+    this._weaponModels = null;
     this.pools = { wisp: [], paper: [], desk: [], boss: [], broom: [], eraser: [], bucket: [] };
     this.orbPool = [];
     this.projPool = [];
@@ -565,6 +576,7 @@ export class LostMode {
     this._buildUI();
     this._wireUI();
     this._bindInput();
+    this._applyQuality();
     window.addEventListener('resize', () => {
       if (this.isCoarse && this.cfg && this.cfg.layout) this._applyLayout();
       if (!this.active || !this.world) return;
@@ -587,6 +599,7 @@ export class LostMode {
         if (Number.isFinite(+raw.sens)) base.sens = clamp(+raw.sens, 0.2, 3);
         if (Number.isFinite(+raw.assist)) base.assist = clamp(Math.round(+raw.assist), 0, 3);
         base.lock = raw.lock !== false;
+        if (LOST_QUALITY_BY_ID[raw.quality]) base.quality = raw.quality;
         if (raw.keys && typeof raw.keys === 'object') {
           for (const k of Object.keys(base.keys)) if (typeof raw.keys[k] === 'string' && raw.keys[k]) base.keys[k] = raw.keys[k];
         }
@@ -619,6 +632,9 @@ export class LostMode {
     if (!ui || !ui.setBody) return;
     const cfg = this.cfg;
     if (ui.setSens) { ui.setSens.value = String(cfg.sens); ui.setSensNum.textContent = (+cfg.sens).toFixed(2) + '×'; }
+    if (ui.setQualityBtns) {
+      ui.setQualityBtns.forEach((b, i) => b.classList.toggle('on', LOST_QUALITY[i].id === cfg.quality));
+    }
     if (ui.setAssistBtns) {
       ui.setAssistBtns.forEach((b, i) => b.classList.toggle('on', i === cfg.assist));
     }
@@ -1026,7 +1042,7 @@ export class LostMode {
     mRow.appendChild(ui.btnEnter); mRow.appendChild(ui.btnSettings); mRow.appendChild(ui.btnMenuExit);
     mp.appendChild(mRow);
     mp.appendChild(h('div', 'lv-help', '',
-      '操作：WASD 移动 · Shift 疾跑 · 空格 跳跃 · 左键 粉笔枪 · 右键按住 开镜 · 1-5 手动放技能 · M 静音 · Esc 暂停。技能默认没有：升级三选一里解锁与强化。手机端自动出现摇杆、开火与开镜键。'));
+      '操作：WASD 移动 · Shift 疾跑 · 空格 跳跃 · 左键 开火 · F 切换粉笔枪 / 雾榴弹发射器 · 右键按住 开镜 · 1-5 手动放技能 · M 静音 · Esc 暂停。技能默认没有：升级三选一里解锁与强化。手机端自动出现摇杆、开火与开镜键。'));
     menu.appendChild(mp);
     root.appendChild(menu);
 
@@ -1056,7 +1072,7 @@ export class LostMode {
     ui.readyBlurb = h('div', 'lv-readyblurb');
     rp.appendChild(ui.readyBlurb);
     rp.appendChild(h('div', 'lv-help', '',
-      '左键 粉笔枪 · 右键按住 开镜 · 1-5 手动技能（技能需升级三选一解锁）· WASD + Shift 走位 · 空格 跳跃 · 1/2/3 选强化卡 · Esc 暂停 · M 静音'));
+      '左键 开火 · F 切换粉笔枪 / 雾榴弹 · 右键按住 开镜 · 1-5 手动技能（需升级解锁）· WASD + Shift 走位 · 空格 跳跃 · 1/2/3 选强化卡 · Esc 暂停 · M 静音'));
     const rRow = h('div', 'lv-row', 'margin-top:10px;');
     ui.btnStart = h('button', 'kui-btn kui-btn--primary', '', '开始净化');
     ui.btnStart.type = 'button';
@@ -1137,6 +1153,8 @@ export class LostMode {
     hud.appendChild(ui.layoutBar);
 
     ui.ammo = h('div', 'lv-ammo');
+    ui.weaponTag = h('span', 'kui-tag', '', '粉笔枪');
+    ui.ammo.appendChild(ui.weaponTag);
     ui.ammoNum = h('b', 'kui-num', '', String(PLAYER_DEF.magSize));
     ui.ammoMax = h('span', '', '', '/ ' + PLAYER_DEF.magSize);
     ui.ammo.appendChild(ui.ammoNum);
@@ -1236,6 +1254,27 @@ export class LostMode {
     sensWrap.appendChild(ui.setSens); sensWrap.appendChild(ui.setSensNum);
     rowSens.appendChild(sensWrap);
     ui.setBody.appendChild(rowSens);
+
+    const rowQual = h('div', 'lv-setrow');
+    rowQual.appendChild(h('span', 'lv-setk', '', '画质档位'));
+    const qseg = h('div', 'lv-setv lv-seg');
+    ui.setQualityBtns = LOST_QUALITY.map((q) => {
+      const b = h('button', '', '', q.name);
+      b.type = 'button';
+      b.title = q.id === 'potato' ? '关阴影 + 低分辨率 + 去雾墙，最省性能' : ('渲染上限 ' + q.dprCap + '×，阴影 ' + q.shadowSize);
+      b.addEventListener('click', () => {
+        this.cfg.quality = q.id;
+        this._saveCfg();
+        this._renderSettings();
+        this._applyQuality();
+        this._applyPixelRatio();
+        this._toast('画质：' + q.name + (q.id === 'potato' ? '（极速省电）' : ''), 1200);
+      });
+      qseg.appendChild(b);
+      return b;
+    });
+    rowQual.appendChild(qseg);
+    ui.setBody.appendChild(rowQual);
 
     const rowAssist = h('div', 'lv-setrow');
     rowAssist.appendChild(h('span', 'lv-setk', '', '辅助瞄准'));
@@ -1694,7 +1733,8 @@ export class LostMode {
       const lights = createLights();
       world.lights = lights;
       scene.add(lights.group);
-      lights.sun.shadow.mapSize.set(1024, 1024);
+      const qs = this._quality ? this._quality.shadowSize : 768;
+      lights.sun.shadow.mapSize.set(qs, qs);
       const sc = lights.sun.shadow.camera;
       sc.left = -32; sc.right = 32; sc.top = 32; sc.bottom = -32;
       sc.near = 1; sc.far = 140;
@@ -1738,6 +1778,7 @@ export class LostMode {
       // 浓雾：雾墙圆柱 + 指数雾把远处吞掉（也是「场地只取一小块」的视觉理由）
       scene.fog = new THREE.FogExp2(zone.fogColor, zone.fogDensity);
       world.fogWall = createFogWall(scene, { radius: zone.r + 2.5, height: 34, color: zone.fogColor2 || 0x1c3e52 });
+      if (this._quality) world.fogWall.visible = this._quality.fogWall;
       world.holo = this._makeHolo(scene, zone);
       world.vfx = createVFX(scene);
       if (!this._orbGeo) {
@@ -1747,9 +1788,8 @@ export class LostMode {
       }
       await preloadLostAssets();
       if (token !== this.loadToken || !this.active) return;
-      world.weapon = createWeaponModel();
-      world.weapon.group.position.set(0.24, -0.2, -0.45);
-      camera.add(world.weapon.group);
+      this._weaponModels = null;
+      this._mountWeaponModel();
       world.weapon.group.visible = false;
       this._applyTime(zone.time);
       this._setProgress(1, '准备就绪');
@@ -1819,6 +1859,8 @@ export class LostMode {
     this.pools = { wisp: [], paper: [], desk: [], boss: [], broom: [], eraser: [], bucket: [] };
     this.orbPool = [];
     this.projPool = [];
+    this.grenades = [];
+    this._weaponModels = null;
     this._delayed = [];
     this._booms = [];
     this._bhs = [];
@@ -1881,6 +1923,7 @@ export class LostMode {
       }
       if (e.code === this.cfg.keys.reload) { if (st === STATE.PLAYING) this._startReload(true); return; }
       if (e.code === 'KeyQ') { if (st === STATE.PLAYING) this._castSkill('nova', true); return; }
+      if (e.code === 'KeyF') { if (st === STATE.PLAYING) this._switchWeapon(); return; }
       if (e.code === 'KeyM') { const m = toggleMute(); musicMute(m); this._toast(m ? '已静音' : '已开启音效'); return; }
       if (e.code === 'Escape') {
         if (st === STATE.PAUSED && this.ui.layers.endlessAsk && this.ui.layers.endlessAsk.classList.contains('lv-show')) return;
@@ -2008,6 +2051,29 @@ export class LostMode {
   // ---------------------------------------------------------------------------
   // 状态：准备 / 开始 / 暂停 / 菜单
   // ---------------------------------------------------------------------------
+  _applyQuality() {
+    const q = LOST_QUALITY_BY_ID[this.cfg && this.cfg.quality] || LOST_QUALITY_BY_ID.mid;
+    this._quality = q;
+    this._lsDprCap = q.dprCap;
+    this._lsDynScale = q.start;
+    this._lsMinScale = q.floor;
+    this._lsAdapt = { scale: q.start, lastChange: 0, lastDrop: 0 };
+    const r = this.renderer;
+    if (r && r.shadowMap) {
+      r.shadowMap.enabled = q.shadow;
+      if (q.shadow) r.shadowMap.needsUpdate = true;
+    }
+    const w = this.world;
+    if (w) {
+      if (w.lights && w.lights.sun && w.lights.sun.shadow) {
+        w.lights.sun.shadow.mapSize.set(q.shadowSize, q.shadowSize);
+        if (w.lights.sun.shadow.map) { w.lights.sun.shadow.map.dispose(); w.lights.sun.shadow.map = null; }
+      }
+      if (w.fogWall) w.fogWall.visible = q.fogWall;
+      w.shadowDirty = true;
+    }
+  }
+
   _applyPixelRatio() {
     const r = this.renderer;
     const base = Math.min(window.devicePixelRatio || 1, this._lsDprCap);
@@ -2149,6 +2215,8 @@ export class LostMode {
   // 波次定义：前 10 波来自配置 WAVES；之后是无尽波次（每 5 波一个 Boss，数量 / 血量 / 速度随波数抬升）
   _waveDef(idx) {
     const m = this._mode();
+    // 前 4 波沿用原版节奏（Boss 连战模式有自己的波表）
+    if (idx < 4 && !m.bossRush) return m.timeLimit ? { ...LEGACY_WAVES[idx], dur: LEGACY_WAVES[idx].dur * 0.75 } : LEGACY_WAVES[idx];
     if (m.bossRush) {
       // 创新「广播连战」：8 波，偶数波为 Boss（后两波双 Boss），奇数波为小怪护卫潮
       if (idx >= 8) return null;
@@ -2170,6 +2238,10 @@ export class LostMode {
 
   _startWave(idx, silent) {
     const G = this.G;
+    if (idx === 4) {
+      const ds = this._mode().dynStart;
+      G.dynHpK = ds; G.dynDmgK = 1 + (ds - 1) * 0.40;
+    }
     G.waveIdx = idx;
     G.waveTime = 0;
     G.waveSpawned = 0;
@@ -2339,59 +2411,63 @@ export class LostMode {
   _closeWaveStats() {
     const G = this.G, P = this.P;
     const w = this._waveDef(G.waveIdx) || {};
-    if (G.waveIdx > 0 && !w.boss) {
+    if (G.waveIdx >= 4 && !w.boss) {
       const log = (G.hitLog || []).slice().sort((a, b) => a - b);
-      const base = 38 * (1 + 0.08 * G.waveIdx);
+      const base = 30 * (1 + 0.05 * G.waveIdx);
       const dur = Math.max(1, G.waveTime || 1);
       const q = (p) => log[Math.min(log.length - 1, Math.floor(log.length * p))] || 0;
       let acc = 0, wsum = 0;
-      const put = (kPart, weight) => { acc += clamp(kPart, 1.0, 4.5) * weight; wsum += weight; };
+      const put = (kPart, weight) => { acc += clamp(kPart, 0.9, 2.8) * weight; wsum += weight; };
       if (log.length >= 12) {
-        // ① 命中分布：P25 / P50 / P75 各算「几发能死」，目标 4.5 发
+        // ① 命中分布：P25 / P50 / P75 各算「几发能死」，目标 3.6 发
         const shotsOf = (v) => base / Math.max(1, v);
-        put(4.5 / Math.max(0.2, shotsOf(q(0.25))), 0.16);
-        put(4.5 / Math.max(0.2, shotsOf(q(0.50))), 0.36);
-        put(4.5 / Math.max(0.2, shotsOf(q(0.75))), 0.16);
-        // ② DPS：想用 1.8 秒清掉一只标准怪
+        put(3.6 / Math.max(0.2, shotsOf(q(0.25))), 0.16);
+        put(3.6 / Math.max(0.2, shotsOf(q(0.50))), 0.36);
+        put(3.6 / Math.max(0.2, shotsOf(q(0.75))), 0.16);
+        // ② DPS：想用 1.4 秒清掉一只标准怪
         const dps = (G.wvDmg || 0) / dur;
-        if (dps > 0) put((dps * 1.8) / base, 0.18);
+        if (dps > 0) put((dps * 1.4) / base, 0.18);
       }
       // ③ 清波速度：实际用时 / 预期用时，清得快（比值 < 1）加压
       put(Math.max(1, (w.dur || 25) / dur), 0.09);
-      // ④ 受击：掉血 ≤ 30% 加压；掉得多只轻微减压
+      // ④ 受击：掉血 ≤ 30% 加压；掉得多则减压
       const hurtRatio = (G.wvHurt || 0) / Math.max(1, P.maxHp || 100);
-      put(1 + clamp(0.30 - hurtRatio, -0.10, 0.35), 0.05);
+      put(1 + clamp(0.30 - hurtRatio, -0.20, 0.30), 0.05);
       const startK = this._mode().dynStart;
       let k = wsum > 0 ? acc / wsum : startK;
-      k = clamp(k, 1.0, 4.5);
+      k = clamp(k, 0.9, 2.8);
       const prev = G.dynHpK || startK;
-      G.dynHpK = clamp(prev * 0.25 + k * 0.75, Math.max(1.0, prev * 0.95), 4.5);
-      G.dynDmgK = 1 + (G.dynHpK - 1) * 0.6;
+      G.dynHpK = clamp(prev * 0.5 + k * 0.5, Math.max(0.9, prev * 0.90), 2.8);
+      G.dynDmgK = 1 + (G.dynHpK - 1) * 0.40;
     }
     G.hitLog = [];
     G.wvDmg = 0; G.wvHurt = 0; G.wvHits = 0;
   }
 
-  // 玩家等级越高，怪物血量与伤害越激进（每级额外 +4% 血 / +3% 伤）
-  _dynHp() { return ((this.G && this.G.dynHpK) || 1) * (1 + 0.04 * Math.max(0, ((this.P && this.P.level) || 1) - 1)); }
-  _dynDmg() { return ((this.G && this.G.dynDmgK) || 1) * (1 + 0.03 * Math.max(0, ((this.P && this.P.level) || 1) - 1)); }
+  // 玩家等级越高，怪物血量与伤害略微上调（每级 +2% 血 / +1.5% 伤）
+  _dynHp() { return ((this.G && this.G.dynHpK) || 1.25) * (1 + 0.02 * Math.max(0, ((this.P && this.P.level) || 1) - 1)); }
+  _dynDmg() { return ((this.G && this.G.dynDmgK) || 1.10) * (1 + 0.015 * Math.max(0, ((this.P && this.P.level) || 1) - 1)); }
 
   _spawnEnemy(type, x, z, opts = {}) {
-    const def = MONSTERS[type];
-    if (!def || !this.world) return null;
+    const def0 = MONSTERS[type];
+    if (!def0 || !this.world) return null;
     const G = this.G;
     const wv = Math.max(0, G.waveIdx);
     const over = Math.max(0, wv - (WAVES.length - 1));     // 无尽额外强度层数（第 11 波起 = 1）
     const m = this._mode();
-    const dyn = this._dynHp();
+    // 前 4 波（非连战模式）：套回原版怪数值，保证开局轻松
+    const early = wv < 4 && !def0.boss && !m.bossRush && !!LEGACY_MONSTERS[type];
+    const def = early ? { ...def0, ...LEGACY_MONSTERS[type] } : def0;
+    const dyn = early ? 1 : this._dynHp();
     const modeHp = def.boss ? m.bossHp : m.hp;
-    const hpMul = (def.boss ? (1 + 0.35 * over) : (1 + 0.10 * wv) * (1 + 0.25 * over)) * dyn * modeHp;
-    const spdMul = (1 + 0.03 * wv) * (1 + Math.min(0.6, 0.02 * over)) * m.speed;
+    const hpMul = early ? (1 + 0.06 * wv) * modeHp
+      : (def.boss ? (1 + 0.28 * over) : (1 + 0.07 * wv) * (1 + 0.20 * over)) * dyn * modeHp;
+    const spdMul = early ? m.speed : (1 + 0.03 * wv) * (1 + Math.min(0.6, 0.02 * over)) * m.speed;
     // 精英修饰词：按本波 elite 概率随机套一种（Boss / 分裂出来的小怪不套）
     let elite = null;
     if (!def.boss && !opts.noElite) {
       const wdef = this._waveDef(wv) || {};
-      const chance = Math.min(0.85, (wdef.elite || 0) * 1.25 * m.elite * dyn);
+      const chance = Math.min(0.60, (wdef.elite || 0) * m.elite * (early ? 1 : dyn));
       if (chance > 0 && Math.random() < chance) elite = ELITES[ELITE_IDS[(Math.random() * ELITE_IDS.length) | 0]];
     }
     const st0 = opts.spawnT != null ? opts.spawnT : (def.boss ? 1.25 : 0.85);
@@ -2570,6 +2646,7 @@ export class LostMode {
     if (w.weapon && w.weapon.play) w.weapon.play('Fire', 0.02);
     const cam = w.camera;
     const eye = this._v1.copy(cam.position);
+    if (P.weapon === 'grenade') { this._fireGrenade(eye, this._aimAssist(eye)); return; }
     const sinY = Math.sin(P.yaw), cosY = Math.cos(P.yaw), sinP = Math.sin(P.pitch), cosP = Math.cos(P.pitch);
     const fx = -sinY * cosP, fy = sinP, fz = -cosY * cosP;
     const rx = cosY, rz = -sinY;
@@ -2825,7 +2902,8 @@ export class LostMode {
     if (this.state !== STATE.PLAYING || P.hurtIframe > 0) return;
     if (G.time < (P.godT || 0) || G.time < (P.rushInvulnT || 0)) return;
     const pl = P.passives || {};
-    dmg *= this._dynDmg() * this._mode().dmg;   // 动态难度 + 模式倍率
+    const earlyWave = G.waveIdx < 4 && !this._mode().bossRush;
+    dmg *= (earlyWave ? 1 : this._dynDmg()) * this._mode().dmg;   // 前 4 波原版伤害，之后动态难度 + 模式倍率
     if (pl.deangaze) dmg *= 1.10;        // 教导主任的凝视：自身受伤 +10%
     P.hurtIframe = 0.14;
     P.lastHurtT = G.time;          // 脱战回血计时：每次受击都重置（需连续 5 秒未受伤）
@@ -4581,7 +4659,7 @@ export class LostMode {
             const baseA = Math.random() * Math.PI * 2;
             for (let k = 0; k < n; k++) {
               const a = baseA + (k / n) * Math.PI * 2;
-              this._fireEnemyProj(e.x, 1.1, e.z, Math.cos(a) * spd, 0, Math.sin(a) * spd, e.enraged ? 0xff5a7a : 0xe45cff, e.enraged ? 14 : 10);
+              this._fireEnemyProj(e.x, 1.1, e.z, Math.cos(a) * spd, 0, Math.sin(a) * spd, e.enraged ? 0xff5a7a : 0xe45cff, e.enraged ? 11 : 8);
             }
             w.vfx.shockwave(e.x, 1.0, e.z, 5.2, 0xe45cff, 0.45, 1.0);
             sfx('boss');
@@ -4607,7 +4685,7 @@ export class LostMode {
             const baseA = Math.atan2(nz, nx);
             for (let k = 0; k < n; k++) {
               const a = baseA + (k / (n - 1) - 0.5) * arc * 2;
-              this._fireEnemyProj(e.x, 1.45, e.z, Math.cos(a) * spd, 0, Math.sin(a) * spd, 0xff6a8a, e.enraged ? 13 : 10);
+              this._fireEnemyProj(e.x, 1.45, e.z, Math.cos(a) * spd, 0, Math.sin(a) * spd, 0xff6a8a, e.enraged ? 10 : 8);
             }
             w.vfx.burst(e.x, 1.45, e.z, [1, 0.42, 0.56], 8, 4, 0.34, 0.3);
             sfx('warn');
@@ -4620,7 +4698,7 @@ export class LostMode {
             for (let k = 0; k < n; k++) {
               const a = baseA + (k - (n - 1) / 2) * 0.34;
               this._fireEnemyProj(e.x, 1.6, e.z, Math.cos(a) * 7.5, 0, Math.sin(a) * 7.5,
-                0xffa64d, e.enraged ? 17 : 13, e.enraged ? 2.2 : 1.5);
+                0xffa64d, e.enraged ? 13 : 10, e.enraged ? 2.2 : 1.5);
             }
             w.vfx.shockwave(e.x, 1.6, e.z, 2.6, 0xffa64d, 0.4, 0.8);
             sfx('warn');
@@ -4643,7 +4721,7 @@ export class LostMode {
               const n = e.enraged ? 5 : 4;
               for (let k = 0; k < n; k++) {
                 const a = e.spiralA + (k / n) * Math.PI * 2;
-                this._fireEnemyProj(e.x, 1.3, e.z, Math.cos(a) * 8.8, 0, Math.sin(a) * 8.8, 0xff3f9a, e.enraged ? 13 : 9);
+                this._fireEnemyProj(e.x, 1.3, e.z, Math.cos(a) * 8.8, 0, Math.sin(a) * 8.8, 0xff3f9a, e.enraged ? 10 : 7);
               }
             }
           }
@@ -4655,7 +4733,7 @@ export class LostMode {
               w.vfx.spawnMark(tx + k * 5, tz, 1.0, 2.0, 0xff3f7a);
               w.vfx.spawnMark(tx, tz + k * 5, 1.0, 2.0, 0xff3f7a);
             }
-            this._delayed.push({ kind: 'bossCross', t: 1.0, x: tx, z: tz, r: 26, arm: 2.8, dmg: e.enraged ? 30 : 22 });
+            this._delayed.push({ kind: 'bossCross', t: 1.0, x: tx, z: tz, r: 26, arm: 2.8, dmg: e.enraged ? 22 : 16 });
             sfx('warn');
             e.crossCd = e.enraged ? 6.4 : 9.0;
           }
@@ -4667,7 +4745,7 @@ export class LostMode {
               const a = Math.random() * Math.PI * 2, d = k === 0 ? 0 : rand(1.5, 6.0);
               const tx = P.pos.x + Math.cos(a) * d, tz = P.pos.z + Math.sin(a) * d;
               w.vfx.spawnMark(tx, tz, 1.15, 2.3, 0xff5a7a);
-              this._delayed.push({ kind: 'bossRain', t: 1.15, x: tx, z: tz, r: 2.8, dmg: e.enraged ? 24 : 18 });
+              this._delayed.push({ kind: 'bossRain', t: 1.15, x: tx, z: tz, r: 2.8, dmg: e.enraged ? 18 : 14 });
             }
             sfx('boss');
             e.rainCd = e.enraged ? 4.4 : 6.5;
@@ -4679,7 +4757,7 @@ export class LostMode {
             for (let k = 0; k < rings; k++) {
               const r = 8 + k * 3.5;
               w.vfx.spawnMark(e.x, e.z, 0.75 + k * 0.3, r, 0xff5a7a);
-              this._delayed.push({ kind: 'bossSlam', t: 0.75 + k * 0.3, x: e.x, z: e.z, r, dmg: (e.enraged ? 28 : 22) + k * 4 });
+              this._delayed.push({ kind: 'bossSlam', t: 0.75 + k * 0.3, x: e.x, z: e.z, r, dmg: (e.enraged ? 21 : 16) + k * 4 });
             }
             sfx('warn');
             e.slamCd = e.enraged ? 5.2 : 7.2;
@@ -5224,10 +5302,162 @@ export class LostMode {
     cam.updateMatrixWorld();
   }
 
+  // ---------------------------------------------------------------------------
+  // 双武器：粉笔枪 / 雾榴弹发射器（F 切换）
+  // ---------------------------------------------------------------------------
+  _weaponMagSize(type) {
+    const s = (this.P && this.P.stacks && this.P.stacks.mag) || 0;
+    return type === 'grenade' ? GRENADE_DEF.magSize + 2 * s : PLAYER_DEF.magSize + 8 * s;
+  }
+  _weaponReloadTime(type) {
+    const s = (this.P && this.P.stacks && this.P.stacks.mag) || 0;
+    return type === 'grenade' ? GRENADE_DEF.reloadTime * Math.pow(0.90, s) : PLAYER_DEF.reloadTime * Math.pow(0.88, s);
+  }
+  _applyWeaponStats() {
+    const P = this.P;
+    if (!P) return;
+    const gr = P.weapon === 'grenade';
+    P.magSize = this._weaponMagSize(P.weapon);
+    P.reloadTime = this._weaponReloadTime(P.weapon);
+    P.fireRate = P.baseFireRate * (gr ? GRENADE_DEF.fireRate / PLAYER_DEF.fireRate : 1);
+    if (P.ammo > P.magSize) P.ammo = P.magSize;
+    if (this.ui && this.ui.weaponTag) this.ui.weaponTag.textContent = gr ? '雾榴弹' : '粉笔枪';
+  }
+  _mountWeaponModel() {
+    const w = this.world, P = this.P;
+    if (!w || !P) return;
+    if (w.weapon && w.weapon.group.parent) w.weapon.group.parent.remove(w.weapon.group);
+    if (!this._weaponModels) this._weaponModels = {};
+    const type = P.weapon || 'chalk';
+    if (!this._weaponModels[type]) {
+      this._weaponModels[type] = type === 'grenade' ? createGrenadeLauncherModel() : createWeaponModel();
+    }
+    const model = this._weaponModels[type];
+    model.group.position.set(0.24, -0.2, -0.45);
+    w.camera.add(model.group);
+    w.weapon = model;
+  }
+  _switchWeapon() {
+    const P = this.P, w = this.world;
+    if (!P || !w || this.state !== STATE.PLAYING) return;
+    P.ammoSave = P.ammoSave || {};
+    P.ammoSave[P.weapon] = { ammo: P.ammo, magSize: P.magSize };
+    const next = P.weapon === 'grenade' ? 'chalk' : 'grenade';
+    P.weapon = next;
+    const sv = P.ammoSave[next];
+    this._applyWeaponStats();
+    P.ammo = sv && sv.ammo != null ? Math.min(P.magSize, sv.ammo) : P.magSize;
+    P.reloading = false; P.reloadEnd = 0;
+    this._mountWeaponModel();
+    if (w.weapon && w.weapon.play) w.weapon.play('Equip', 0.04);
+    this._updateHud(0);
+    this._toast(next === 'grenade' ? '切换武器：雾榴弹发射器 · 范围爆炸' : '切换武器：雾光粉笔枪', 1300);
+  }
+
+  _fireGrenade(eye, assist) {
+    const G = this.G, P = this.P, w = this.world;
+    const sinY = Math.sin(P.yaw), cosY = Math.cos(P.yaw), sinP = Math.sin(P.pitch), cosP = Math.cos(P.pitch);
+    const fx = -sinY * cosP, fy = sinP, fz = -cosY * cosP;
+    const rx = cosY, rz = -sinY;
+    const muzzle = this._v2.set(eye.x + fx * 0.78 + rx * 0.16, eye.y + fy * 0.78 - 0.10, eye.z + fz * 0.78 + rz * 0.16);
+    let yawA = P.yaw + (Math.random() - 0.5) * 0.012;
+    let pitchA = P.pitch + (Math.random() - 0.5) * 0.012;
+    if (assist) {
+      const dy = wrapPi(assist.yaw - yawA), dp = assist.pitch - pitchA;
+      if (Math.abs(dy) < 0.55 && Math.abs(dp) < 0.45) { yawA += dy * assist.k; pitchA += dp * assist.k; }
+    }
+    const dir = this._dir.set(-Math.sin(yawA) * Math.cos(pitchA), Math.sin(pitchA), -Math.cos(yawA) * Math.cos(pitchA)).normalize();
+    const spd = GRENADE_DEF.projSpeed;
+    if (!this._grenadeGeo) {
+      this._grenadeGeo = new THREE.SphereGeometry(0.13, 10, 8);
+      this._grenadeRing = new THREE.TorusGeometry(0.135, 0.022, 6, 12);
+      this._grenadeBodyMat = new THREE.MeshStandardMaterial({ color: 0x35465a, roughness: 0.32, metalness: 0.75, emissive: 0x3a1b06, emissiveIntensity: 0.4 });
+      this._grenadeBandMat = new THREE.MeshBasicMaterial({ color: 0xffb24d });
+    }
+    const mesh = new THREE.Group();
+    const ball = new THREE.Mesh(this._grenadeGeo, this._grenadeBodyMat);
+    const band = new THREE.Mesh(this._grenadeRing, this._grenadeBandMat);
+    band.rotation.x = Math.PI / 2;
+    mesh.add(ball); mesh.add(band);
+    mesh.position.copy(muzzle);
+    w.scene.add(mesh);
+    this.grenades.push({
+      x: muzzle.x, y: muzzle.y, z: muzzle.z, mesh, t: 0,
+      vx: dir.x * spd, vy: dir.y * spd + 2.4, vz: dir.z * spd,
+    });
+    w.vfx.muzzle(muzzle, 0.85);
+    G.recoil = 1.45;
+    G.shake = Math.max(G.shake, 0.24);
+    sfx('shoot');
+    if (w.weapon && w.weapon.play) w.weapon.play('Fire', 0.02);
+  }
+
+  _releaseGrenade(i) {
+    const g = this.grenades[i];
+    if (g.mesh.parent) g.mesh.parent.remove(g.mesh);
+    this.grenades.splice(i, 1);
+  }
+
+  _updateGrenades(dt) {
+    const w = this.world;
+    if (!w) return;
+    for (let i = this.grenades.length - 1; i >= 0; i--) {
+      const g = this.grenades[i];
+      const ox = g.x, oz = g.z;
+      g.vy -= GRENADE_DEF.gravity * dt;
+      g.x += g.vx * dt; g.y += g.vy * dt; g.z += g.vz * dt;
+      g.t += dt;
+      g.mesh.position.set(g.x, g.y, g.z);
+      g.mesh.rotation.x += dt * 11; g.mesh.rotation.z += dt * 7;
+      if (Math.random() < 0.55) {
+        w.vfx.glow.emit({ x: g.x, y: g.y, z: g.z, vx: 0, vy: 0.4, vz: 0, life: 0.22, size0: 0.13, size1: 0.02, color: [1, 0.68, 0.3], alpha: 0.75, drag: 1 });
+      }
+      let hit = g.y <= 0.22 || g.t >= GRENADE_DEF.fuse;
+      if (!hit && w.obsItems && w.obsItems.length) {
+        const o = obsLineBlocked(w.obsItems, ox, oz, g.x, g.z, 0.14);
+        if (o && g.y < o.h + 0.18) hit = true;
+      }
+      if (!hit) {
+        for (const e of this.enemies) {
+          if (e.dead) continue;
+          const ey = e.def.boss ? 3.4 : (e.def.hover > 0 ? e.def.hover : 1.0);
+          if (Math.hypot(e.x - g.x, e.z - g.z) <= e.radius + 0.42 && Math.abs(ey - g.y) <= 1.8) { hit = true; break; }
+        }
+      }
+      if (hit) { this._explodeGrenade(g.x, Math.max(0.3, g.y), g.z); this._releaseGrenade(i); }
+    }
+  }
+
+  _explodeGrenade(x, y, z) {
+    const w = this.world, G = this.G, P = this.P;
+    const r = GRENADE_DEF.splash;
+    w.vfx.shockwave(x, 0.35, z, r, 0xffb45e, 0.65, 0.45);
+    w.vfx.shockwave(x, 0.38, z, r * 0.6, 0xfff2c0, 0.45, 0.3);
+    w.vfx.burst(x, y, z, [1, 0.72, 0.32], 22, 8, 0.55, 0.5);
+    w.vfx.puff(x, y, z, [0.28, 0.24, 0.20], 10, 3.0, 1.4);
+    this._fx({ kind: 'disc', x, y: 0.07, z, rx: -Math.PI / 2, sx: r * 0.65, sy: r * 0.65, sz: 1, life: 2.0, fadeAt: 0.8, mat: 'discM' });
+    for (let k = 0; k < 16; k++) {
+      const a = (k / 16) * Math.PI * 2;
+      w.vfx.glow.emit({ x, y, z, vx: Math.cos(a) * 8, vy: 3 + Math.random() * 5, vz: Math.sin(a) * 8,
+        life: 0.45, size0: 0.35, size1: 0.04, color: [1, 0.72, 0.32], alpha: 0.95, drag: 2 });
+    }
+    G.shake = Math.max(G.shake, 0.38);
+    const dmg = GRENADE_DEF.damage * P.damageMul;
+    for (const e of this.enemies.slice()) {
+      if (e.dead) continue;
+      const d = Math.hypot(e.x - x, e.z - z);
+      if (d <= r + e.radius) {
+        const fall = Math.max(0.45, 1 - (d / (r + e.radius)) * 0.55);
+        this._applyDamage(e, dmg * fall, false, e.x, e.def.hover > 0 ? e.def.hover : 1.0, e.z);
+      }
+    }
+  }
+
   _updateWeapon(dt) {
     const w = this.world, G = this.G, P = this.P;
     const weapon = w && w.weapon;
     if (!weapon) return;
+    if (weapon.update) weapon.update(dt);
     if (weapon.mixer) weapon.mixer.update(dt);
     // 开镜（右键 / 触屏开镜键按住）：aimK 0..1 平滑过渡 → FOV 收窄、武器居中贴近、准星收束
     const wantAim = (this.mouseAim || this.touchAim) && !P.reloading;
@@ -5320,10 +5550,8 @@ export class LostMode {
     P.damageMul = P.baseDmgMul;
     P.baseFireRate = PLAYER_DEF.fireRate * (1 + 0.22 * (s.rate || 0)) * LB.rate * (this._mode().rateBonus || 1);
     P.fireRate = P.baseFireRate;
-    // 弹匣扩容：每层 +8 发容量、换弹时长 ×0.88
-    P.magSize = PLAYER_DEF.magSize + 8 * (s.mag || 0);
-    P.reloadTime = PLAYER_DEF.reloadTime * Math.pow(0.88, s.mag || 0);
-    if (P.ammo > P.magSize) P.ammo = P.magSize;
+    // 当前武器弹药 / 射速 / 换弹（弹匣扩容同时作用于粉笔枪与榴弹）
+    this._applyWeaponStats();
     P.baseCritChance = PLAYER_DEF.critChance + 0.12 * (s.crit || 0) + 0.05 * pl('nightread');
     P.critChance = P.baseCritChance;
     P.critMult = PLAYER_DEF.critMult + 0.3 * (s.crit || 0) + (pl('nightowl') >= 5 ? 0.30 : 0);
@@ -6090,10 +6318,13 @@ export class LostMode {
     P.shield = 0; P.shieldT = 0; P.shieldMax = 0;
     if (this._shieldMesh) this._shieldMesh.visible = false;
     if (ui.shieldTag) { ui.shieldTag._on = false; ui.shieldTag.style.display = 'none'; }
-    P.magSize = PLAYER_DEF.magSize;
+    P.weapon = 'chalk'; P.ammoSave = {};
+    this._applyWeaponStats();
     P.ammo = P.magSize;
     P.reloading = false;
     P.reloadEnd = 0;
+    for (let i = this.grenades.length - 1; i >= 0; i--) this._releaseGrenade(i);
+    this._mountWeaponModel();
     if (ui.ammo) {
       ui.ammo.classList.remove('is-low', 'is-reload');
       ui.ammoNum.textContent = String(P.magSize);
@@ -6101,7 +6332,7 @@ export class LostMode {
     }
     G.time = 0; G.kills = 0; G.dmgDealt = 0; G.dmgFlash = 0; G.shake = 0; G.recoil = 0;
     const ms = this._mode().dynStart;
-    G.waveK = 1; G.dynHpK = ms; G.dynDmgK = 1 + (ms - 1) * 0.6; G.runStart = 0;
+    G.waveK = 1; G.dynHpK = ms; G.dynDmgK = 1 + (ms - 1) * 0.40; G.runStart = 0;
     G.wvHurt = 0; G.wvHits = 0;
     G.waveIdx = -1; G.waveTime = 0; G.waveSpawned = 0; G.waveAcc = 0;
     G.endless = false; G.endlessWave = 0;
@@ -6170,6 +6401,7 @@ export class LostMode {
       if (this.state === STATE.PLAYING) this._updateDelayed(dt);
       if (this.state === STATE.PLAYING) this._updateEnemies(dt);
       if (this.state === STATE.PLAYING) this._updateProjectiles(dt);
+      if (this.state === STATE.PLAYING) this._updateGrenades(dt);
       if (this.state === STATE.PLAYING) this._updateOrbs(dt);
       this._updateDying(dt);
       this._updateFx(dt);
@@ -6203,7 +6435,7 @@ export class LostMode {
         const fps = (this._lsFpsFrames * 1000) / (now - this._lsFpsStart);
         this._lsFpsFrames = 0; this._lsFpsStart = now;
         this._lastFps = fps;
-        const next = adaptScaleDecision(this._lsAdapt, fps, now, { ceil: 1, floor: ADAPT.FLOOR });
+        const next = adaptScaleDecision(this._lsAdapt, fps, now, { ceil: 1, floor: this._lsMinScale || ADAPT.FLOOR });
         if (next) {
           this._lsAdapt.scale = next.scale;
           this._lsAdapt.lastChange = next.lastChange;

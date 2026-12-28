@@ -639,3 +639,120 @@ export function createWeaponModel() {
   g.traverse((o) => { if (o.isMesh) { o.frustumCulled = false; } });
   return { group: g, muzzle: new THREE.Vector3(0, 0.01, -0.58), mixer: null, actions: {}, play: () => 0 };
 }
+
+// 第一人称副武器「雾榴弹发射器」：六发转轮 + 粗口径炮管 + 全息瞄具 + 侧挂备用弹
+// 返回与 createWeaponModel 一致的接口，额外提供 update(dt) 驱动后坐 / 转轮 / 换弹动画
+export function createGrenadeLauncherModel() {
+  const g = new THREE.Group();
+  const parts = new THREE.Group();
+  g.add(parts);
+  const steel = new THREE.MeshStandardMaterial({ color: 0x2c3848, roughness: 0.34, metalness: 0.78, emissive: 0x0b1622, emissiveIntensity: 0.45 });
+  const armor = new THREE.MeshStandardMaterial({ color: 0xd8e6f0, roughness: 0.28, metalness: 0.42, emissive: 0x1b3b52, emissiveIntensity: 0.45 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x161f2b, roughness: 0.62, metalness: 0.35 });
+  const brass = new THREE.MeshStandardMaterial({ color: 0xe8a64a, roughness: 0.26, metalness: 0.82, emissive: 0x5a2c08, emissiveIntensity: 0.35 });
+  const amber = new THREE.MeshBasicMaterial({ color: 0xffb65e });
+  const cyan = new THREE.MeshBasicMaterial({ color: 0x7df9ff });
+  const red = new THREE.MeshBasicMaterial({ color: 0xff4a6a });
+  const add = (parent, geo, mat, x, y, z, rx = 0, ry = 0, rz = 0) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    m.rotation.set(rx, ry, rz);
+    parent.add(m);
+    return m;
+  };
+
+  // ---- 粗口径主发射管（沿 -Z）----
+  add(parts, new THREE.CylinderGeometry(0.062, 0.072, 0.50, 18), steel, 0, 0.015, -0.30, Math.PI / 2);
+  add(parts, new THREE.CylinderGeometry(0.070, 0.070, 0.045, 18), armor, 0, 0.015, -0.52, Math.PI / 2);
+  // 枪口喇叭制退器 + 开槽 + 内膛蓝光
+  add(parts, new THREE.CylinderGeometry(0.086, 0.070, 0.10, 18, 1, true), steel, 0, 0.015, -0.58, Math.PI / 2);
+  add(parts, new THREE.TorusGeometry(0.078, 0.012, 8, 20), brass, 0, 0.015, -0.625);
+  add(parts, new THREE.TorusGeometry(0.058, 0.009, 8, 18), cyan, 0, 0.015, -0.618);
+  add(parts, new THREE.CylinderGeometry(0.050, 0.050, 0.02, 16), dark, 0, 0.015, -0.56, Math.PI / 2);
+  // 散热环（三道）
+  for (let i = 0; i < 3; i++) {
+    add(parts, new THREE.TorusGeometry(0.072, 0.008, 6, 18), armor, 0, 0.015, -0.22 - i * 0.09);
+  }
+  // 管上方导气条
+  add(parts, new THREE.BoxGeometry(0.022, 0.022, 0.34), dark, 0, 0.088, -0.30);
+  add(parts, new THREE.BoxGeometry(0.008, 0.008, 0.30), cyan, 0, 0.101, -0.30);
+
+  // ---- 机匣主体 + 切角护木 ----
+  add(parts, new THREE.BoxGeometry(0.12, 0.145, 0.30), armor, 0, 0.01, 0.02);
+  add(parts, new THREE.BoxGeometry(0.135, 0.06, 0.24), steel, 0, -0.055, -0.01);
+  add(parts, new THREE.BoxGeometry(0.10, 0.04, 0.20), dark, 0, 0.095, 0.02);
+  // 顶面战术导轨齿
+  for (let i = 0; i < 7; i++) add(parts, new THREE.BoxGeometry(0.045, 0.012, 0.014), steel, 0, 0.122, -0.06 + i * 0.028);
+  // 全息瞄具：框 + 镜片 + 红点
+  add(parts, new THREE.BoxGeometry(0.070, 0.058, 0.080), dark, 0, 0.168, 0.01);
+  add(parts, new THREE.BoxGeometry(0.056, 0.042, 0.004), new THREE.MeshBasicMaterial({ color: 0x2b6a84, transparent: true, opacity: 0.55 }), 0, 0.168, -0.028);
+  add(parts, new THREE.SphereGeometry(0.006, 8, 8), red, 0, 0.168, -0.035);
+  add(parts, new THREE.BoxGeometry(0.010, 0.010, 0.010), amber, 0, 0.202, 0.01);
+  // 侧面能量刻线 + 警示条
+  for (const s of [-1, 1]) {
+    add(parts, new THREE.BoxGeometry(0.006, 0.012, 0.20), cyan, s * 0.062, 0.032, 0.02);
+    add(parts, new THREE.BoxGeometry(0.006, 0.010, 0.10), amber, s * 0.070, -0.025, 0.06);
+    for (let i = 0; i < 3; i++) add(parts, new THREE.CylinderGeometry(0.006, 0.006, 0.008, 6), brass, s * 0.068, 0.045, -0.06 + i * 0.06, 0, 0, Math.PI / 2);
+  }
+  // 拉机柄（右侧）
+  add(parts, new THREE.BoxGeometry(0.055, 0.018, 0.022), brass, 0.085, 0.045, 0.08);
+  add(parts, new THREE.CylinderGeometry(0.014, 0.014, 0.026, 10), dark, 0.112, 0.045, 0.08, 0, 0, Math.PI / 2);
+
+  // ---- 六发转轮弹巢（可旋转 / 换弹摆出）----
+  const cylPivot = new THREE.Group();
+  cylPivot.position.set(0, -0.008, 0.035);
+  parts.add(cylPivot);
+  add(cylPivot, new THREE.CylinderGeometry(0.092, 0.092, 0.15, 6, 1), steel, 0, 0, 0, Math.PI / 2);
+  add(cylPivot, new THREE.TorusGeometry(0.092, 0.010, 6, 6), brass, 0, 0, -0.075);
+  add(cylPivot, new THREE.TorusGeometry(0.092, 0.010, 6, 6), brass, 0, 0, 0.075);
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const cx = Math.cos(a) * 0.056, cy = Math.sin(a) * 0.056;
+    add(cylPivot, new THREE.CylinderGeometry(0.024, 0.024, 0.16, 10), dark, cx, cy, 0, Math.PI / 2);
+    add(cylPivot, new THREE.CylinderGeometry(0.020, 0.020, 0.012, 10), amber, cx, cy, 0.082, Math.PI / 2);
+  }
+  add(cylPivot, new THREE.CylinderGeometry(0.020, 0.020, 0.19, 12), brass, 0, 0, 0, Math.PI / 2);
+
+  // ---- 握把 / 前握把 / 枪托 ----
+  const grip = add(parts, new THREE.BoxGeometry(0.068, 0.19, 0.085), dark, 0, -0.145, 0.13, 0.30);
+  for (let i = 0; i < 4; i++) add(grip, new THREE.BoxGeometry(0.072, 0.008, 0.075), steel, 0, -0.05 + i * 0.035, 0);
+  add(parts, new THREE.BoxGeometry(0.052, 0.12, 0.055), dark, 0, -0.135, -0.22, -0.18);
+  add(parts, new THREE.BoxGeometry(0.075, 0.10, 0.17), steel, 0, 0.0, 0.23);
+  add(parts, new THREE.BoxGeometry(0.086, 0.115, 0.045), dark, 0, -0.005, 0.32);
+  add(parts, new THREE.BoxGeometry(0.090, 0.014, 0.050), amber, 0, -0.045, 0.32);
+
+  // ---- 左侧挂架 + 两枚备用榴弹 ----
+  add(parts, new THREE.BoxGeometry(0.025, 0.035, 0.16), steel, -0.082, -0.01, -0.02);
+  for (let i = 0; i < 2; i++) {
+    const z = -0.07 + i * 0.09;
+    add(parts, new THREE.CylinderGeometry(0.021, 0.021, 0.085, 12), brass, -0.095, -0.01, z, Math.PI / 2);
+    add(parts, new THREE.SphereGeometry(0.021, 10, 8), amber, -0.095, -0.01, z - 0.045);
+    add(parts, new THREE.TorusGeometry(0.022, 0.004, 6, 12), cyan, -0.095, -0.01, z + 0.02);
+  }
+
+  // ---- 枪口发光核心（随时间呼吸）----
+  const core = add(parts, new THREE.SphereGeometry(0.026, 10, 8), cyan, 0, 0.015, -0.50);
+  g.scale.setScalar(0.62);
+  g.traverse((o) => { if (o.isMesh) o.frustumCulled = false; });
+
+  const st = { fire: 0, spin: 0, spinTo: 0, reload: 0, equip: 0, t: 0 };
+  const play = (name) => {
+    if (name === 'Fire') { st.fire = 1; st.spinTo += Math.PI / 3; }
+    else if (name === 'Reload') st.reload = 1.45;
+    else if (name === 'Equip') st.equip = 0.42;
+    return 0;
+  };
+  const update = (dt) => {
+    st.t += dt;
+    st.fire = Math.max(0, st.fire - dt * 6.5);
+    st.reload = Math.max(0, st.reload - dt);
+    st.equip = Math.max(0, st.equip - dt);
+    st.spin += (st.spinTo - st.spin) * Math.min(1, dt * 18);
+    cylPivot.rotation.z = st.spin + (st.reload > 0 ? Math.sin((1 - st.reload / 1.45) * Math.PI) * 0.9 : 0);
+    cylPivot.position.x = st.reload > 0 ? Math.sin((1 - st.reload / 1.45) * Math.PI) * 0.09 : 0;
+    parts.position.z = st.fire * 0.085 - st.equip * 0.09;
+    parts.rotation.x = st.fire * 0.20 - st.equip * 0.22;
+    core.scale.setScalar(0.85 + Math.sin(st.t * 5) * 0.18);
+  };
+  return { group: g, muzzle: new THREE.Vector3(0, 0.01, -0.62), mixer: null, actions: {}, play, update };
+}
