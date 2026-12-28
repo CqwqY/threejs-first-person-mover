@@ -2289,51 +2289,48 @@ export class LostMode {
     return mon;
   }
 
-  // 动态难度：每波结束，用玩家「上一波」的多项数据合成下一波的怪血系数（不只看一个数）
-  //   ① 命中伤害分布：P25 / P50 / P75 三个分位各算「几发能死」，权重 25% / 50% / 25%
-  //      （P50 主导，P25 防止低伤打不动，P75 防止高伤一枪一个）
-  //   ② 每秒伤害 DPS：本波总伤害 / 用时，和「标准怪血 / 目标 3 发」比对，权重 30%
-  //   ③ 清波速度：实际用时 / 预期用时，清得快加压、拖得久减压，权重 20%
-  //   ④ 受击：本波掉血占最大生命比例，掉得多减压（权重 15%）
-  //   合成后 clamp 到 0.6~2.2，再与上一波系数平滑（各 50%）
+  // 动态难度（激进版）：每波结束，用玩家「上一波」的多项数据合成下一波的怪血系数
+  //   目标从「3 发清怪」收紧到「4.5 发清怪」，DPS 目标从 1.2s 收紧到 1.8s；
+  //   玩家打得越顺、等级越高，下一波越狠；受击减压权重下调、下限抬高到 0.9。
+  //   合成后 clamp 到 0.9~3.4，再与上一波系数平滑（新 65% / 旧 35%，且不轻易回落）
   _closeWaveStats() {
     const G = this.G, P = this.P;
     const w = this._waveDef(G.waveIdx) || {};
     if (G.waveIdx > 0 && !w.boss) {
       const log = (G.hitLog || []).slice().sort((a, b) => a - b);
-      const base = 26 * (1 + 0.06 * G.waveIdx);
+      const base = 38 * (1 + 0.08 * G.waveIdx);
       const dur = Math.max(1, G.waveTime || 1);
       const q = (p) => log[Math.min(log.length - 1, Math.floor(log.length * p))] || 0;
-      // 每项独立算出一个 0.6~2.2 的系数，再按权重取平均（权重和 = 1）
       let acc = 0, wsum = 0;
-      const put = (kPart, weight) => { acc += clamp(kPart, 0.6, 2.2) * weight; wsum += weight; };
+      const put = (kPart, weight) => { acc += clamp(kPart, 0.9, 3.4) * weight; wsum += weight; };
       if (log.length >= 12) {
-        // ① 命中分布：P25 / P50 / P75 各算「几发能死」，目标 3 发；P50 权重最高
+        // ① 命中分布：P25 / P50 / P75 各算「几发能死」，目标 4.5 发
         const shotsOf = (v) => base / Math.max(1, v);
-        put(3 / Math.max(0.2, shotsOf(q(0.25))), 0.15);
-        put(3 / Math.max(0.2, shotsOf(q(0.50))), 0.35);
-        put(3 / Math.max(0.2, shotsOf(q(0.75))), 0.15);
-        // ② DPS：想用 1.2 秒清掉一只标准怪
+        put(4.5 / Math.max(0.2, shotsOf(q(0.25))), 0.16);
+        put(4.5 / Math.max(0.2, shotsOf(q(0.50))), 0.36);
+        put(4.5 / Math.max(0.2, shotsOf(q(0.75))), 0.16);
+        // ② DPS：想用 1.8 秒清掉一只标准怪
         const dps = (G.wvDmg || 0) / dur;
-        if (dps > 0) put((dps * 1.2) / base, 0.15);
+        if (dps > 0) put((dps * 1.8) / base, 0.18);
       }
       // ③ 清波速度：实际用时 / 预期用时，清得快（比值 < 1）加压
-      put(Math.max(1, (w.dur || 25) / dur), 0.10);
-      // ④ 受击：本波掉血占最大生命 ≤ 25% 算打得好 → 加压；掉太多 → 减压
+      put(Math.max(1, (w.dur || 25) / dur), 0.09);
+      // ④ 受击：掉血 ≤ 30% 加压；掉得多只轻微减压
       const hurtRatio = (G.wvHurt || 0) / Math.max(1, P.maxHp || 100);
-      put(1 + clamp(0.25 - hurtRatio, -0.2, 0.25), 0.10);
+      put(1 + clamp(0.30 - hurtRatio, -0.10, 0.35), 0.05);
       let k = wsum > 0 ? acc / wsum : 1;
-      k = clamp(k, 0.6, 2.2);
+      k = clamp(k, 0.9, 3.4);
       const prev = G.dynHpK || 1;
-      G.dynHpK = clamp(prev * 0.5 + k * 0.5, 0.6, 2.2);
-      G.dynDmgK = 1 + (G.dynHpK - 1) * 0.3;
+      G.dynHpK = clamp(prev * 0.35 + k * 0.65, Math.max(0.9, prev * 0.92), 3.4);
+      G.dynDmgK = 1 + (G.dynHpK - 1) * 0.55;
     }
     G.hitLog = [];
     G.wvDmg = 0; G.wvHurt = 0; G.wvHits = 0;
   }
 
-  _dynHp() { return (this.G && this.G.dynHpK) || 1; }
-  _dynDmg() { return (this.G && this.G.dynDmgK) || 1; }
+  // 玩家等级越高，怪物血量与伤害越激进（每级额外 +4% 血 / +3% 伤）
+  _dynHp() { return ((this.G && this.G.dynHpK) || 1) * (1 + 0.04 * Math.max(0, ((this.P && this.P.level) || 1) - 1)); }
+  _dynDmg() { return ((this.G && this.G.dynDmgK) || 1) * (1 + 0.03 * Math.max(0, ((this.P && this.P.level) || 1) - 1)); }
 
   _spawnEnemy(type, x, z, opts = {}) {
     const def = MONSTERS[type];
@@ -2342,13 +2339,13 @@ export class LostMode {
     const wv = Math.max(0, G.waveIdx);
     const over = Math.max(0, wv - (WAVES.length - 1));     // 无尽额外强度层数（第 11 波起 = 1）
     const dyn = this._dynHp();
-    const hpMul = (def.boss ? (1 + 0.18 * over) : (1 + 0.06 * wv) * (1 + 0.14 * over)) * dyn;
-    const spdMul = (1 + 0.025 * wv) * (1 + Math.min(0.5, 0.015 * over));
+    const hpMul = (def.boss ? (1 + 0.18 * over) : (1 + 0.10 * wv) * (1 + 0.25 * over)) * dyn;
+    const spdMul = (1 + 0.03 * wv) * (1 + Math.min(0.6, 0.02 * over));
     // 精英修饰词：按本波 elite 概率随机套一种（Boss / 分裂出来的小怪不套）
     let elite = null;
     if (!def.boss && !opts.noElite) {
       const wdef = this._waveDef(wv) || {};
-      const chance = Math.min(0.5, (wdef.elite || 0) * (this.G.dynHpK || 1));
+      const chance = Math.min(0.75, (wdef.elite || 0) * 1.25 * dyn);
       if (chance > 0 && Math.random() < chance) elite = ELITES[ELITE_IDS[(Math.random() * ELITE_IDS.length) | 0]];
     }
     const st0 = opts.spawnT != null ? opts.spawnT : (def.boss ? 1.25 : 0.85);
@@ -2557,7 +2554,7 @@ export class LostMode {
     if (!w || this.state !== STATE.PLAYING || P.reloading) return;
     if (P.ammo >= P.magSize) return;
     P.reloading = true;
-    P.reloadEnd = G.time + (PLAYER_DEF.reloadTime || 0.95);
+    P.reloadEnd = G.time + (P.reloadTime || PLAYER_DEF.reloadTime || 0.95);
     if (w.weapon && w.weapon.play) w.weapon.play('Reload', 0.05);
     sfx('empty');
     if (!silent) this._updateHud(0);
@@ -5197,6 +5194,10 @@ export class LostMode {
     P.damageMul = P.baseDmgMul;
     P.baseFireRate = PLAYER_DEF.fireRate * (1 + 0.22 * (s.rate || 0)) * LB.rate;
     P.fireRate = P.baseFireRate;
+    // 弹匣扩容：每层 +8 发容量、换弹时长 ×0.88
+    P.magSize = PLAYER_DEF.magSize + 8 * (s.mag || 0);
+    P.reloadTime = PLAYER_DEF.reloadTime * Math.pow(0.88, s.mag || 0);
+    if (P.ammo > P.magSize) P.ammo = P.magSize;
     P.baseCritChance = PLAYER_DEF.critChance + 0.12 * (s.crit || 0) + 0.05 * pl('nightread');
     P.critChance = P.baseCritChance;
     P.critMult = PLAYER_DEF.critMult + 0.3 * (s.crit || 0) + (pl('nightowl') >= 5 ? 0.30 : 0);
@@ -5453,8 +5454,10 @@ export class LostMode {
       else this._toast((prev === 0 ? '获得被动：' : '被动叠层：') + (pdef ? pdef.name : pid) + (nowLv ? ' ' + nowLv + '/' + (pdef ? pdef.max : '?') : ''), 1300);
     } else {
       P.stacks[u.id] = (P.stacks[u.id] || 0) + 1;
+      const prevMag = P.magSize;
       this._recomputeStats();
       if (u.id === 'hp') P.hp = Math.min(P.maxHp, P.hp + 30);
+      if (u.id === 'mag' && !P.reloading) P.ammo = Math.min(P.magSize, P.ammo + (P.magSize - prevMag));
     }
     this._luChoices = [];
     this._updateHpHud();

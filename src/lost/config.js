@@ -190,45 +190,45 @@ export const SKILLS_BY_ID = Object.fromEntries(SKILLS.map((sk) => [sk.id, sk]));
 // ⚠ 开局难度：第一波只放慢速近战雾尘；远程/冲刺/坦克随波次逐步登场
 export const MONSTERS = {
   wisp: {
-    name: '雾尘', hp: 24, speed: 4.2, dmg: 5, radius: 0.55, xp: 3,
+    name: '雾尘', hp: 38, speed: 4.2, dmg: 8, radius: 0.55, xp: 3,
     meleeRange: 1.25, attackCd: 1.0, scale: 1.0, hover: 1.15,
   },
   paper: {
-    name: '试卷怪', hp: 34, speed: 3.4, dmg: 7, radius: 0.62, xp: 6,
-    ranged: true, keep: 11, fireCd: 2.7, projSpeed: 10, projDmg: 7, scale: 1.0, hover: 1.45,
+    name: '试卷怪', hp: 56, speed: 3.4, dmg: 11, radius: 0.62, xp: 6,
+    ranged: true, keep: 11, fireCd: 2.7, projSpeed: 10, projDmg: 11, scale: 1.0, hover: 1.45,
   },
   broom: {
-    name: '扫帚怪', hp: 30, speed: 5.2, dmg: 7, radius: 0.5, xp: 4,
+    name: '扫帚怪', hp: 48, speed: 5.2, dmg: 11, radius: 0.5, xp: 4,
     lunge: true, lungeRange: 7.5, lungeCd: 3.0, lungeSpeed: 12, lungeTime: 0.38,
     meleeRange: 1.3, attackCd: 0.85, scale: 1.0, hover: 0.95,
   },
   eraser: {
-    name: '橡皮怪', hp: 44, speed: 3.1, dmg: 6, radius: 0.6, xp: 8,
-    ranged: true, keep: 9.5, fireCd: 2.6, burst: 3, burstArc: 0.24, projSpeed: 9.5, projDmg: 6, scale: 1.0, hover: 1.15,
+    name: '橡皮怪', hp: 70, speed: 3.1, dmg: 10, radius: 0.6, xp: 8,
+    ranged: true, keep: 9.5, fireCd: 2.6, burst: 3, burstArc: 0.24, projSpeed: 9.5, projDmg: 10, scale: 1.0, hover: 1.15,
   },
   desk: {
-    name: '课桌怪', hp: 105, speed: 2.6, dmg: 13, radius: 1.0, xp: 14,
+    name: '课桌怪', hp: 175, speed: 2.6, dmg: 20, radius: 1.0, xp: 14,
     charge: true, chargeRange: 13, chargeCd: 4.8, chargeSpeed: 10.5, chargeTime: 0.9, attackCd: 1.3,
     scale: 1.0, hover: 0,
   },
   bucket: {
-    name: '废纸篓怪', hp: 170, speed: 1.9, dmg: 15, radius: 0.95, xp: 18,
+    name: '废纸篓怪', hp: 280, speed: 1.9, dmg: 23, radius: 0.95, xp: 18,
     meleeRange: 1.7, attackCd: 1.5, split: 2, scale: 1.0, hover: 0,
   },
   // ---- 高威胁怪种（第 5 波起逐步登场）----
   summoner: {
-    name: '抄作业怪', hp: 90, speed: 2.4, dmg: 8, radius: 0.7, xp: 20,
-    ranged: true, keep: 14, fireCd: 3.4, projSpeed: 8, projDmg: 7, scale: 1.0, hover: 1.3,
+    name: '抄作业怪', hp: 150, speed: 2.4, dmg: 12, radius: 0.7, xp: 20,
+    ranged: true, keep: 14, fireCd: 3.4, projSpeed: 8, projDmg: 11, scale: 1.0, hover: 1.3,
     summon: { cd: 6.5, count: 3, type: 'wisp' },
   },
   bomber: {
-    name: '爆竹粉笔', hp: 52, speed: 5.6, dmg: 6, radius: 0.5, xp: 11,
-    bomber: true, bombDmg: 24, bombRadius: 3.6, fuse: 0.9, scale: 1.0, hover: 1.0,
+    name: '爆竹粉笔', hp: 85, speed: 5.6, dmg: 10, radius: 0.5, xp: 11,
+    bomber: true, bombDmg: 38, bombRadius: 3.6, fuse: 0.9, scale: 1.0, hover: 1.0,
   },
   warden: {
-    name: '监考老师', hp: 150, speed: 2.2, dmg: 10, radius: 0.85, xp: 26,
-    ranged: true, keep: 12, fireCd: 2.2, burst: 5, burstArc: 0.16, projSpeed: 11, projDmg: 8,
-    shieldHp: 120, shieldRegen: 10, scale: 1.0, hover: 1.2,
+    name: '监考老师', hp: 245, speed: 2.2, dmg: 15, radius: 0.85, xp: 26,
+    ranged: true, keep: 12, fireCd: 2.2, burst: 5, burstArc: 0.16, projSpeed: 11, projDmg: 12,
+    shieldHp: 190, shieldRegen: 14, scale: 1.0, hover: 1.2,
   },
   boss: {
     name: '广播怪', hp: 2000, speed: 2.3, dmg: 16, radius: 2.0, xp: 90,
@@ -264,6 +264,7 @@ export const ELITE_IDS = Object.keys(ELITES);
 // 升级三选一卡池（所有效果在 LostMode 的 _recomputeStats / _chooseCard 里实现）
 export const UPGRADES = [
   { id: 'dmg', name: '粉笔加量', icon: '伤', rarity: 1, max: 5, desc: '所有伤害 +25%' },
+  { id: 'mag', name: '弹匣扩容', icon: '匣', rarity: 1, max: 5, desc: '弹匣容量 +8，换弹速度 +12%' },
   { id: 'rate', name: '连射机构', icon: '速', rarity: 1, max: 4, desc: '射击速度 +22%' },
   { id: 'multi', name: '三叉粉笔', icon: '叉', rarity: 3, max: 2, desc: '每次多射出 2 发粉笔' },
   { id: 'pierce', name: '穿透笔芯', icon: '穿', rarity: 2, max: 3, desc: '粉笔可多穿透 1 个怪' },
