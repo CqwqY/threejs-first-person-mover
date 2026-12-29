@@ -3390,8 +3390,8 @@ export class LostMode {
       fireCd: (1.0 + Math.random() * 1.4) * cdMul,
       chargeState: 0, chargeT: 0, chargeCd: (2 + Math.random() * 2.5) * cdMul, chargeDx: 0, chargeDz: 1,
       lungeCd: (1.2 + Math.random() * 1.6) * cdMul,
-      ringCd: 2.6 * cdMul, summonCd: 7.5 * cdMul, rainCd: 6.5 * cdMul, fanCd: 4.0 * cdMul, slamCd: 6.0 * cdMul,
-      homingCd: 3.5 * cdMul, spiralCd: 5.0 * cdMul, crossCd: 8.0 * cdMul, spiralLeft: 0, spiralTick: 0, spiralA: 0,
+      ringCd: 3.6 * cdMul, summonCd: 10 * cdMul, rainCd: 9 * cdMul, fanCd: 5.5 * cdMul, slamCd: 9 * cdMul,
+      homingCd: 6.5 * cdMul, spiralCd: 9.5 * cdMul, crossCd: 11 * cdMul, spiralLeft: 0, spiralTick: 0, spiralA: 0,
       enraged: false,
       sideSeed: Math.random() < 0.5 ? 1 : 0,
       orbitNext: 0, boomNext: 0,
@@ -3404,8 +3404,8 @@ export class LostMode {
       e.coreA = Math.random() * Math.PI * 2;
       e.overloadT = 0; e.coreSwitchT = 5.0;
       e.resonT = 7.5; e.resonPos = null; e.resonMesh = null;
-      e.beamLeft = 0; e.beamTick = 0; e.beamA = 0; e.beamCd = 6.0;
-      e.guardT = 5.0;
+      e.beamLeft = 0; e.beamTick = 0; e.beamA = 0;       e.beamCd = 9.0;
+      e.guardT = 8.5;
       e.coreMesh = this._makeBossCore(this.world.scene, e);
     }
     this.enemies.push(e);
@@ -5645,9 +5645,9 @@ export class LostMode {
             // 周期护卫：课桌怪 / 扫帚怪 / 爆竹粉笔交替压迫
             e.guardT -= dt;
             if (e.guardT <= 0 && !silenced) {
-              e.guardT = e.enraged ? 5.5 : 7.5;
+              e.guardT = e.enraged ? 7.5 : 9.5;
               const pool = ['desk', 'broom', 'bomber', 'eraser'];
-              for (let k = 0; k < (e.enraged ? 4 : 3); k++) {
+              for (let k = 0; k < (e.enraged ? 3 : 2); k++) {
                 const a = Math.random() * Math.PI * 2, d = rand(9, 14);
                 const [sx, sz] = this._clampToZone(e.x + Math.cos(a) * d, e.z + Math.sin(a) * d, 2.5);
                 this._spawnEnemy(pool[(Math.random() * pool.length) | 0], sx, sz, { spawnT: 0.7 });
@@ -5661,11 +5661,11 @@ export class LostMode {
             sfx('boss');
             G.shake = Math.max(G.shake, 0.5);
           }
-          // ① 环形广播弹幕（强化）
+          // ① 环形广播弹幕
           e.ringCd -= dt;
           if (e.ringCd <= 0 && !silenced) {
-            const n = e.enraged ? 32 : 24;
-            const spd = e.enraged ? 12.5 : 10.5;
+            const n = e.enraged ? 20 : 14;
+            const spd = e.enraged ? 11 : 9.5;
             const baseA = Math.random() * Math.PI * 2;
             for (let k = 0; k < n; k++) {
               const a = baseA + (k / n) * Math.PI * 2;
@@ -5673,12 +5673,12 @@ export class LostMode {
             }
             w.vfx.shockwave(e.x, 1.0, e.z, 6.2, 0xe45cff, 0.45, 1.0);
             sfx('boss');
-            e.ringCd = e.enraged ? 1.25 : 2.1;
+            e.ringCd = e.enraged ? 2.7 : 3.6;
           }
           // ② 召唤：暴走时混编高威胁怪
           e.summonCd -= dt;
           if (e.summonCd <= 0 && !silenced) {
-            const n = e.enraged ? 8 : 5;
+            const n = e.enraged ? 6 : 4;
             for (let k = 0; k < n; k++) {
               const a = Math.random() * Math.PI * 2;
               const [sx, sz] = this._clampToZone(e.x + Math.cos(a) * 5.5, e.z + Math.sin(a) * 5.5, 2.5);
@@ -5686,12 +5686,12 @@ export class LostMode {
               this._spawnEnemy(t, sx, sz, { spawnT: 0.7 });
               w.vfx.puff(sx, 0.5, sz, [0.16, 0.22, 0.3], 3, 1.0, 0.6);
             }
-            e.summonCd = e.enraged ? 5.2 : 7.5;
+            e.summonCd = e.enraged ? 7.2 : 9.0;
           }
-          // ③ 扇形弹幕（强化）
+          // ③ 扇形弹幕
           e.fanCd -= dt;
           if (e.fanCd <= 0 && !silenced) {
-            const n = e.enraged ? 15 : 11, arc = e.enraged ? 0.75 : 0.56, spd = e.enraged ? 15 : 12;
+            const n = e.enraged ? 10 : 7, arc = e.enraged ? 0.60 : 0.46, spd = e.enraged ? 13 : 11;
             const baseA = Math.atan2(nz, nx);
             for (let k = 0; k < n; k++) {
               const a = baseA + (k / (n - 1) - 0.5) * arc * 2;
@@ -5699,39 +5699,39 @@ export class LostMode {
             }
             w.vfx.burst(e.x, 1.45, e.z, [1, 0.42, 0.56], 8, 4, 0.34, 0.3);
             sfx('warn');
-            e.fanCd = e.enraged ? 2.0 : 3.2;
+            e.fanCd = e.enraged ? 3.6 : 5.0;
           }
           // ④ 追踪声波弹：慢速折向玩家，靠绕课桌 / 变向甩开
           e.homingCd -= dt;
           if (e.homingCd <= 0 && !silenced) {
-            const n = e.enraged ? 7 : 4, baseA = Math.atan2(nz, nx);
+            const n = e.enraged ? 4 : 3, baseA = Math.atan2(nz, nx);
             for (let k = 0; k < n; k++) {
-              const a = baseA + (k - (n - 1) / 2) * 0.30;
+              const a = baseA + (k - (n - 1) / 2) * 0.34;
               this._fireEnemyProj(e.x, 1.6, e.z, Math.cos(a) * 8, 0, Math.sin(a) * 8,
                 0xffa64d, e.enraged ? 13 : 10, e.enraged ? 2.4 : 1.7);
             }
             w.vfx.shockwave(e.x, 1.6, e.z, 2.8, 0xffa64d, 0.4, 0.8);
             sfx('warn');
-            e.homingCd = e.enraged ? 4.0 : 5.8;
+            e.homingCd = e.enraged ? 6.0 : 7.8;
           }
-          // ⑤ 螺旋弹幕：旋转枪口高密度扫射
+          // ⑤ 螺旋弹幕：旋转枪口扫射
           e.spiralCd -= dt;
           if (e.spiralCd <= 0 && !silenced) {
-            e.spiralLeft = e.enraged ? 22 : 14;
+            e.spiralLeft = e.enraged ? 14 : 10;
             e.spiralA = Math.random() * Math.PI * 2;
             e.spiralTick = 0;
-            e.spiralCd = e.enraged ? 5.4 : 7.8;
+            e.spiralCd = e.enraged ? 8.5 : 10.5;
           }
           if (e.spiralLeft > 0 && !silenced) {
             e.spiralTick -= dt;
             if (e.spiralTick <= 0) {
-              e.spiralTick = 0.12;
+              e.spiralTick = 0.20;
               e.spiralLeft--;
-              e.spiralA += e.enraged ? 0.38 : 0.30;
-              const n = e.enraged ? 7 : 6;
+              e.spiralA += e.enraged ? 0.36 : 0.30;
+              const n = e.enraged ? 5 : 4;
               for (let k = 0; k < n; k++) {
                 const a = e.spiralA + (k / n) * Math.PI * 2;
-                this._fireEnemyProj(e.x, 1.3, e.z, Math.cos(a) * 9.4, 0, Math.sin(a) * 9.4, 0xff3f9a, e.enraged ? 10 : 7);
+                this._fireEnemyProj(e.x, 1.3, e.z, Math.cos(a) * 9.0, 0, Math.sin(a) * 9.0, 0xff3f9a, e.enraged ? 10 : 7);
               }
             }
           }
@@ -5743,51 +5743,51 @@ export class LostMode {
               w.vfx.spawnMark(tx + k * 5, tz, 1.0, 2.0, 0xff3f7a);
               w.vfx.spawnMark(tx, tz + k * 5, 1.0, 2.0, 0xff3f7a);
             }
-            this._delayed.push({ kind: 'bossCross', t: 1.0, x: tx, z: tz, r: 26, arm: 3.0, dmg: e.enraged ? 22 : 16 });
+            this._delayed.push({ kind: 'bossCross', t: 1.0, x: tx, z: tz, r: 26, arm: 2.6, dmg: e.enraged ? 22 : 16 });
             sfx('warn');
-            e.crossCd = e.enraged ? 5.2 : 7.4;
+            e.crossCd = e.enraged ? 8.0 : 10.5;
           }
           // ⑦ 落雷雨：点名落点（红圈预警后炸）
           e.rainCd -= dt;
           if (e.rainCd <= 0 && !silenced) {
-            const n = e.enraged ? 11 : 7;
+            const n = e.enraged ? 7 : 5;
             for (let k = 0; k < n; k++) {
               const a = Math.random() * Math.PI * 2, d = k === 0 ? 0 : rand(1.5, 6.0);
               const tx = P.pos.x + Math.cos(a) * d, tz = P.pos.z + Math.sin(a) * d;
               w.vfx.spawnMark(tx, tz, 1.15, 2.3, 0xff5a7a);
-              this._delayed.push({ kind: 'bossRain', t: 1.15, x: tx, z: tz, r: 2.8, dmg: e.enraged ? 18 : 14 });
+              this._delayed.push({ kind: 'bossRain', t: 1.15, x: tx, z: tz, r: 2.6, dmg: e.enraged ? 18 : 14 });
             }
             sfx('boss');
-            e.rainCd = e.enraged ? 3.8 : 5.6;
+            e.rainCd = e.enraged ? 6.5 : 8.5;
           }
-          // ⑧ 连环震地：暴走时四段同心冲击波，逐圈向外追人
+          // ⑧ 连环震地：同心冲击波，逐圈向外追人
           e.slamCd -= dt;
           if (e.slamCd <= 0 && dist < 26 && !silenced) {
-            const rings = e.enraged ? 4 : 2;
+            const rings = e.enraged ? 3 : 2;
             for (let k = 0; k < rings; k++) {
               const r = 8 + k * 3.5;
               w.vfx.spawnMark(e.x, e.z, 0.75 + k * 0.3, r, 0xff5a7a);
               this._delayed.push({ kind: 'bossSlam', t: 0.75 + k * 0.3, x: e.x, z: e.z, r, dmg: (e.enraged ? 21 : 16) + k * 4 });
             }
             sfx('warn');
-            e.slamCd = e.enraged ? 4.6 : 6.4;
+            e.slamCd = e.enraged ? 7.5 : 9.5;
           }
-          // ⑨ 扫描声束：朝玩家连扫 3 波窄弧高速弹（横移或躲课桌后）
+          // ⑨ 扫描声束：朝玩家连扫窄弧高速弹（横移或躲课桌后）
           e.beamCd -= dt;
           if (e.beamCd <= 0 && !silenced) {
-            e.beamLeft = 3; e.beamTick = 0; e.beamA = Math.atan2(nz, nx) - 0.22;
-            e.beamCd = e.enraged ? 4.6 : 6.4;
+            e.beamLeft = e.enraged ? 3 : 2; e.beamTick = 0; e.beamA = Math.atan2(nz, nx) - 0.18;
+            e.beamCd = e.enraged ? 7.5 : 9.5;
             sfx('warn');
           }
           if (e.beamLeft > 0 && !silenced) {
             e.beamTick -= dt;
             if (e.beamTick <= 0) {
-              e.beamTick = 0.26;
+              e.beamTick = 0.36;
               e.beamLeft--;
-              e.beamA += 0.22;
-              for (let k = -2; k <= 2; k++) {
-                const a = e.beamA + k * 0.075;
-                this._fireEnemyProj(e.x, 1.75, e.z, Math.cos(a) * 16, 0, Math.sin(a) * 16, 0x56ffc8, e.enraged ? 11 : 8);
+              e.beamA += 0.20;
+              for (let k = -1; k <= 1; k++) {
+                const a = e.beamA + k * 0.08;
+                this._fireEnemyProj(e.x, 1.75, e.z, Math.cos(a) * 15, 0, Math.sin(a) * 15, 0x56ffc8, e.enraged ? 11 : 8);
               }
             }
           }
