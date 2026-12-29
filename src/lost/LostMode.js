@@ -1080,6 +1080,8 @@ export class LostMode {
       '房主权威跑波次、怪物与伤害，其余玩家通过 WebRTC DataChannel 直连；服务器只转发一次建房 / 邀请 / SDP 信令，不对局期间传输任何游戏数据。最多 4 人：每人独立升级与卡牌，共享波次与怪群，队友可互相支援火力。'));
     ui.coopStatus = h('div', 'lv-zmeta', '', '正在检查在线玩家…');
     cp.appendChild(ui.coopStatus);
+    ui.coopGuide = h('div', 'lv-desc', '', '');
+    cp.appendChild(ui.coopGuide);
     ui.coopRoom = h('div', 'lv-zoneinfo');
     cp.appendChild(ui.coopRoom);
     cp.appendChild(h('div', 'lv-zmeta', 'margin-top:10px;', '在线玩家（点邀请加入你的房间）'));
@@ -1885,6 +1887,17 @@ export class LostMode {
     ui.coopStatus.textContent = c.inRoom
       ? ('房间 ' + c.room + ' · ' + (c.isHost ? '你是房主' : '房主 ' + c.host) + ' · 成员 ' + c.members.length + '/4 · 直连 ' + c.directCount() + '/' + Math.max(0, c.members.length - 1))
       : ('在线玩家 ' + this._coopPeers.length + ' 人 · 你的 ID ' + c.selfId);
+    const readyN = c.guestIds.filter((id) => c.peerState(id) === 'open').length;
+    const guestN = c.guestIds.length;
+    ui.coopGuide.textContent = !c.inRoom
+      ? '步骤：① 点「创建房间」 → ② 在下方在线玩家点「邀请」（或把你的 ID 发给好友让他邀请你） → ③ 直连打通后由房主点「开始联机」。'
+      : (c.isHost
+        ? (guestN === 0
+          ? '房间已创建，等待好友加入；可点下方「邀请」，或把你的 ID 发给好友让他邀请你。'
+          : (readyN < guestN
+            ? '已邀请 ' + guestN + ' 人，WebRTC 直连打通 ' + readyN + '/' + guestN + '；等「直连已通」后再点「开始联机」（NAT 打不通会提示失败，换网络重试）。'
+            : '直连已通 ' + readyN + '/' + guestN + '，点「开始联机」即可一起开打。'))
+        : '已加入房间，等待房主点「开始联机」；届时会自动进入对局，无需再点其他按钮。');
     ui.coopRoom.innerHTML = '';
     if (c.inRoom) {
       ui.coopRoom.appendChild(h('div', 'lv-zmeta', '', '房间码 ' + c.room));
