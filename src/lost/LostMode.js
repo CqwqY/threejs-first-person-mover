@@ -171,6 +171,26 @@ const CSS_TEXT = `
   #lost-ui .lv-end{background:rgba(6,12,20,.55);}
   #lost-ui .lv-endlessask{background:rgba(6,12,20,.6);}
   #lost-ui .lv-menupanel{width:min(600px,94vw);max-height:92vh;overflow:auto;padding:16px 20px 14px;}
+  /* 全屏四宫格主菜单：左上选择地图 / 右上难度 / 左下开始 / 右下其他设置 */
+  #lost-ui .lv-layer.lv-show.lv-menuhome{background:rgba(6,12,20,.95);padding:10px;align-items:stretch;justify-content:stretch;}
+  #lost-ui .lv-fullmenu{width:100%;height:100%;display:grid;grid-template-columns:45fr 55fr;grid-template-rows:54fr 46fr;gap:10px;box-sizing:border-box;}
+  #lost-ui .lv-cell{padding:6px 12px;display:flex;flex-direction:column;min-height:0;min-width:0;overflow:auto;pointer-events:auto;}
+  #lost-ui .lv-cell--map{grid-column:1;grid-row:1;}
+  #lost-ui .lv-cell--diff{grid-column:2;grid-row:1;}
+  #lost-ui .lv-cell--start{grid-column:1;grid-row:2;}
+  #lost-ui .lv-cell--other{grid-column:2;grid-row:2;}
+  #lost-ui .lv-celltitle{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:15px;font-weight:800;letter-spacing:3px;
+    padding-bottom:8px;border-bottom:1px dashed rgba(11,21,34,.22);margin-bottom:10px;flex:none;color:var(--kui-ink);}
+  #lost-ui .lv-menuhome .lv-ztabs{display:flex;flex-wrap:wrap;gap:6px;}
+  #lost-ui .lv-menuhome .lv-ztabs .kui-tab{flex:1 1 auto;min-width:82px;white-space:nowrap;}
+  #lost-ui .lv-menuhome .lv-help{border-top:none;margin-top:auto;padding-top:8px;}
+  #lost-ui .lv-cell--start .kui-btn{width:100%;margin-bottom:8px;}
+  #lost-ui .lv-cell--start .lv-row{gap:6px;}
+  #lost-ui .lv-cell--start .lv-row .kui-btn{padding:0 10px;min-height:34px;font-size:12px;}
+  @media (max-width:720px){
+    #lost-ui .lv-fullmenu{grid-template-columns:1fr;grid-template-rows:auto auto auto auto;overflow:auto;}
+    #lost-ui .lv-cell--map,#lost-ui .lv-cell--diff,#lost-ui .lv-cell--start,#lost-ui .lv-cell--other{grid-column:auto;grid-row:auto;min-height:120px;}
+  }
   #lost-ui .lv-loadpanel{width:min(390px,90vw);padding:20px 22px;}
   #lost-ui .lv-readypanel{width:min(580px,94vw);padding:14px 18px;}
   #lost-ui .lv-pausepanel{width:min(340px,90vw);padding:16px 18px;}
@@ -1008,33 +1028,26 @@ export class LostMode {
     ui.toast = h('div', 'lv-toast');
     root.appendChild(ui.toast);
 
-    // ================= 选地块菜单 =================
-    const menu = h('div', 'lv-layer lv-menu'); layers.menu = menu;
-    const mp = h('div', 'kui-panel lv-menupanel lv-pop');
-    const mHead = h('div', 'lv-hrow');
-    mHead.appendChild(h('div', 'kui-title lv-menutitle', '', '落失校园'));
-    mHead.appendChild(h('span', 'kui-tag', '', '第一人称肉鸽 · 单机模式'));
-    mp.appendChild(mHead);
-    mp.appendChild(h('div', 'lv-desc', '',
-      '雾夜吞没了花草中学。选一块失落地块钻进浓雾：用雾光粉笔枪清掉十波怪，每次升级三选一强化自己（通用强化 / 被动 / 技能），最后把「广播怪」按回广播室。十波打完还能进入无尽模式，成绩自动存云端。'));
+    // ================= 全屏四宫格主菜单 =================
+    const menu = h('div', 'lv-layer lv-menu lv-menuhome'); layers.menu = menu;
+    const grid = h('div', 'lv-fullmenu');
+
+    // 左上：选择地图
+    const cellMap = h('div', 'kui-panel lv-cell lv-cell--map');
+    const mapHead = h('div', 'lv-celltitle');
+    mapHead.appendChild(h('span', '', '', '选择地图'));
+    ui.menuTag = h('span', 'kui-tag', '', '第一人称肉鸽 · 单机模式');
+    mapHead.appendChild(ui.menuTag);
+    cellMap.appendChild(mapHead);
     const tabs = h('div', 'kui-tabs lv-ztabs'); ui.zoneTabs = tabs;
     ZONES.forEach((z) => {
       const b = h('button', 'kui-tab', '', z.name);
       b.type = 'button';
       b.dataset.zone = z.id;
-      b.addEventListener('click', () => { this.zoneId = z.id; this._refreshMenu(); });
+      b.addEventListener('click', () => { this.zoneId = z.id; this._refreshMenu(); this._coopSendPick(); });
       tabs.appendChild(b);
     });
-    mp.appendChild(tabs);
-    const mtabs = h('div', 'kui-tabs lv-ztabs'); ui.modeTabs = mtabs;
-    MODES.forEach((m) => {
-      const b = h('button', 'kui-tab', '', m.name);
-      b.type = 'button';
-      b.dataset.mode = m.id;
-      b.addEventListener('click', () => { this.modeId = m.id; this._refreshMenu(); });
-      mtabs.appendChild(b);
-    });
-    mp.appendChild(mtabs);
+    cellMap.appendChild(tabs);
     const zi = h('div', 'lv-zoneinfo');
     const ziHead = h('div', 'lv-hrow');
     ui.zoneName = h('span', 'lv-zname');
@@ -1045,28 +1058,64 @@ export class LostMode {
     ui.zoneMeta = h('div', 'lv-zmeta');
     ui.zoneBest = h('div', 'lv-zbest');
     zi.appendChild(ui.zoneBlurb); zi.appendChild(ui.zoneMeta); zi.appendChild(ui.zoneBest);
-    mp.appendChild(zi);
-    const mRow = h('div', 'lv-row');
+    cellMap.appendChild(zi);
+    grid.appendChild(cellMap);
+
+    // 右上：难度
+    const cellDiff = h('div', 'kui-panel lv-cell lv-cell--diff');
+    const diffHead = h('div', 'lv-celltitle');
+    diffHead.appendChild(h('span', '', '', '难度'));
+    cellDiff.appendChild(diffHead);
+    const mtabs = h('div', 'kui-tabs lv-ztabs'); ui.modeTabs = mtabs;
+    MODES.forEach((m) => {
+      const b = h('button', 'kui-tab', '', m.name);
+      b.type = 'button';
+      b.dataset.mode = m.id;
+      b.addEventListener('click', () => { this.modeId = m.id; this._refreshMenu(); this._coopSendPick(); });
+      mtabs.appendChild(b);
+    });
+    cellDiff.appendChild(mtabs);
+    ui.diffInfo = h('div', 'lv-zoneinfo');
+    cellDiff.appendChild(ui.diffInfo);
+    grid.appendChild(cellDiff);
+
+    // 左下：开始
+    const cellStart = h('div', 'kui-panel lv-cell lv-cell--start');
+    const startHead = h('div', 'lv-celltitle');
+    startHead.appendChild(h('span', '', '', '开始'));
+    cellStart.appendChild(startHead);
     ui.btnEnter = h('button', 'kui-btn kui-btn--primary', '', '进入迷雾');
     ui.btnEnter.type = 'button';
-    ui.btnMenuExit = h('button', 'kui-btn kui-btn--grey', '', '退出');
-    ui.btnMenuExit.type = 'button';
-    ui.btnSettings = h('button', 'kui-btn kui-btn--grey', '', '设置');
-    ui.btnSettings.type = 'button';
-    ui.btnCoop = h('button', 'kui-btn kui-btn--grey', '', '联机肉鸽');
-    ui.btnCoop.type = 'button';
-    mRow.appendChild(ui.btnEnter); mRow.appendChild(ui.btnCoop); mRow.appendChild(ui.btnSettings); mRow.appendChild(ui.btnMenuExit);
-    mp.appendChild(mRow);
+    cellStart.appendChild(ui.btnEnter);
     // 本地存档（自动 + 两个手动槽）
     ui.saveRow = h('div', 'lv-row', 'margin-top:8px;');
     ui.btnLoadAuto = h('button', 'kui-btn kui-btn--primary', '', '继续自动存档');
     ui.btnLoad1 = h('button', 'kui-btn kui-btn--grey', '', '读取存档 1');
     ui.btnLoad2 = h('button', 'kui-btn kui-btn--grey', '', '读取存档 2');
     for (const b of [ui.btnLoadAuto, ui.btnLoad1, ui.btnLoad2]) { b.type = 'button'; ui.saveRow.appendChild(b); }
-    mp.appendChild(ui.saveRow);
-    mp.appendChild(h('div', 'lv-help', '',
+    cellStart.appendChild(ui.saveRow);
+    ui.btnMenuExit = h('button', 'kui-btn kui-btn--grey', '', '退出');
+    ui.btnMenuExit.type = 'button';
+    cellStart.appendChild(ui.btnMenuExit);
+    grid.appendChild(cellStart);
+
+    // 右下：其他设置
+    const cellOther = h('div', 'kui-panel lv-cell lv-cell--other');
+    const otherHead = h('div', 'lv-celltitle');
+    otherHead.appendChild(h('span', '', '', '其他设置'));
+    cellOther.appendChild(otherHead);
+    const oRow = h('div', 'lv-row');
+    ui.btnSettings = h('button', 'kui-btn kui-btn--grey', '', '设置（画质 / 灵敏度 / 键位）');
+    ui.btnSettings.type = 'button';
+    ui.btnCoop = h('button', 'kui-btn kui-btn--primary', '', '联机肉鸽');
+    ui.btnCoop.type = 'button';
+    oRow.appendChild(ui.btnSettings); oRow.appendChild(ui.btnCoop);
+    cellOther.appendChild(oRow);
+    cellOther.appendChild(h('div', 'lv-help', '',
       '操作：WASD 移动 · Shift 疾跑 · 空格 跳跃 · 左键 开火 · F 切换粉笔枪 / 雾榴弹发射器 · 右键按住 开镜 · 1-5 手动放技能 · M 静音 · Esc 暂停。技能默认没有：升级三选一里解锁与强化。手机端自动出现摇杆、开火与开镜键。'));
-    menu.appendChild(mp);
+    grid.appendChild(cellOther);
+
+    menu.appendChild(grid);
     root.appendChild(menu);
 
     // ================= 联机肉鸽房间面板 =================
@@ -1091,7 +1140,7 @@ export class LostMode {
     cp.appendChild(ui.coopList);
     const cRow = h('div', 'lv-row', 'margin-top:12px;');
     ui.btnCoopCreate = h('button', 'kui-btn kui-btn--primary', '', '创建房间');
-    ui.btnCoopStart = h('button', 'kui-btn kui-btn--primary', '', '开始联机');
+    ui.btnCoopStart = h('button', 'kui-btn kui-btn--primary', '', '选择场景');
     ui.btnCoopLeave = h('button', 'kui-btn kui-btn--grey', '', '离开房间');
     ui.btnCoopBack = h('button', 'kui-btn kui-btn--grey', '', '返回');
     for (const b of [ui.btnCoopCreate, ui.btnCoopStart, ui.btnCoopLeave, ui.btnCoopBack]) { b.type = 'button'; cRow.appendChild(b); }
@@ -1500,7 +1549,7 @@ export class LostMode {
     });
     ui.btnCoopBack.addEventListener('click', () => this._showLayer('menu'));
     ui.btnCoopCreate.addEventListener('click', () => { if (this.coop) this.coop.createRoom(); });
-    ui.btnCoopStart.addEventListener('click', () => this._coopStartGame());
+    ui.btnCoopStart.addEventListener('click', () => this._coopEnterSelect());
     ui.btnCoopLeave.addEventListener('click', () => {
       if (this.coop) this.coop.leaveRoom();
       this.coopMode = '';
@@ -1785,6 +1834,20 @@ export class LostMode {
     const ui = this.ui;
     const z = ZONES.find((x) => x.id === this.zoneId) || ZONES[0];
     const m = this._mode();
+    if (ui.menuTag) {
+      if (this.coopMode && this.coop) {
+        const readyN = this.coop.guestIds.filter((id) => this.coop.peerState(id) === 'open').length;
+        ui.menuTag.textContent = '联机中 · ' + (this.coopMode === 'host' ? '房主' : '队员')
+          + ' · ' + (readyN + 1) + '/' + Math.max(1, this.coop.members.length) + ' 已直连';
+        ui.menuTag.classList.add('kui-tag--ok');
+      } else {
+        ui.menuTag.textContent = '第一人称肉鸽 · 单机模式';
+        ui.menuTag.classList.remove('kui-tag--ok');
+      }
+    }
+    if (ui.btnEnter) ui.btnEnter.textContent = this.coopMode === 'host' ? '开始联机'
+      : (this.coopMode === 'guest' ? '等待房主开始' : '进入校园');
+    if (ui.btnEnter) ui.btnEnter.disabled = this.coopMode === 'guest';
     for (const b of ui.zoneTabs.children) b.classList.toggle('is-active', b.dataset.zone === z.id);
     if (ui.modeTabs) for (const b of ui.modeTabs.children) b.classList.toggle('is-active', b.dataset.mode === m.id);
     ui.zoneName.textContent = z.name;
@@ -1793,6 +1856,14 @@ export class LostMode {
     ui.zoneMeta.textContent = '活动半径 ' + z.r + 'm · 视距 ' + z.far + 'm · 雾浓度 ' + z.fogDensity.toFixed(3)
       + ' · ' + (m.bossRush ? '8 波四连 Boss' : (m.timeLimit ? m.timeLimit + ' 秒撤离' : WAVES.length + ' 波 + 无尽'))
       + ' · 怪血 ×' + m.hp + ' 怪伤 ×' + m.dmg;
+    if (ui.diffInfo) {
+      ui.diffInfo.innerHTML = '';
+      ui.diffInfo.appendChild(h('div', 'lv-zname', '', m.name + ' · ' + m.sub + '（' + m.tag + '）'));
+      ui.diffInfo.appendChild(h('div', 'lv-zblurb', '', m.blurb));
+      ui.diffInfo.appendChild(h('div', 'lv-zmeta', '',
+        '怪血 ×' + m.hp + ' · 怪伤 ×' + m.dmg + ' · 移速 ×' + m.speed + ' · 精英 ×' + m.elite
+        + ' · 经验 ×' + m.xp + ' · Boss ×' + m.bossHp + ' · 动态起点 ×' + m.dynStart));
+    }
     // 本地最佳 + 云端最佳 / 无尽榜（云端由 GET /api/lost/record 懒加载，离线时只显示本地）
     const best = this._loadBest(z.id);
     const cloud = this._cloud;
@@ -1937,6 +2008,25 @@ export class LostMode {
     ui.btnCoopStart.style.display = c.isHost ? '' : 'none';
     ui.btnCoopStart.disabled = c.guestIds.length === 0;
     ui.btnCoopLeave.style.display = c.inRoom ? '' : 'none';
+    // 直连打通即自动进入「选择场景」界面，无需再点开始联机
+    if (c.inRoom && readyN >= 1 && !this._coopAutoSelect && this.state === STATE.MENU) {
+      this._coopEnterSelect();
+    }
+  }
+
+  _coopEnterSelect() {
+    const c = this.coop;
+    if (!c || !c.inRoom) return;
+    this.coopMode = c.isHost ? 'host' : 'guest';
+    this._coopAutoSelect = true;
+    this._refreshMenu();
+    this._showLayer('menu');
+    this._toast(c.isHost ? '联机已接通 · 选择地块与模式后点「开始联机」' : '已连接房主 · 等待房主选择并开始', 2400);
+  }
+
+  _coopSendPick() {
+    if (!this.coopMode || !this.coop || !this.coop.inRoom) return;
+    this.coop.broadcastCtl({ k: 'pick', zoneId: this.zoneId, modeId: this.modeId });
   }
 
   _coopCidMap() {
@@ -1948,9 +2038,13 @@ export class LostMode {
     return map;
   }
 
-  _coopStartGame() {
+  async _coopStartGame() {
     const c = this.coop;
     if (!c || !c.isHost) return;
+    if (!this.world || !this.worldReady || this.world.zone.id !== this.zoneId) {
+      await this._loadZone(this.zoneId);
+      if (!this.active || !this.coop || !this.coop.inRoom) return;
+    }
     const cidMap = this._coopCidMap();
     c.startGame({
       zoneId: this.zoneId, modeId: this.modeId, quality: this.cfg.quality,
@@ -1995,13 +2089,19 @@ export class LostMode {
 
   _coopExit() {
     this.coopMode = '';
+    this._coopAutoSelect = false;
     this._clearRemotePlayers();
     if (this.coop && this.coop.inRoom) this.coop.leaveRoom();
   }
 
   _coopCtl(from, m) {
     if (!m) return;
-    if (m.k === 'evt') this._coopEvent(m.e);
+    if (m.k === 'pick') {
+      this.zoneId = m.zoneId || this.zoneId;
+      this.modeId = m.modeId || this.modeId;
+      this._refreshMenu();
+      this._toast('房友已选择：' + (ZONES.find((z) => z.id === this.zoneId) || ZONES[0]).name + ' · ' + this._mode().name, 1500);
+    } else if (m.k === 'evt') this._coopEvent(m.e);
     else if (m.k === 'end') {
       if (this.state === STATE.PLAYING || this.state === STATE.ENDING) this._openEnd(!!m.win);
     } else if (m.k === 'wave') {
@@ -2337,6 +2437,8 @@ export class LostMode {
   // 场景加载 / 卸载
   // ---------------------------------------------------------------------------
   async _onEnterClick() {
+    if (this.coopMode === 'host') { await this._coopStartGame(); return; }
+    if (this.coopMode === 'guest') { this._toast('等待房主点「开始联机」', 1600); return; }
     const zoneId = this.zoneId;
     if (this.world && this.worldReady && this.world.zone.id === zoneId && this.state === STATE.MENU) {
       // 同一块地已经建好（从结算/暂停退回来的）→ 直接回准备页，不重复加载
