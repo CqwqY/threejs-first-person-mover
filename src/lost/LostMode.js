@@ -2047,8 +2047,12 @@ export class LostMode {
     if (readyN < guestN) { this._toast('等所有好友「直连已通」并进入选图后再开始', 2000); return; }
     this._coopSendPick();
     if (!this.world || !this.worldReady || this.world.zone.id !== this.zoneId) {
-      await this._loadZone(this.zoneId);
-      if (!this.active || !this.coop || !this.coop.inRoom) return;
+      const ok = await this._loadZone(this.zoneId);
+      if (!ok || !this.active || !this.coop || !this.coop.inRoom) return;
+    }
+    if (!this.world || !this.worldReady) {
+      this._toast('场景未就绪，联机开局取消；请重选地块后重试', 2600);
+      return;
     }
     const cidMap = this._coopCidMap();
     c.startGame({
@@ -2072,8 +2076,12 @@ export class LostMode {
     this._applyQuality();
     this._clearRemotePlayers();
     if (!this.world || !this.worldReady || this.world.zone.id !== cfg.zoneId) {
-      await this._loadZone(cfg.zoneId);
-      if (!this.active || !this.coop || !this.coop.inRoom) return;
+      const ok = await this._loadZone(cfg.zoneId);
+      if (!ok || !this.active || !this.coop || !this.coop.inRoom) return;
+    }
+    if (!this.world || !this.worldReady) {
+      this._toast('场景未就绪，等待房主重开或重选地块', 2400);
+      return;
     }
     this._startRun();
     this._toast('已加入联机 · 房主同步怪群', 2000);
@@ -2521,7 +2529,7 @@ export class LostMode {
     this._teardownWorld();
     this._clearInput();
     await sleep(40);
-    if (token !== this.loadToken || !this.active) return;
+    if (token !== this.loadToken || !this.active) return false;
     try {
       const renderer = this.renderer;
       const scene = new THREE.Scene();
@@ -2557,7 +2565,7 @@ export class LostMode {
 
       this._setProgress(0.14, '正在拉取失落地带…');
       const data = await fetchRemoteScene('');
-      if (token !== this.loadToken || !this.active) return;
+      if (token !== this.loadToken || !this.active) return false;
       if (!data) throw new Error('场景数据拉取失败');
       const placed = (data.placed || []).filter((it) => keepPlaced(it, zone));
       const filtered = { ...data, placed, scenery: data.scenery || [] };
@@ -2573,14 +2581,14 @@ export class LostMode {
         if (quietFor(600)) break;
         if (performance.now() - t0 > 45000) break;
         await sleep(120);
-        if (token !== this.loadToken || !this.active) return;
+        if (token !== this.loadToken || !this.active) return false;
       }
       await whenEditorLoadsSettled().catch(() => {});
-      if (token !== this.loadToken || !this.active) return;
+      if (token !== this.loadToken || !this.active) return false;
 
       this._setProgress(0.9, '正在整理残骸…');
       try { await optimizeEditorScene(scene); } catch (e) { console.warn('[lost] 场景合并跳过:', e); }
-      if (token !== this.loadToken || !this.active) return;
+      if (token !== this.loadToken || !this.active) return false;
 
       // 末日障碍（陨石 / 断墙 / 断柱）：同一地块固定布局；玩家、怪物、弹道、射线都按 2D 胶囊体处理
       this._setProgress(0.93, '正在堆起残骸…');
@@ -2603,7 +2611,7 @@ export class LostMode {
         this._projGeo = new THREE.SphereGeometry(0.16, 8, 8);
       }
       await preloadLostAssets();
-      if (token !== this.loadToken || !this.active) return;
+      if (token !== this.loadToken || !this.active) return false;
       this._weaponModels = null;
       this._mountWeaponModel();
       world.weapon.group.visible = false;
@@ -2616,15 +2624,18 @@ export class LostMode {
       this._applyPixelRatio();
       this._refreshReady();
       this._showLayer('ready');
+      return true;
     } catch (e) {
       console.error('[lost] 加载失败:', e);
-      if (token !== this.loadToken || !this.active) return;
+      if (token !== this.loadToken || !this.active) return false;
       this._teardownWorld();
       this.state = STATE.MENU;
       this._showLayer('menu');
       this._refreshMenu();
       this._toast('失落地块加载失败：' + String((e && e.message) || e), 2600);
+      return false;
     }
+    return false;
   }
 
   // 边界全息墙：贴近雾墙边缘才显形的扫描线光幕（7.5m 高，圆柱面）

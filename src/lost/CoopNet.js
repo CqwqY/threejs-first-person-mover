@@ -52,11 +52,7 @@ export class LostCoop {
   get guestIds() { return this.members.filter((id) => id !== this.selfId); }
   peerState(id) {
     const p = this.peers.get(String(id));
-    if (!p) return 'offline';
-    if (p.state !== 'open') return p.state;
-    // pc connected 但 ctl 尚未 open 时仍不算「可开局」，防止 start 丢失
-    if (!p.ctl || p.ctl.readyState !== 'open') return 'connecting';
-    return 'open';
+    return p ? p.state : 'offline';
   }
   directCount() {
     let n = 0;
@@ -132,12 +128,8 @@ export class LostCoop {
     this.startCfg = Object.assign({}, cfg || {});
     const payload = { k: 'start', cfg: this.startCfg, members: this.members.slice() };
     let sent = 0;
-    // 开局只走已打通的 DataChannel，绝不用信令兜底，避免客机未进选图就被拉进对局
-    for (const id of this.guestIds) {
-      const p = this.peers.get(String(id));
-      if (!p || !p.ctl || p.ctl.readyState !== 'open') continue;
-      if (this._sendCtl(id, payload, false)) sent++;
-    }
+    // 房主已守门（全员直连已通才允许点开始）；ctl 未 open 时用信令兜底，避免开局丢失
+    for (const id of this.guestIds) if (this._sendCtl(id, payload)) sent++;
     this.playing = sent > 0;
     return sent;
   }
@@ -213,8 +205,9 @@ export class LostCoop {
       case 'ctl': {
         if (!this.inRoom) return;
         const m = d.msg;
-        if (!m || m.k === 'start') return; // 开局只认直连通道，丢弃信令里的 start
+        if (!m) return;
         if (this.isGuest && String(d.from || from) !== this.host) return;
+        if (this.isHost && m.k === 'start') return;
         this._onCtl(String(from), m);
         break;
       }
