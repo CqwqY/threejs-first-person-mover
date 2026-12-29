@@ -2945,11 +2945,11 @@ export class LostMode {
     G.waveTime = 0;
     G.waveSpawned = 0;
     G.waveAcc = 0;
+    const w = this._waveDef(idx);
+    if (!w) return;
     if (this.coopMode === 'host' && this.coop && this.coop.isHost && idx >= 0) {
       this.coop.broadcastCtl({ k: 'evt', e: { k: 'wave', idx, text: w && w.boss ? '最终波 · 广播器' : ('第 ' + (idx + 1) + ' 波') } });
     }
-    const w = this._waveDef(idx);
-    if (!w) return;
     const ui = this.ui;
     const endless = idx >= WAVES.length;
     if (endless) {
@@ -3096,8 +3096,8 @@ export class LostMode {
 
   _spawnRandom(types) {
     const type = types[Math.floor(Math.random() * types.length)];
-    const late = (this.G && this.G.waveIdx) >= 4;
-    const pt = this._pickSpawnPoint(late ? 10 : 15, late ? 17 : 24);   // 后期出生更贴近，快速形成包夹
+    const wv = (this.G && this.G.waveIdx) || 0;
+    const pt = this._pickSpawnPoint(wv >= 7 ? 10 : (wv >= 4 ? 13 : 15), wv >= 7 ? 17 : (wv >= 4 ? 20 : 24));
     const e = this._spawnEnemy(type, pt.x, pt.z);
     if (e) this.world.vfx.puff(pt.x, 0.5, pt.z, [0.14, 0.26, 0.34], 3, 1.1, 0.8);
   }
@@ -3119,7 +3119,7 @@ export class LostMode {
   _closeWaveStats() {
     const G = this.G, P = this.P;
     const w = this._waveDef(G.waveIdx) || {};
-    if (G.waveIdx >= 4 && !w.boss) {
+    if (G.waveIdx >= 6 && !w.boss) {
       const log = (G.hitLog || []).slice().sort((a, b) => a - b);
       const base = 30 * (1 + 0.05 * G.waveIdx);
       const dur = Math.max(1, G.waveTime || 1);
@@ -3127,14 +3127,14 @@ export class LostMode {
       let acc = 0, wsum = 0;
       const put = (kPart, weight) => { acc += clamp(kPart, 0.9, 2.8) * weight; wsum += weight; };
       if (log.length >= 12) {
-        // ① 命中分布：P25 / P50 / P75 各算「几发能死」，目标 3.6 发
+        // ① 命中分布：P25 / P50 / P75 各算「几发能死」，目标 4 发
         const shotsOf = (v) => base / Math.max(1, v);
-        put(3.6 / Math.max(0.2, shotsOf(q(0.25))), 0.16);
-        put(3.6 / Math.max(0.2, shotsOf(q(0.50))), 0.36);
-        put(3.6 / Math.max(0.2, shotsOf(q(0.75))), 0.16);
-        // ② DPS：想用 1.4 秒清掉一只标准怪
+        put(4.0 / Math.max(0.2, shotsOf(q(0.25))), 0.16);
+        put(4.0 / Math.max(0.2, shotsOf(q(0.50))), 0.36);
+        put(4.0 / Math.max(0.2, shotsOf(q(0.75))), 0.16);
+        // ② DPS：想用 1.5 秒清掉一只标准怪
         const dps = (G.wvDmg || 0) / dur;
-        if (dps > 0) put((dps * 1.4) / base, 0.18);
+        if (dps > 0) put((dps * 1.5) / base, 0.18);
       }
       // ③ 清波速度：实际用时 / 预期用时，清得快（比值 < 1）加压
       put(Math.max(1, (w.dur || 25) / dur), 0.09);
@@ -3187,12 +3187,29 @@ export class LostMode {
     const wv = Math.max(0, G.waveIdx);
     const over = Math.max(0, wv - (WAVES.length - 1));     // 无尽额外强度层数（第 11 波起 = 1）
     const m = this._mode();
-    // 前 4 波（非连战模式）：套回原版怪数值，保证开局轻松
-    const early = wv < 4 && !def0.boss && !m.bossRush && !!LEGACY_MONSTERS[type];
+    // 前 4 波（非连战模式）：套回原版怪数值；第 5~8 波线性过渡到后段数值，避免断崖
+    const leg = LEGACY_MONSTERS[type];
+    const early = wv < 4 && !def0.boss && !m.bossRush && !!leg;
     const late = Math.max(0, wv - 4);
-    const atkRate = early ? 1 : clamp(1 + 0.10 * late, 1, 2.2);   // 后期攻速/技能频率递增
+    const mix = !def0.boss && !m.bossRush && leg ? clamp(late / 4, 0, 1) : 1;
+    const atkRate = early ? 1 : clamp(1 + 0.06 * Math.max(0, wv - 5), 1, 1.8);
     const cdMul = 1 / atkRate;
-    const baseDef = early ? { ...def0, ...LEGACY_MONSTERS[type] } : def0;
+    let baseDef = def0;
+    if (mix < 1) {
+      baseDef = { ...def0 };
+      for (const k of Object.keys(leg)) {
+        if (typeof leg[k] === 'number' && typeof def0[k] === 'number') {
+          baseDef[k] = leg[k] + (def0[k] - leg[k]) * mix;
+        }
+      }
+      if (leg.summon && def0.summon) {
+        baseDef.summon = {
+          ...def0.summon,
+          cd: leg.summon.cd + (def0.summon.cd - leg.summon.cd) * mix,
+          count: Math.round(leg.summon.count + (def0.summon.count - leg.summon.count) * mix),
+        };
+      }
+    }
     // 后期压缩怪物攻击/施法冷却、拉近远程站桩距离与自爆引信（前 4 波不生成副本，保持原版）
     const def = (!early && atkRate > 1.001) ? {
       ...baseDef,
@@ -3207,8 +3224,8 @@ export class LostMode {
     const dyn = early ? 1 : this._dynHp();
     const modeHp = def.boss ? m.bossHp : m.hp;
     const hpMul = early ? (1 + 0.06 * wv) * modeHp
-      : (def.boss ? (1 + 0.28 * over) : (1 + 0.07 * wv) * (1 + 0.20 * over)) * dyn * modeHp;
-    const spdMul = early ? m.speed : (1 + (wv < 4 ? 0.03 : 0.05) * wv) * (1 + Math.min(0.6, 0.02 * over)) * m.speed;
+      : (def.boss ? (1 + 0.28 * over) : (1 + 0.05 * wv) * (1 + 0.20 * over)) * dyn * modeHp;
+    const spdMul = early ? m.speed : (1 + (wv < 7 ? 0.03 : 0.04) * wv) * (1 + Math.min(0.6, 0.02 * over)) * m.speed;
     // 精英修饰词：按本波 elite 概率随机套一种（Boss / 分裂出来的小怪不套）
     let elite = null;
     if (!def.boss && !opts.noElite) {
@@ -3691,7 +3708,7 @@ export class LostMode {
     if (G.time < (P.godT || 0) || G.time < (P.rushInvulnT || 0)) return;
     const pl = P.passives || {};
     const earlyWave = G.waveIdx < 4 && !this._mode().bossRush;
-    const lateDmg = earlyWave ? 1 : 1 + Math.min(0.35, 0.025 * Math.max(0, G.waveIdx - 4));
+    const lateDmg = earlyWave ? 1 : 1 + Math.min(0.30, 0.02 * Math.max(0, G.waveIdx - 5));
     dmg *= (earlyWave ? 1 : this._dynDmg()) * lateDmg * this._mode().dmg;   // 前 4 波原版伤害，之后动态难度 + 温和波次压力 + 模式倍率
     if (pl.deangaze) dmg *= 1.10;        // 教导主任的凝视：自身受伤 +10%
     if (this._inReson) dmg *= 0.55;      // 反相共鸣圈内减伤

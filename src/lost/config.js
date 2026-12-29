@@ -332,14 +332,14 @@ export const WAVES = [
   { n: 2, dur: 22, count: 16, types: ['wisp', 'wisp', 'paper'] },
   { n: 3, dur: 24, count: 22, types: ['wisp', 'wisp', 'paper', 'broom'] },
   { n: 4, dur: 26, count: 28, types: ['wisp', 'paper', 'broom', 'eraser'], elite: 0.06 },
-  { n: 5, dur: 26, count: 56, types: ['wisp', 'wisp', 'paper', 'broom', 'desk', 'bomber'], elite: 0.09 },
-  { n: 6, dur: 28, count: 70, types: ['wisp', 'paper', 'paper', 'eraser', 'desk', 'bucket', 'bomber'], elite: 0.12 },
-  { n: 7, dur: 30, count: 86, types: ['wisp', 'broom', 'broom', 'eraser', 'desk', 'bucket', 'summoner'], elite: 0.15 },
-  { n: 8, dur: 30, count: 100, types: ['wisp', 'broom', 'eraser', 'desk', 'bucket', 'summoner', 'warden'], elite: 0.18 },
-  { n: 9, dur: 32, count: 116, types: ['wisp', 'paper', 'broom', 'eraser', 'desk', 'bucket', 'bucket', 'summoner', 'warden'], elite: 0.20 },
+  { n: 5, dur: 26, count: 36, types: ['wisp', 'wisp', 'paper', 'broom', 'desk', 'bomber'], elite: 0.08 },
+  { n: 6, dur: 28, count: 48, types: ['wisp', 'paper', 'paper', 'eraser', 'desk', 'bucket', 'bomber'], elite: 0.10 },
+  { n: 7, dur: 30, count: 66, types: ['wisp', 'broom', 'broom', 'eraser', 'desk', 'bucket', 'summoner'], elite: 0.13 },
+  { n: 8, dur: 30, count: 82, types: ['wisp', 'broom', 'eraser', 'desk', 'bucket', 'summoner', 'warden'], elite: 0.16 },
+  { n: 9, dur: 32, count: 100, types: ['wisp', 'paper', 'broom', 'eraser', 'desk', 'bucket', 'bucket', 'summoner', 'warden'], elite: 0.20 },
   { n: 10, dur: 999, boss: true },
 ];
-export const MAX_ALIVE = 96;
+export const MAX_ALIVE = 80;
 
 // 精英修饰词：spawn 时按波次 elite 概率随机套一种到普通怪上（Boss 不套）；xp=经验倍率
 export const ELITES = {
