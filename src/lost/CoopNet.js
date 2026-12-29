@@ -36,6 +36,8 @@ export class LostCoop {
     this.peers = new Map();
     this.startCfg = null;
     this.playing = false;
+    this.startAcks = new Set();
+    this._startRetryT = 0;
 
     if (this.net) {
       this.selfId = String(this.net.selfId || '');
@@ -84,6 +86,8 @@ export class LostCoop {
     this.invites = [];
     this.startCfg = null;
     this.playing = false;
+    this.startAcks.clear();
+    this._startRetryT = 0;
     this._emitRoom();
     this._status('房间 ' + this.room + ' 已创建，邀请好友即可开打');
     return this.room;
@@ -126,11 +130,21 @@ export class LostCoop {
   startGame(cfg) {
     if (!this.isHost) return 0;
     this.startCfg = Object.assign({}, cfg || {});
+    this.startAcks.clear();
+    this._startRetryT = 0;
+    const sent = this._sendStart();
+    this.playing = true;
+    return sent;
+  }
+
+  _sendStart() {
+    if (!this.isHost || !this.startCfg) return 0;
     const payload = { k: 'start', cfg: this.startCfg, members: this.members.slice() };
     let sent = 0;
-    // 房主已守门（全员直连已通才允许点开始）；ctl 未 open 时用信令兜底，避免开局丢失
-    for (const id of this.guestIds) if (this._sendCtl(id, payload)) sent++;
-    this.playing = sent > 0;
+    for (const id of this.guestIds) {
+      if (this.startAcks.has(String(id))) continue;
+      if (this._sendCtl(id, payload)) sent++;
+    }
     return sent;
   }
 
@@ -145,6 +159,8 @@ export class LostCoop {
     this.members = [];
     this.playing = false;
     this.startCfg = null;
+    this.startAcks.clear();
+    this._startRetryT = 0;
     this._closeAllPeers();
     this._emitRoom();
   }
@@ -334,12 +350,17 @@ export class LostCoop {
 
   _onCtl(from, m) {
     if (!m) return;
+    if (m.k === 'startAck') {
+      if (this.isHost) this.startAcks.add(String(from));
+      return;
+    }
     if (m.k === 'start') {
       if (!this.isGuest || String(from) !== this.host) return;
       this.startCfg = m.cfg || {};
       this.members = Array.isArray(m.members) && m.members.length ? m.members.slice() : this.members;
       this.playing = true;
       this._emitRoom();
+      this._sendCtl(this.host, { k: 'startAck' });
       if (this.hooks.onStart) this.hooks.onStart(this.startCfg, from);
       return;
     }
@@ -379,6 +400,11 @@ export class LostCoop {
   _tick() {
     if (!this.selfId && this.net && this.net.selfId) this.setSelfId(this.net.selfId);
     if (!this.inRoom) return;
+    // 房主开局后每 2 秒向未回执的客机补发 start，直到全员确认
+    if (this.isHost && this.playing && this.startAcks.size < this.guestIds.length) {
+      this._startRetryT = (this._startRetryT || 0) + 1;
+      if (this._startRetryT >= 2) { this._startRetryT = 0; this._sendStart(); }
+    }
     for (const p of this.peers.values()) {
       const s = p.pc ? p.pc.connectionState : 'closed';
       if (p.state === 'open' && s !== 'connected' && s !== 'connecting') {

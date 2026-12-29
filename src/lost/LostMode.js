@@ -1929,7 +1929,11 @@ export class LostMode {
       },
       onRoom: () => this._refreshCoop(),
       onStatus: (s) => { this.ui.coopStatus.textContent = s; },
-      onStart: (cfg) => this._coopEnterRun(cfg, 'guest'),
+      onStart: (cfg) => {
+        if (this.state === STATE.PLAYING && this.coopMode === 'guest') return;
+        this._toast('房主已开局 · 正在同步场景', 1800);
+        this._coopEnterRun(cfg, 'guest');
+      },
       onLeave: () => this._coopOnPeerLeave(),
       onPeerState: () => this._refreshCoop(),
       onCtl: (from, m) => this._coopCtl(from, m),
