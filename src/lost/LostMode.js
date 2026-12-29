@@ -2515,10 +2515,9 @@ export class LostMode {
     return mon;
   }
 
-  // 动态难度（激进版）：每波结束，用玩家「上一波」的多项数据合成下一波的怪血系数
-  //   目标从「3 发清怪」收紧到「4.5 发清怪」，DPS 目标从 1.2s 收紧到 1.8s；
-  //   玩家打得越顺、等级越高，下一波越狠；受击减压权重下调、下限抬高到 0.9。
-  //   合成后 clamp 到 0.9~3.4，再与上一波系数平滑（新 65% / 旧 35%，且不轻易回落）
+  // 动态难度：每波结束，用玩家「上一波」的多项数据合成下一波的怪血系数
+  //   目标 2.6 发清怪、0.95 秒清一只标准怪；与粉笔波次成长配套，上限 2.0 避免过度加压。
+  //   合成后 clamp 到 0.9~2.0，再与上一波系数平滑（各 50%，且不轻易回落）
   _closeWaveStats() {
     const G = this.G, P = this.P;
     const w = this._waveDef(G.waveIdx) || {};
@@ -2528,16 +2527,16 @@ export class LostMode {
       const dur = Math.max(1, G.waveTime || 1);
       const q = (p) => log[Math.min(log.length - 1, Math.floor(log.length * p))] || 0;
       let acc = 0, wsum = 0;
-      const put = (kPart, weight) => { acc += clamp(kPart, 0.9, 2.8) * weight; wsum += weight; };
+      const put = (kPart, weight) => { acc += clamp(kPart, 0.9, 2.0) * weight; wsum += weight; };
       if (log.length >= 12) {
-        // ① 命中分布：P25 / P50 / P75 各算「几发能死」，目标 3.6 发
+        // ① 命中分布：P25 / P50 / P75 各算「几发能死」，目标 2.6 发（配合粉笔波次成长，避免动态难度吃掉提升）
         const shotsOf = (v) => base / Math.max(1, v);
-        put(3.6 / Math.max(0.2, shotsOf(q(0.25))), 0.16);
-        put(3.6 / Math.max(0.2, shotsOf(q(0.50))), 0.36);
-        put(3.6 / Math.max(0.2, shotsOf(q(0.75))), 0.16);
-        // ② DPS：想用 1.4 秒清掉一只标准怪
+        put(2.6 / Math.max(0.2, shotsOf(q(0.25))), 0.16);
+        put(2.6 / Math.max(0.2, shotsOf(q(0.50))), 0.36);
+        put(2.6 / Math.max(0.2, shotsOf(q(0.75))), 0.16);
+        // ② DPS：想用 0.95 秒清掉一只标准怪
         const dps = (G.wvDmg || 0) / dur;
-        if (dps > 0) put((dps * 1.4) / base, 0.18);
+        if (dps > 0) put((dps * 0.95) / base, 0.18);
       }
       // ③ 清波速度：实际用时 / 预期用时，清得快（比值 < 1）加压
       put(Math.max(1, (w.dur || 25) / dur), 0.09);
@@ -2546,9 +2545,9 @@ export class LostMode {
       put(1 + clamp(0.30 - hurtRatio, -0.20, 0.30), 0.05);
       const startK = this._mode().dynStart;
       let k = wsum > 0 ? acc / wsum : startK;
-      k = clamp(k, 0.9, 2.8);
+      k = clamp(k, 0.9, 2.0);
       const prev = G.dynHpK || startK;
-      G.dynHpK = clamp(prev * 0.5 + k * 0.5, Math.max(0.9, prev * 0.90), 2.8);
+      G.dynHpK = clamp(prev * 0.5 + k * 0.5, Math.max(0.9, prev * 0.90), 2.0);
       G.dynDmgK = 1 + (G.dynHpK - 1) * 0.40;
     }
     G.hitLog = [];
@@ -2558,6 +2557,12 @@ export class LostMode {
   // 玩家等级越高，怪物血量与伤害略微上调（每级 +2% 血 / +1.5% 伤）
   _dynHp() { return ((this.G && this.G.dynHpK) || 1.25) * (1 + 0.02 * Math.max(0, ((this.P && this.P.level) || 1) - 1)); }
   _dynDmg() { return ((this.G && this.G.dynDmgK) || 1.10) * (1 + 0.015 * Math.max(0, ((this.P && this.P.level) || 1) - 1)); }
+
+  // 粉笔枪随波次成长：前 4 波保持原版手感（×1），第 5 波起每波 +22%，与后段怪血曲线对齐
+  _chalkWaveMul() {
+    const wv = (this.G && this.G.waveIdx) || 0;
+    return wv < 4 ? 1 : Math.min(6, 1 + 0.22 * (wv - 4));
+  }
 
   _spawnEnemy(type, x, z, opts = {}) {
     const def0 = MONSTERS[type];
@@ -2657,7 +2662,7 @@ export class LostMode {
       if (used.size >= maxHits) break;
       if (used.has(h.e)) continue;
       used.add(h.e);
-      const base = PLAYER_DEF.damage * P.damageMul;
+      const base = PLAYER_DEF.damage * P.damageMul * this._chalkWaveMul();
       const crit = Math.random() < P.critChance;
       let dmg = base * (crit ? P.critMult : 1);
       // 反手举报：受击后 2s 内下一发增伤（满 5 层附带击退 + 沉默 1s）；雾墙穿行：贴墙后下一发 +30%
@@ -4083,7 +4088,7 @@ export class LostMode {
         if (dir) {
           const b = m.grp.position;
           const ox = b.x + dir.x * 0.6, oy = 1.05 + dir.y * 0.6, oz = b.z + dir.z * 0.6;
-          this._spawnBolt(ox, oy, oz, dir.x * 40, dir.y * 40, dir.z * 40, null, PLAYER_DEF.damage * P.mirrorRatio * P.damageMul, { life: 1.2, kind: 'mirror' });
+          this._spawnBolt(ox, oy, oz, dir.x * 40, dir.y * 40, dir.z * 40, null, PLAYER_DEF.damage * P.mirrorRatio * P.damageMul * this._chalkWaveMul(), { life: 1.2, kind: 'mirror' });
           // 曳光 + 枪口闪光
           w.vfx.tracer({ x: ox, y: oy, z: oz }, { x: ox + dir.x * 6, y: oy + dir.y * 6, z: oz + dir.z * 6 }, 0x9df3ff, 0.08, 0.8);
           w.vfx.glow.emit({ x: ox, y: oy, z: oz, vx: 0, vy: 0, vz: 0, life: 0.08, size0: 0.3, size1: 0.03, color: [0.7, 0.95, 1], alpha: 0.9, drag: 1 });
@@ -4228,7 +4233,7 @@ export class LostMode {
     if (!dir) return false;
     const n = Math.max(1, P.echoCount | 0);
     for (let i = 0; i < n; i++) {
-      this._delayed.push({ kind: 'echoShot', t: 0.35 + i * 0.16, dmg: PLAYER_DEF.damage * P.echoRatio * P.damageMul });
+      this._delayed.push({ kind: 'echoShot', t: 0.35 + i * 0.16, dmg: PLAYER_DEF.damage * P.echoRatio * P.damageMul * this._chalkWaveMul() });
     }
     sfx('volley');
     return true;
@@ -5633,12 +5638,12 @@ export class LostMode {
   }
 
   // 基础属性成长：等级带来固定加成（技能/强化之外的保底成长曲线）
-  // 每级：伤害 +3%、射速 +1.5%、生命 +5、移速 +0.4%（移速上限 +20%）
+  // 每级：伤害 +6%、射速 +1.5%、生命 +5、移速 +0.4%（移速上限 +20%）
   _levelBonus() {
     const lv = (this.P && this.P.level) || 1;
     const k = lv - 1;
     return {
-      dmg: 1 + 0.03 * k,
+      dmg: 1 + 0.06 * k,
       rate: 1 + 0.015 * k,
       hp: 5 * k,
       speed: Math.min(1.20, 1 + 0.004 * k),
@@ -5657,7 +5662,7 @@ export class LostMode {
     // 动态倍率（低血 / 雾边 / 脱战等）每帧在 _updatePlayer 里叠到 P.speed / P.damageMul / P.critChance
     P.baseSpeed = PLAYER_DEF.speed * (1 + 0.12 * (s.speed || 0)) * LB.speed;
     P.speed = P.baseSpeed;
-    P.baseDmgMul = (1 + 0.25 * (s.dmg || 0)) * (pl('curse') ? 1.30 : 1) * LB.dmg;
+    P.baseDmgMul = (1 + 0.35 * (s.dmg || 0)) * (pl('curse') ? 1.30 : 1) * LB.dmg;
     P.damageMul = P.baseDmgMul;
     P.baseFireRate = PLAYER_DEF.fireRate * (1 + 0.22 * (s.rate || 0)) * LB.rate * (this._mode().rateBonus || 1);
     P.fireRate = P.baseFireRate;

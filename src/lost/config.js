@@ -346,7 +346,7 @@ export const ELITE_IDS = Object.keys(ELITES);
 
 // 升级三选一卡池（所有效果在 LostMode 的 _recomputeStats / _chooseCard 里实现）
 export const UPGRADES = [
-  { id: 'dmg', name: '粉笔加量', icon: '伤', rarity: 1, max: 5, desc: '所有伤害 +25%' },
+  { id: 'dmg', name: '粉笔加量', icon: '伤', rarity: 1, max: 7, desc: '所有伤害 +35%' },
   { id: 'mag', name: '弹匣扩容', icon: '匣', rarity: 1, max: 5, desc: '弹匣容量 +8，换弹速度 +12%' },
   { id: 'rate', name: '连射机构', icon: '速', rarity: 1, max: 4, desc: '射击速度 +22%' },
   { id: 'multi', name: '三叉粉笔', icon: '叉', rarity: 3, max: 2, desc: '每次多射出 2 发粉笔' },
