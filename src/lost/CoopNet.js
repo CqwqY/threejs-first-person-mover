@@ -1,6 +1,6 @@
-// 联机肉鸽 P2P 传输层：房主权威模拟，游戏数据全走 WebRTC DataChannel 直连。
-// 服务器只负责转发 {t:'signal', to, data} 信令（建房/邀请/SDP/ICE），不跑任何游戏逻辑、
-// 不转发游戏帧。开局握手几百字节，之后服务器流量与 CPU 均为 0。
+// 联机肉鸽传输层：房主权威模拟，优先 WebRTC DataChannel 直连（不吃服务器性能）。
+// 服务器只透传 {t:'signal', to, data}；当 NAT 打洞失败时自动降级为服务器转发
+// （ctl / fast 封装进 signal），保证握手失败也能联机，不跑任何游戏逻辑。
 // 不 import Three.js / Network，只依赖注入的 net 实例（提供 send / setMeshHandlers）。
 
 const APP = 'lost';
@@ -54,12 +54,24 @@ export class LostCoop {
   get guestIds() { return this.members.filter((id) => id !== this.selfId); }
   peerState(id) {
     const p = this.peers.get(String(id));
-    return p ? p.state : 'offline';
+    if (!p) return 'offline';
+    if (p.relay) return 'relay';
+    return p.state;
   }
   directCount() {
     let n = 0;
-    for (const p of this.peers.values()) if (p.state === 'open') n++;
+    for (const p of this.peers.values()) if (p.state === 'open' && !p.relay) n++;
     return n;
+  }
+  relayCount() {
+    let n = 0;
+    for (const p of this.peers.values()) if (p.relay) n++;
+    return n;
+  }
+  get readyCount() { return this.directCount() + this.relayCount(); }
+  isReady(id) {
+    const s = this.peerState(id);
+    return s === 'open' || s === 'relay';
   }
 
   destroy() {
@@ -209,6 +221,8 @@ export class LostCoop {
         if (this.isHost && d.to && d.to !== this.selfId) return;
         const peerId = this.isHost ? String(d.from || from) : this.host;
         if (d.to && d.to !== this.selfId) return;
+        const existing = this.peers.get(peerId);
+        if (existing && existing.relay) return;
         this._handleRtc(peerId, d);
         break;
       }
@@ -227,9 +241,14 @@ export class LostCoop {
         this._onCtl(String(from), m);
         break;
       }
-      case 'fast':
-        if (this.hooks.onFast) this.hooks.onFast(String(from), d.msg);
+      case 'fast': {
+        if (!this.inRoom || !d.msg) return;
+        const src = String(d.from || from);
+        if (this.isGuest && src !== this.host) return;
+        if (this.isHost && !this.members.includes(src)) return;
+        if (this.hooks.onFast) this.hooks.onFast(src, d.msg);
         break;
+      }
     }
   }
 
@@ -273,13 +292,13 @@ export class LostCoop {
   // -------------------------------------------------------------------------
   _ensurePeer(peerId, offer) {
     let p = this.peers.get(peerId);
-    if (p && p.pc) return p;
+    if (p && (p.pc || p.relay)) return p;
     if (typeof RTCPeerConnection === 'undefined') {
-      this._status('当前浏览器不支持 WebRTC 直连');
+      this._enableRelay(peerId, p, '（浏览器不支持 WebRTC）');
       return null;
     }
     p = {
-      id: peerId, pc: null, fast: null, ctl: null,
+      id: peerId, pc: null, fast: null, ctl: null, relay: false,
       state: 'connecting', sentOffer: !!offer, remoteDesc: false,
       earlyIce: [], gathered: [], timer: null,
     };
@@ -294,17 +313,15 @@ export class LostCoop {
       this._sendSignal(peerId, { k: 'rtc', to: peerId, ice: cand });
     };
     pc.onconnectionstatechange = () => {
+      if (p.relay) return;
       const s = pc.connectionState;
       if (s === 'connected') {
         p.state = 'open';
         this._status('直连成功 → ' + peerId);
         this._emitRoom();
         if (this.hooks.onPeerState) this.hooks.onPeerState(peerId, 'open');
-      } else if (s === 'failed' || s === 'disconnected' || s === 'closed') {
-        p.state = 'failed';
-        this._emitRoom();
-        if (this.hooks.onPeerState) this.hooks.onPeerState(peerId, 'failed');
-        if (s === 'failed') this._status('与 ' + peerId + ' 直连失败（对称 NAT 时请换网络或重试）');
+      } else if (s === 'failed' || s === 'disconnected') {
+        this._enableRelay(peerId, p, '直连失败');
       }
     };
 
@@ -332,12 +349,8 @@ export class LostCoop {
     }
 
     p.timer = setTimeout(() => {
-      if (p.state === 'connecting') {
-        p.state = 'failed';
-        this._status('与 ' + peerId + ' 直连超时（NAT 打洞未成功）');
-        this._emitRoom();
-        if (this.hooks.onPeerState) this.hooks.onPeerState(peerId, 'failed');
-      }
+      if (p.relay) return;
+      if (p.state === 'connecting') this._enableRelay(peerId, p, '直连超时（NAT 打洞未成功）');
     }, OPEN_TIMEOUT);
 
     if (offer) {
@@ -346,6 +359,27 @@ export class LostCoop {
       }).catch((e) => console.warn('[lost-coop] offer 失败:', e && e.message));
     }
     return p;
+  }
+
+  // 握手/直连失败时降级为服务器 signal 透传，无需 TURN 也能打起来
+  _enableRelay(peerId, p, reason) {
+    p = p || this.peers.get(String(peerId));
+    if (!p) {
+      p = { id: String(peerId), pc: null, fast: null, ctl: null, relay: false, state: 'connecting', timer: null };
+      this.peers.set(String(peerId), p);
+    }
+    if (p.relay) return;
+    clearTimeout(p.timer);
+    p.timer = null;
+    p.relay = true;
+    p.state = 'relay';
+    try { if (p.fast) p.fast.close(); } catch { /* ignore */ }
+    try { if (p.ctl) p.ctl.close(); } catch { /* ignore */ }
+    p.fast = null; p.ctl = null;
+    if (p.pc) { try { p.pc.close(); } catch { /* ignore */ } }
+    this._status('与 ' + peerId + (reason ? ' ' + reason : '') + '，已切换服务器转发');
+    this._emitRoom();
+    if (this.hooks.onPeerState) this.hooks.onPeerState(peerId, 'relay');
   }
 
   _onCtl(from, m) {
@@ -406,23 +440,22 @@ export class LostCoop {
       if (this._startRetryT >= 2) { this._startRetryT = 0; this._sendStart(); }
     }
     for (const p of this.peers.values()) {
+      if (p.relay) continue;
       const s = p.pc ? p.pc.connectionState : 'closed';
       if (p.state === 'open' && s !== 'connected' && s !== 'connecting') {
-        p.state = 'failed';
-        this._emitRoom();
-        if (this.hooks.onPeerState) this.hooks.onPeerState(p.id, 'failed');
+        this._enableRelay(p.id, p, '直连中断');
       }
     }
   }
 
   _sendCtl(to, m, viaSignal = true) {
     const p = this.peers.get(String(to));
-    if (p && p.ctl && p.ctl.readyState === 'open') {
+    if (p && !p.relay && p.ctl && p.ctl.readyState === 'open') {
       try { p.ctl.send(JSON.stringify(m)); return true; } catch { /* fall through */ }
     }
     if (!viaSignal) return false;
     this._sendSignal(to, { k: 'ctl', to: String(to), msg: m });
-    return false;
+    return true;
   }
 
   broadcastCtl(m) {
@@ -431,8 +464,14 @@ export class LostCoop {
 
   sendFast(to, m) {
     const p = this.peers.get(String(to));
-    if (!p || !p.fast || p.fast.readyState !== 'open') return false;
-    try { p.fast.send(JSON.stringify(m)); return true; } catch { return false; }
+    if (p && !p.relay && p.fast && p.fast.readyState === 'open') {
+      try { p.fast.send(JSON.stringify(m)); return true; } catch { /* fall through */ }
+    }
+    if (p && p.relay) {
+      this._sendSignal(to, { k: 'fast', to: String(to), msg: m });
+      return true;
+    }
+    return false;
   }
 
   broadcastFast(m) {
@@ -440,7 +479,9 @@ export class LostCoop {
     const s = JSON.stringify(m);
     for (const id of targets) {
       const p = this.peers.get(String(id));
-      if (p && p.fast && p.fast.readyState === 'open') {
+      if (!p) continue;
+      if (p.relay) this._sendSignal(id, { k: 'fast', to: String(id), msg: m });
+      else if (p.fast && p.fast.readyState === 'open') {
         try { p.fast.send(s); } catch { /* ignore dropped frame */ }
       }
     }

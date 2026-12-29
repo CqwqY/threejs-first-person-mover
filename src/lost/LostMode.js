@@ -1836,7 +1836,7 @@ export class LostMode {
     const m = this._mode();
     if (ui.menuTag) {
       if (this.coopMode && this.coop) {
-        const readyN = this.coop.guestIds.filter((id) => this.coop.peerState(id) === 'open').length;
+        const readyN = this.coop.guestIds.filter((id) => this.coop.isReady(id)).length;
         ui.menuTag.textContent = '联机中 · ' + (this.coopMode === 'host' ? '房主' : '队员')
           + ' · ' + (readyN + 1) + '/' + Math.max(1, this.coop.members.length) + ' 已直连';
         ui.menuTag.classList.add('kui-tag--ok');
@@ -1959,25 +1959,28 @@ export class LostMode {
   _refreshCoop() {
     const ui = this.ui, c = this.coop;
     if (!c) return;
+    const relayN = c.relayCount();
     ui.coopStatus.textContent = c.inRoom
-      ? ('房间 ' + c.room + ' · ' + (c.isHost ? '你是房主' : '房主 ' + c.host) + ' · 成员 ' + c.members.length + '/4 · 直连 ' + c.directCount() + '/' + Math.max(0, c.members.length - 1))
+      ? ('房间 ' + c.room + ' · ' + (c.isHost ? '你是房主' : '房主 ' + c.host) + ' · 成员 ' + c.members.length + '/4 · 直连 ' + c.directCount() + '/' + Math.max(0, c.members.length - 1)
+        + (relayN ? ' · 服务器转发 ' + relayN : ''))
       : ('在线玩家 ' + this._coopPeers.length + ' 人 · 你的 ID ' + c.selfId);
-    const readyN = c.guestIds.filter((id) => c.peerState(id) === 'open').length;
+    const readyN = c.guestIds.filter((id) => c.isReady(id)).length;
     const guestN = c.guestIds.length;
     ui.coopGuide.textContent = !c.inRoom
-      ? '步骤：① 点「创建房间」 → ② 在下方在线玩家点「邀请」（或把你的 ID 发给好友让他邀请你） → ③ 直连打通后由房主点「开始联机」。'
+      ? '步骤：① 点「创建房间」 → ② 在下方在线玩家点「邀请」（或把你的 ID 发给好友让他邀请你） → ③ 就绪后由房主点「开始联机」（直连失败自动改走服务器转发）。'
       : (c.isHost
         ? (guestN === 0
           ? '房间已创建，等待好友加入；可点下方「邀请」，或把你的 ID 发给好友让他邀请你。'
           : (readyN < guestN
-            ? '已邀请 ' + guestN + ' 人，WebRTC 直连打通 ' + readyN + '/' + guestN + '；等「直连已通」后再点「开始联机」（NAT 打不通会提示失败，换网络重试）。'
-            : '直连已通 ' + readyN + '/' + guestN + '，点「开始联机」即可一起开打。'))
+            ? '已邀请 ' + guestN + ' 人，已就绪 ' + readyN + '/' + guestN + '；等全员「直连已通」或「服务器转发」后再点「开始联机」。'
+            : '全员已就绪 ' + readyN + '/' + guestN + (relayN ? '（含 ' + relayN + ' 人服务器转发）' : '（P2P 直连）') + '，点「开始联机」即可一起开打。'))
         : '已加入房间，等待房主点「开始联机」；届时会自动进入对局，无需再点其他按钮。');
     ui.coopRoom.innerHTML = '';
     if (c.inRoom) {
       ui.coopRoom.appendChild(h('div', 'lv-zmeta', '', '房间码 ' + c.room));
       for (const id of c.members) {
-        const st = id === c.selfId ? '本人' : (c.peerState(id) === 'open' ? '直连已通' : '握手中/失败');
+        const ps = c.peerState(id);
+        const st = id === c.selfId ? '本人' : (ps === 'open' ? '直连已通' : (ps === 'relay' ? '服务器转发' : '握手中…'));
         ui.coopRoom.appendChild(h('div', 'lv-zblurb', '', '· ' + id + '（' + st + '）'));
       }
     } else {
@@ -2046,9 +2049,9 @@ export class LostMode {
     const c = this.coop;
     if (!c || !c.isHost) return;
     const guestN = c.guestIds.length;
-    const readyN = c.guestIds.filter((id) => c.peerState(id) === 'open').length;
+    const readyN = c.guestIds.filter((id) => c.isReady(id)).length;
     if (guestN === 0) { this._toast('还没有好友加入房间', 1600); return; }
-    if (readyN < guestN) { this._toast('等所有好友「直连已通」并进入选图后再开始', 2000); return; }
+    if (readyN < guestN) { this._toast('等所有好友「直连已通」或「服务器转发」后再开始', 2000); return; }
     this._coopSendPick();
     if (!this.world || !this.worldReady || this.world.zone.id !== this.zoneId) {
       const ok = await this._loadZone(this.zoneId);
