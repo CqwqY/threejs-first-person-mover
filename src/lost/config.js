@@ -46,6 +46,13 @@ export const ZONES = [
     x: 10, z: -92, r: 30, spawnX: 10, spawnZ: -86,
     time: 0.80, fogColor: 0x1a2a3d, fogColor2: 0x244256, fogDensity: 0.038, far: 82, loadR: 66, track: false,
   },
+  {
+    id: 'deskhall', name: '课桌大厅 · 广播室', sub: '失落地块 08 · Boss 战场',
+    blurb: '巨型课桌列阵围成环形掩体，中央是纹丝不动的巨大广播器。普通子弹刮痧，必须绕走位打亮起的金色共鸣核心、站反相共鸣圈破防。',
+    x: 160, z: -40, r: 32, spawnX: 160, spawnZ: -25,
+    time: 0.86, fogColor: 0x1a1728, fogColor2: 0x2c2444, fogDensity: 0.042, far: 80, loadR: 64, track: false,
+    bossArena: true,
+  },
 ];
 export const DEFAULT_ZONE = ZONES[0];
 
@@ -294,8 +301,8 @@ export const MONSTERS = {
     shieldHp: 240, shieldRegen: 17, scale: 1.0, hover: 1.2,
   },
   boss: {
-    name: '广播怪', hp: 15000, speed: 2.6, dmg: 26, radius: 2.0, xp: 90,
-    boss: true, scale: 1.0, hover: 4.1,
+    name: '巨大广播器', hp: 24000, speed: 0, dmg: 26, radius: 3.2, xp: 90,
+    boss: true, stationary: true, scale: 2.6, hover: 4.1,
   },
 };
 
@@ -357,6 +364,12 @@ export const UPGRADES = [
   { id: 'magnet', name: '磁力书包', icon: '吸', rarity: 1, max: 3, desc: '经验晶球吸取范围 +2.5m' },
   { id: 'xp', name: '经验徽章', icon: '验', rarity: 2, max: 3, desc: '获得经验 +25%' },
   { id: 'heal', name: '嗜血铅笔', icon: '血', rarity: 3, max: 2, desc: '金色 · 每击杀一个怪回复 1.5 点生命' },
+  { id: 'critMult', name: '红笔加粗', icon: '批', rarity: 2, max: 3, desc: '暴击伤害 +45%' },
+  { id: 'bossDmg', name: '教研重点', icon: '研', rarity: 3, max: 3, desc: '金色 · 对精英与 Boss 伤害 +30%' },
+  { id: 'dodge', name: '侧身躲闪', icon: '闪', rarity: 2, max: 3, desc: '移速 +8%，受击伤害 -10%' },
+  { id: 'ammoSave', name: '省粉笔', icon: '省', rarity: 1, max: 3, desc: '每开火数次有 1 发不消耗弹药' },
+  { id: 'precise', name: '精准罚写', icon: '准', rarity: 2, max: 3, desc: '暴击率 +6%，暴击额外 +25% 伤害' },
+  { id: 'cover', name: '课桌掩护', icon: '掩', rarity: 3, max: 2, desc: '金色 · 每波开始获得 45 点护盾' },
 ];
 
 // 被动表（26 条）：升级三选一抽到即生效；不限槽位，同被动可继续叠层。
