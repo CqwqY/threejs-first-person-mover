@@ -2330,7 +2330,7 @@ export class LostMode {
       // 创新「广播连战」：8 波，偶数波为 Boss（后两波双 Boss），奇数波为小怪护卫潮
       if (idx >= 8) return null;
       if ((idx + 1) % 2 === 0) return { n: idx + 1, dur: 999, boss: true, bossCount: idx >= 5 ? 2 : 1 };
-      return { n: idx + 1, dur: 20, count: 22 + idx * 4,
+      return { n: idx + 1, dur: 20, count: 36 + idx * 6,
         types: ['wisp', 'paper', 'broom', 'eraser', 'desk', 'bomber', 'warden'], elite: 0.16 + idx * 0.03 };
     }
     if (idx < WAVES.length) {
@@ -2342,7 +2342,7 @@ export class LostMode {
     const types = k <= 2
       ? ['wisp', 'paper', 'broom', 'eraser', 'desk', 'bucket']
       : ['wisp', 'broom', 'eraser', 'desk', 'bucket', 'bucket'];
-    return { n: idx + 1, dur: 24 + Math.min(16, k * 1.0), count: Math.min(110, 40 + k * 6), types, elite: Math.min(0.40, 0.18 + k * 0.02) };
+    return { n: idx + 1, dur: 24 + Math.min(16, k * 1.0), count: Math.min(150, 56 + k * 9), types, elite: Math.min(0.40, 0.18 + k * 0.02) };
   }
 
   _startWave(idx, silent) {
@@ -2498,7 +2498,8 @@ export class LostMode {
 
   _spawnRandom(types) {
     const type = types[Math.floor(Math.random() * types.length)];
-    const pt = this._pickSpawnPoint(15, 24);
+    const late = (this.G && this.G.waveIdx) >= 4;
+    const pt = this._pickSpawnPoint(late ? 10 : 15, late ? 17 : 24);   // 后期出生更贴近，快速形成包夹
     const e = this._spawnEnemy(type, pt.x, pt.z);
     if (e) this.world.vfx.puff(pt.x, 0.5, pt.z, [0.14, 0.26, 0.34], 3, 1.1, 0.8);
   }
@@ -2516,8 +2517,7 @@ export class LostMode {
   }
 
   // 动态难度：每波结束，用玩家「上一波」的多项数据合成下一波的怪血系数
-  //   目标 2.6 发清怪、0.95 秒清一只标准怪；与粉笔波次成长配套，上限 2.0 避免过度加压。
-  //   合成后 clamp 到 0.9~2.0，再与上一波系数平滑（各 50%，且不轻易回落）
+  //   目标 3.6 发清怪、1.4 秒清一只标准怪；合成后 clamp 到 0.9~2.8，再与上一波系数平滑（各 50%）
   _closeWaveStats() {
     const G = this.G, P = this.P;
     const w = this._waveDef(G.waveIdx) || {};
@@ -2527,16 +2527,16 @@ export class LostMode {
       const dur = Math.max(1, G.waveTime || 1);
       const q = (p) => log[Math.min(log.length - 1, Math.floor(log.length * p))] || 0;
       let acc = 0, wsum = 0;
-      const put = (kPart, weight) => { acc += clamp(kPart, 0.9, 2.0) * weight; wsum += weight; };
+      const put = (kPart, weight) => { acc += clamp(kPart, 0.9, 2.8) * weight; wsum += weight; };
       if (log.length >= 12) {
-        // ① 命中分布：P25 / P50 / P75 各算「几发能死」，目标 2.6 发（配合粉笔波次成长，避免动态难度吃掉提升）
+        // ① 命中分布：P25 / P50 / P75 各算「几发能死」，目标 3.6 发
         const shotsOf = (v) => base / Math.max(1, v);
-        put(2.6 / Math.max(0.2, shotsOf(q(0.25))), 0.16);
-        put(2.6 / Math.max(0.2, shotsOf(q(0.50))), 0.36);
-        put(2.6 / Math.max(0.2, shotsOf(q(0.75))), 0.16);
-        // ② DPS：想用 0.95 秒清掉一只标准怪
+        put(3.6 / Math.max(0.2, shotsOf(q(0.25))), 0.16);
+        put(3.6 / Math.max(0.2, shotsOf(q(0.50))), 0.36);
+        put(3.6 / Math.max(0.2, shotsOf(q(0.75))), 0.16);
+        // ② DPS：想用 1.4 秒清掉一只标准怪
         const dps = (G.wvDmg || 0) / dur;
-        if (dps > 0) put((dps * 0.95) / base, 0.18);
+        if (dps > 0) put((dps * 1.4) / base, 0.18);
       }
       // ③ 清波速度：实际用时 / 预期用时，清得快（比值 < 1）加压
       put(Math.max(1, (w.dur || 25) / dur), 0.09);
@@ -2545,9 +2545,9 @@ export class LostMode {
       put(1 + clamp(0.30 - hurtRatio, -0.20, 0.30), 0.05);
       const startK = this._mode().dynStart;
       let k = wsum > 0 ? acc / wsum : startK;
-      k = clamp(k, 0.9, 2.0);
+      k = clamp(k, 0.9, 2.8);
       const prev = G.dynHpK || startK;
-      G.dynHpK = clamp(prev * 0.5 + k * 0.5, Math.max(0.9, prev * 0.90), 2.0);
+      G.dynHpK = clamp(prev * 0.5 + k * 0.5, Math.max(0.9, prev * 0.90), 2.8);
       G.dynDmgK = 1 + (G.dynHpK - 1) * 0.40;
     }
     G.hitLog = [];
@@ -2558,12 +2558,6 @@ export class LostMode {
   _dynHp() { return ((this.G && this.G.dynHpK) || 1.25) * (1 + 0.02 * Math.max(0, ((this.P && this.P.level) || 1) - 1)); }
   _dynDmg() { return ((this.G && this.G.dynDmgK) || 1.10) * (1 + 0.015 * Math.max(0, ((this.P && this.P.level) || 1) - 1)); }
 
-  // 粉笔枪随波次成长：前 4 波保持原版手感（×1），第 5 波起每波 +22%，与后段怪血曲线对齐
-  _chalkWaveMul() {
-    const wv = (this.G && this.G.waveIdx) || 0;
-    return wv < 4 ? 1 : Math.min(6, 1 + 0.22 * (wv - 4));
-  }
-
   _spawnEnemy(type, x, z, opts = {}) {
     const def0 = MONSTERS[type];
     if (!def0 || !this.world) return null;
@@ -2573,12 +2567,26 @@ export class LostMode {
     const m = this._mode();
     // 前 4 波（非连战模式）：套回原版怪数值，保证开局轻松
     const early = wv < 4 && !def0.boss && !m.bossRush && !!LEGACY_MONSTERS[type];
-    const def = early ? { ...def0, ...LEGACY_MONSTERS[type] } : def0;
+    const late = Math.max(0, wv - 4);
+    const atkRate = early ? 1 : clamp(1 + 0.10 * late, 1, 2.2);   // 后期攻速/技能频率递增
+    const cdMul = 1 / atkRate;
+    const baseDef = early ? { ...def0, ...LEGACY_MONSTERS[type] } : def0;
+    // 后期压缩怪物攻击/施法冷却、拉近远程站桩距离与自爆引信（前 4 波不生成副本，保持原版）
+    const def = (!early && atkRate > 1.001) ? {
+      ...baseDef,
+      attackCd: baseDef.attackCd ? Math.max(0.25, baseDef.attackCd * cdMul) : baseDef.attackCd,
+      fireCd: baseDef.fireCd ? Math.max(0.45, baseDef.fireCd * cdMul) : baseDef.fireCd,
+      chargeCd: baseDef.chargeCd ? baseDef.chargeCd * cdMul : baseDef.chargeCd,
+      lungeCd: baseDef.lungeCd ? baseDef.lungeCd * cdMul : baseDef.lungeCd,
+      fuse: baseDef.fuse ? Math.max(0.5, baseDef.fuse * (1 - Math.min(0.3, 0.04 * late))) : baseDef.fuse,
+      keep: baseDef.keep ? baseDef.keep * (1 - Math.min(0.28, 0.04 * late)) : baseDef.keep,
+      summon: baseDef.summon ? { ...baseDef.summon, cd: baseDef.summon.cd * cdMul } : baseDef.summon,
+    } : baseDef;
     const dyn = early ? 1 : this._dynHp();
     const modeHp = def.boss ? m.bossHp : m.hp;
     const hpMul = early ? (1 + 0.06 * wv) * modeHp
       : (def.boss ? (1 + 0.28 * over) : (1 + 0.07 * wv) * (1 + 0.20 * over)) * dyn * modeHp;
-    const spdMul = early ? m.speed : (1 + 0.03 * wv) * (1 + Math.min(0.6, 0.02 * over)) * m.speed;
+    const spdMul = early ? m.speed : (1 + (wv < 4 ? 0.03 : 0.05) * wv) * (1 + Math.min(0.6, 0.02 * over)) * m.speed;
     // 精英修饰词：按本波 elite 概率随机套一种（Boss / 分裂出来的小怪不套）
     let elite = null;
     if (!def.boss && !opts.noElite) {
@@ -2605,12 +2613,12 @@ export class LostMode {
       freezeT: 0, freezeSlow: 0.06, wasFrozen: false,
       spawnT: st0, spawnDur: st0, mark,
       flash: 0, dead: false, phase: Math.random() * 6.28,
-      atkCd: 0.4 + Math.random() * 0.6,
-      fireCd: 1.0 + Math.random() * 1.4,
-      chargeState: 0, chargeT: 0, chargeCd: 2 + Math.random() * 2.5, chargeDx: 0, chargeDz: 1,
-      lungeCd: 1.2 + Math.random() * 1.6,
-      ringCd: 2.6, summonCd: 7.5, rainCd: 6.5, fanCd: 4.0, slamCd: 6.0,
-      homingCd: 3.5, spiralCd: 5.0, crossCd: 8.0, spiralLeft: 0, spiralTick: 0, spiralA: 0,
+      atkCd: (0.4 + Math.random() * 0.6) * cdMul,
+      fireCd: (1.0 + Math.random() * 1.4) * cdMul,
+      chargeState: 0, chargeT: 0, chargeCd: (2 + Math.random() * 2.5) * cdMul, chargeDx: 0, chargeDz: 1,
+      lungeCd: (1.2 + Math.random() * 1.6) * cdMul,
+      ringCd: 2.6 * cdMul, summonCd: 7.5 * cdMul, rainCd: 6.5 * cdMul, fanCd: 4.0 * cdMul, slamCd: 6.0 * cdMul,
+      homingCd: 3.5 * cdMul, spiralCd: 5.0 * cdMul, crossCd: 8.0 * cdMul, spiralLeft: 0, spiralTick: 0, spiralA: 0,
       enraged: false,
       sideSeed: Math.random() < 0.5 ? 1 : 0,
       orbitNext: 0, boomNext: 0,
@@ -2662,7 +2670,7 @@ export class LostMode {
       if (used.size >= maxHits) break;
       if (used.has(h.e)) continue;
       used.add(h.e);
-      const base = PLAYER_DEF.damage * P.damageMul * this._chalkWaveMul();
+      const base = PLAYER_DEF.damage * P.damageMul;
       const crit = Math.random() < P.critChance;
       let dmg = base * (crit ? P.critMult : 1);
       // 反手举报：受击后 2s 内下一发增伤（满 5 层附带击退 + 沉默 1s）；雾墙穿行：贴墙后下一发 +30%
@@ -3019,9 +3027,10 @@ export class LostMode {
     if (G.time < (P.godT || 0) || G.time < (P.rushInvulnT || 0)) return;
     const pl = P.passives || {};
     const earlyWave = G.waveIdx < 4 && !this._mode().bossRush;
-    dmg *= (earlyWave ? 1 : this._dynDmg()) * this._mode().dmg;   // 前 4 波原版伤害，之后动态难度 + 模式倍率
+    const lateDmg = earlyWave ? 1 : 1 + Math.min(1.0, 0.07 * Math.max(0, G.waveIdx - 4));
+    dmg *= (earlyWave ? 1 : this._dynDmg()) * lateDmg * this._mode().dmg;   // 前 4 波原版伤害，之后动态难度 + 波次压力 + 模式倍率
     if (pl.deangaze) dmg *= 1.10;        // 教导主任的凝视：自身受伤 +10%
-    P.hurtIframe = 0.14;
+    P.hurtIframe = earlyWave ? 0.14 : 0.10;
     P.lastHurtT = G.time;          // 脱战回血计时：每次受击都重置（需连续 5 秒未受伤）
     P.stealthT = 0; P.stillT = 0;  // 受击破隐身
     // 反手举报：受击后 2s 内下一发增伤（5s 内最多触发 1 次）
@@ -4088,7 +4097,7 @@ export class LostMode {
         if (dir) {
           const b = m.grp.position;
           const ox = b.x + dir.x * 0.6, oy = 1.05 + dir.y * 0.6, oz = b.z + dir.z * 0.6;
-          this._spawnBolt(ox, oy, oz, dir.x * 40, dir.y * 40, dir.z * 40, null, PLAYER_DEF.damage * P.mirrorRatio * P.damageMul * this._chalkWaveMul(), { life: 1.2, kind: 'mirror' });
+          this._spawnBolt(ox, oy, oz, dir.x * 40, dir.y * 40, dir.z * 40, null, PLAYER_DEF.damage * P.mirrorRatio * P.damageMul, { life: 1.2, kind: 'mirror' });
           // 曳光 + 枪口闪光
           w.vfx.tracer({ x: ox, y: oy, z: oz }, { x: ox + dir.x * 6, y: oy + dir.y * 6, z: oz + dir.z * 6 }, 0x9df3ff, 0.08, 0.8);
           w.vfx.glow.emit({ x: ox, y: oy, z: oz, vx: 0, vy: 0, vz: 0, life: 0.08, size0: 0.3, size1: 0.03, color: [0.7, 0.95, 1], alpha: 0.9, drag: 1 });
@@ -4233,7 +4242,7 @@ export class LostMode {
     if (!dir) return false;
     const n = Math.max(1, P.echoCount | 0);
     for (let i = 0; i < n; i++) {
-      this._delayed.push({ kind: 'echoShot', t: 0.35 + i * 0.16, dmg: PLAYER_DEF.damage * P.echoRatio * P.damageMul * this._chalkWaveMul() });
+      this._delayed.push({ kind: 'echoShot', t: 0.35 + i * 0.16, dmg: PLAYER_DEF.damage * P.echoRatio * P.damageMul });
     }
     sfx('volley');
     return true;
@@ -5309,11 +5318,8 @@ export class LostMode {
       P.rushInvulnT = G.time + 2;
       this._toast('考前突击 · 无敌 2s', 900);
     }
-    // 脱战回血：连续 5 秒没再受击 → 每秒回 PLAYER_DEF.regenRate（再叠加"缓慢再生"强化的 P.regen）
-    const regenOn = P.hp < P.maxHp - 0.001 && idleT >= PLAYER_DEF.regenDelay;
-    if (regenOn && !this._regenOn) sfx('regen');
-    this._regenOn = regenOn;
-    const regenRate = (regenOn ? PLAYER_DEF.regenRate * P.healMul * this._mode().regen : 0) + (P.regen > 0 ? P.regen * this._mode().regen : 0);
+    // 脱战回血已移除；仅金色回血词条「缓慢再生」提供常驻回复
+    const regenRate = P.regen > 0 ? P.regen * this._mode().regen : 0;
     if (regenRate > 0 && P.hp < P.maxHp) P.hp = Math.min(P.maxHp, P.hp + regenRate * dt);
     // 路灯导航：贴靠边界光幕（距边界 3m 内）定期回血（满 5 层每秒 1%，否则每 2 秒 1%）
     if (pl('lamp') && edgeNow <= 3) {
@@ -5638,12 +5644,12 @@ export class LostMode {
   }
 
   // 基础属性成长：等级带来固定加成（技能/强化之外的保底成长曲线）
-  // 每级：伤害 +6%、射速 +1.5%、生命 +5、移速 +0.4%（移速上限 +20%）
+  // 每级：伤害 +3%、射速 +1.5%、生命 +5、移速 +0.4%（移速上限 +20%）
   _levelBonus() {
     const lv = (this.P && this.P.level) || 1;
     const k = lv - 1;
     return {
-      dmg: 1 + 0.06 * k,
+      dmg: 1 + 0.03 * k,
       rate: 1 + 0.015 * k,
       hp: 5 * k,
       speed: Math.min(1.20, 1 + 0.004 * k),
@@ -5662,7 +5668,7 @@ export class LostMode {
     // 动态倍率（低血 / 雾边 / 脱战等）每帧在 _updatePlayer 里叠到 P.speed / P.damageMul / P.critChance
     P.baseSpeed = PLAYER_DEF.speed * (1 + 0.12 * (s.speed || 0)) * LB.speed;
     P.speed = P.baseSpeed;
-    P.baseDmgMul = (1 + 0.35 * (s.dmg || 0)) * (pl('curse') ? 1.30 : 1) * LB.dmg;
+    P.baseDmgMul = (1 + 0.25 * (s.dmg || 0)) * (pl('curse') ? 1.30 : 1) * LB.dmg;
     P.damageMul = P.baseDmgMul;
     P.baseFireRate = PLAYER_DEF.fireRate * (1 + 0.22 * (s.rate || 0)) * LB.rate * (this._mode().rateBonus || 1);
     P.fireRate = P.baseFireRate;
@@ -5763,8 +5769,8 @@ export class LostMode {
     P.echoCount = PLAYER_DEF.echoCount + sup('echo');
     P.echoRatio = PLAYER_DEF.echoRatio + 0.05 * sup('echo');
     P.skillCd.echo = PLAYER_DEF.echoCd * Math.pow(0.94, sup('echo'));
-    P.regen = 1.5 * (s.regen || 0) * P.healMul;
-    P.killHeal = 3 * (s.heal || 0) * P.healMul;
+    P.regen = 0.7 * (s.regen || 0) * P.healMul;
+    P.killHeal = 1.5 * (s.heal || 0) * P.healMul;
     // 复活 / 刷新次数上限（局内余量存在 P.revLeft / P.refreshLeft，由 _chooseCard 增补）
     P.revMax = pl('retake') ? (pl('retake') >= 3 ? 2 : 1) : 0;
     P.refreshMax = pl('rep') + (pl('rep') >= 5 ? 1 : 0);
@@ -6067,15 +6073,15 @@ export class LostMode {
       const disp = show ? 'block' : 'none';
       if (ui.lockhint.style.display !== disp) ui.lockhint.style.display = disp;
     }
-    // 脱战回血提示
+    // 金色回血词条提示（脱战回血已移除）
     if (ui.regenTag) {
-      const on = P.hp < P.maxHp - 0.5 && (G.time - P.lastHurtT) >= PLAYER_DEF.regenDelay;
+      const on = P.regen > 0 && P.hp < P.maxHp - 0.5;
       if (on !== !!this._regenShown) {
         this._regenShown = on;
         ui.regenTag.classList.toggle('on', on);
       }
       if (on) {
-        const rate = PLAYER_DEF.regenRate + (P.regen || 0);
+        const rate = P.regen || 0;
         const txt = '回复 +' + (Number.isInteger(rate) ? rate : rate.toFixed(1)) + '/s';
         if (ui.regenTag.textContent !== txt) ui.regenTag.textContent = txt;
       }

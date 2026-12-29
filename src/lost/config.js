@@ -57,13 +57,13 @@ export const MODES = [
     blurb: '标准十波 + 广播怪，通关后可进无尽。',
     hp: 1, dmg: 1, speed: 1, elite: 1, bossHp: 1, regen: 1, xp: 1, dynStart: 1.25 },
   { id: 'hard', name: '黄昏警戒', sub: '困难 I', tag: '困难', rarity: 2,
-    blurb: '怪物生命 ×1.3、伤害 ×1.2、精英 ×1.3，脱战回血 -20%。',
+    blurb: '怪物生命 ×1.3、伤害 ×1.2、精英 ×1.3，回血词条效果 -20%。',
     hp: 1.3, dmg: 1.2, speed: 1.05, elite: 1.3, bossHp: 1.25, regen: 0.8, xp: 1.15, dynStart: 1.45 },
   { id: 'nightmare', name: '深夜封校', sub: '困难 II', tag: '噩梦', rarity: 3,
-    blurb: '怪物生命 ×1.8、伤害 ×1.5、精英 ×1.6，脱战回血减半，Boss ×1.7。',
+    blurb: '怪物生命 ×1.8、伤害 ×1.5、精英 ×1.6，回血词条减半，Boss ×1.7。',
     hp: 1.8, dmg: 1.5, speed: 1.10, elite: 1.6, bossHp: 1.7, regen: 0.5, xp: 1.3, dynStart: 1.75 },
   { id: 'hell', name: '零号警报', sub: '困难 III', tag: '炼狱', rarity: 3,
-    blurb: '怪物生命 ×2.5、伤害 ×2.0、精英 ×2.0、Boss ×2.4，脱战回血归零。',
+    blurb: '怪物生命 ×2.5、伤害 ×2.0、精英 ×2.0、Boss ×2.4，回血词条归零。',
     hp: 2.5, dmg: 2.0, speed: 1.15, elite: 2.0, bossHp: 2.4, regen: 0, xp: 1.5, dynStart: 2.15 },
   { id: 'blitz', name: '限时突围', sub: '创新 · 180 秒', tag: '竞速', rarity: 2,
     blurb: '180 秒内撑到撤离即胜；怪物更快、经验 ×1.65、射速 +20%，波次节奏压缩。',
@@ -95,8 +95,7 @@ export const PLAYER_DEF = {
   bullets: 1,
   magnet: 4.2,
   xpMult: 1,
-  regenDelay: 5,      // 脱战回血：5 秒没再受击后每秒回 regenRate 点
-  regenRate: 4,
+  regenRate: 0,       // 脱战回血已移除；回血仅来自金色词条 / 技能 / 被动
   novaCd: 8,
   novaDmg: 34,
   novaRadius: 6.5,
@@ -326,14 +325,14 @@ export const WAVES = [
   { n: 2, dur: 22, count: 16, types: ['wisp', 'wisp', 'paper'] },
   { n: 3, dur: 24, count: 22, types: ['wisp', 'wisp', 'paper', 'broom'] },
   { n: 4, dur: 26, count: 28, types: ['wisp', 'paper', 'broom', 'eraser'], elite: 0.06 },
-  { n: 5, dur: 26, count: 34, types: ['wisp', 'wisp', 'paper', 'broom', 'desk', 'bomber'], elite: 0.09 },
-  { n: 6, dur: 28, count: 40, types: ['wisp', 'paper', 'paper', 'eraser', 'desk', 'bucket', 'bomber'], elite: 0.12 },
-  { n: 7, dur: 30, count: 46, types: ['wisp', 'broom', 'broom', 'eraser', 'desk', 'bucket', 'summoner'], elite: 0.15 },
-  { n: 8, dur: 30, count: 50, types: ['wisp', 'broom', 'eraser', 'desk', 'bucket', 'summoner', 'warden'], elite: 0.18 },
-  { n: 9, dur: 32, count: 56, types: ['wisp', 'paper', 'broom', 'eraser', 'desk', 'bucket', 'bucket', 'summoner', 'warden'], elite: 0.20 },
+  { n: 5, dur: 26, count: 56, types: ['wisp', 'wisp', 'paper', 'broom', 'desk', 'bomber'], elite: 0.09 },
+  { n: 6, dur: 28, count: 70, types: ['wisp', 'paper', 'paper', 'eraser', 'desk', 'bucket', 'bomber'], elite: 0.12 },
+  { n: 7, dur: 30, count: 86, types: ['wisp', 'broom', 'broom', 'eraser', 'desk', 'bucket', 'summoner'], elite: 0.15 },
+  { n: 8, dur: 30, count: 100, types: ['wisp', 'broom', 'eraser', 'desk', 'bucket', 'summoner', 'warden'], elite: 0.18 },
+  { n: 9, dur: 32, count: 116, types: ['wisp', 'paper', 'broom', 'eraser', 'desk', 'bucket', 'bucket', 'summoner', 'warden'], elite: 0.20 },
   { n: 10, dur: 999, boss: true },
 ];
-export const MAX_ALIVE = 48;
+export const MAX_ALIVE = 96;
 
 // 精英修饰词：spawn 时按波次 elite 概率随机套一种到普通怪上（Boss 不套）；xp=经验倍率
 export const ELITES = {
@@ -346,18 +345,18 @@ export const ELITE_IDS = Object.keys(ELITES);
 
 // 升级三选一卡池（所有效果在 LostMode 的 _recomputeStats / _chooseCard 里实现）
 export const UPGRADES = [
-  { id: 'dmg', name: '粉笔加量', icon: '伤', rarity: 1, max: 7, desc: '所有伤害 +35%' },
+  { id: 'dmg', name: '粉笔加量', icon: '伤', rarity: 1, max: 5, desc: '所有伤害 +25%' },
   { id: 'mag', name: '弹匣扩容', icon: '匣', rarity: 1, max: 5, desc: '弹匣容量 +8，换弹速度 +12%' },
   { id: 'rate', name: '连射机构', icon: '速', rarity: 1, max: 4, desc: '射击速度 +22%' },
   { id: 'multi', name: '三叉粉笔', icon: '叉', rarity: 3, max: 2, desc: '每次多射出 2 发粉笔' },
   { id: 'pierce', name: '穿透笔芯', icon: '穿', rarity: 2, max: 3, desc: '粉笔可多穿透 1 个怪' },
   { id: 'crit', name: '精准暴击', icon: '暴', rarity: 1, max: 3, desc: '暴击率 +12%，暴击伤害 +30%' },
   { id: 'hp', name: '强健体魄', icon: '体', rarity: 1, max: 4, desc: '生命上限 +30，并回复 30' },
-  { id: 'regen', name: '缓慢再生', icon: '生', rarity: 2, max: 3, desc: '每秒额外回复 1.5 点生命' },
+  { id: 'regen', name: '缓慢再生', icon: '生', rarity: 3, max: 2, desc: '金色 · 每秒额外回复 0.7 点生命' },
   { id: 'speed', name: '疾跑鞋', icon: '跑', rarity: 1, max: 3, desc: '移动速度 +12%' },
   { id: 'magnet', name: '磁力书包', icon: '吸', rarity: 1, max: 3, desc: '经验晶球吸取范围 +2.5m' },
   { id: 'xp', name: '经验徽章', icon: '验', rarity: 2, max: 3, desc: '获得经验 +25%' },
-  { id: 'heal', name: '嗜血铅笔', icon: '血', rarity: 2, max: 3, desc: '每击杀一个怪回复 3 点生命' },
+  { id: 'heal', name: '嗜血铅笔', icon: '血', rarity: 3, max: 2, desc: '金色 · 每击杀一个怪回复 1.5 点生命' },
 ];
 
 // 被动表（26 条）：升级三选一抽到即生效；不限槽位，同被动可继续叠层。
