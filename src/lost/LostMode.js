@@ -1930,9 +1930,10 @@ export class LostMode {
       onRoom: () => this._refreshCoop(),
       onStatus: (s) => { this.ui.coopStatus.textContent = s; },
       onStart: (cfg) => {
-        if (this.state === STATE.PLAYING && this.coopMode === 'guest') return;
+        if (this._coopEntering || (this.coopMode === 'guest' && (this.state === STATE.PLAYING || this.state === STATE.LOADING))) return;
+        this._coopEntering = true;
         this._toast('房主已开局 · 正在同步场景', 1800);
-        this._coopEnterRun(cfg, 'guest');
+        Promise.resolve(this._coopEnterRun(cfg, 'guest')).finally(() => { this._coopEntering = false; });
       },
       onLeave: () => this._coopOnPeerLeave(),
       onPeerState: () => this._refreshCoop(),
@@ -1960,9 +1961,11 @@ export class LostMode {
     const ui = this.ui, c = this.coop;
     if (!c) return;
     const relayN = c.relayCount();
+    const ackN = c.startAcks ? c.startAcks.size : 0;
     ui.coopStatus.textContent = c.inRoom
       ? ('房间 ' + c.room + ' · ' + (c.isHost ? '你是房主' : '房主 ' + c.host) + ' · 成员 ' + c.members.length + '/4 · 直连 ' + c.directCount() + '/' + Math.max(0, c.members.length - 1)
-        + (relayN ? ' · 服务器转发 ' + relayN : ''))
+        + (relayN ? ' · 服务器转发 ' + relayN : '')
+        + (c.playing && c.isHost ? ' · 开局确认 ' + ackN : ''))
       : ('在线玩家 ' + this._coopPeers.length + ' 人 · 你的 ID ' + c.selfId);
     const readyN = c.guestIds.filter((id) => c.isReady(id)).length;
     const guestN = c.guestIds.length;
@@ -2110,6 +2113,7 @@ export class LostMode {
   _coopExit() {
     this.coopMode = '';
     this._coopAutoSelect = false;
+    this._coopEntering = false;
     this._clearRemotePlayers();
     if (this.coop && this.coop.inRoom) this.coop.leaveRoom();
   }

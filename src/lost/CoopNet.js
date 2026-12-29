@@ -85,7 +85,9 @@ export class LostCoop {
 
   _sendSignal(to, data) {
     if (!this.net || !to) return;
-    this.net.send({ t: 'signal', to: String(to), from: this.selfId, data: Object.assign({ app: APP, from: this.selfId }, data) });
+    const payload = Object.assign({ app: APP, from: this.selfId, src: this.selfId, room: this.room, host: this.host }, data);
+    if (data && data.host) payload.host = data.host;
+    this.net.send({ t: 'signal', to: String(to), from: this.selfId, data: payload });
   }
 
   createRoom() {
@@ -155,6 +157,7 @@ export class LostCoop {
     let sent = 0;
     for (const id of this.guestIds) {
       if (this.startAcks.has(String(id))) continue;
+      console.info('[lost-coop] send start →', id, 'state', this.peerState(id));
       if (this._sendCtl(id, payload)) sent++;
     }
     return sent;
@@ -236,16 +239,18 @@ export class LostCoop {
         if (!this.inRoom) return;
         const m = d.msg;
         if (!m) return;
-        if (this.isGuest && String(d.from || from) !== this.host) return;
+        const src = String(d.src || d.from || from || '');
+        if (this.isGuest && src !== this.host && d.host !== this.host) return;
         if (this.isHost && m.k === 'start') return;
-        this._onCtl(String(from), m);
+        if (m.k === 'start' || m.k === 'startAck') console.info('[lost-coop] recv ctl', m.k, 'from', src, 'host', this.host);
+        this._onCtl(src, m);
         break;
       }
       case 'fast': {
         if (!this.inRoom || !d.msg) return;
-        const src = String(d.from || from);
-        if (this.isGuest && src !== this.host) return;
-        if (this.isHost && !this.members.includes(src)) return;
+        const src = String(d.src || d.from || from || '');
+        if (this.isGuest && src !== this.host && d.host !== this.host) return;
+        if (this.isHost && !this.members.includes(src) && !this.members.includes(String(from))) return;
         if (this.hooks.onFast) this.hooks.onFast(src, d.msg);
         break;
       }
@@ -389,7 +394,7 @@ export class LostCoop {
       return;
     }
     if (m.k === 'start') {
-      if (!this.isGuest || String(from) !== this.host) return;
+      if (!this.isGuest) return;
       this.startCfg = m.cfg || {};
       this.members = Array.isArray(m.members) && m.members.length ? m.members.slice() : this.members;
       this.playing = true;
