@@ -292,7 +292,11 @@ export class Network {
       console.log('[p2p] 信令投递' + (msg.ok ? '成功（对端在线）' : '失败（对端不在线）') + ' → ' + msg.to + ' [' + (msg.kind || '') + ']');
       return;
     }
-    if (msg.t === 'signal') { if (this._mesh) this._mesh.handleSignal(msg); return; }
+    if (msg.t === 'signal') {
+      if (this._mesh) this._mesh.handleSignal(msg);
+      else if (this._meshHandlers && this._meshHandlers.onSignal) this._meshHandlers.onSignal(msg);
+      return;
+    }
     if (msg.t === 'rtc_answer') { this._onRtcAnswer(msg); return; }
     if (msg.t === 'rtc_ice') { this._onRtcIce(msg); return; }
     if (msg.t === 'rtc_up') return;

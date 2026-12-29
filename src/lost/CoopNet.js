@@ -1,0 +1,410 @@
+// 联机肉鸽 P2P 传输层：房主权威模拟，游戏数据全走 WebRTC DataChannel 直连。
+// 服务器只负责转发 {t:'signal', to, data} 信令（建房/邀请/SDP/ICE），不跑任何游戏逻辑、
+// 不转发游戏帧。开局握手几百字节，之后服务器流量与 CPU 均为 0。
+// 不 import Three.js / Network，只依赖注入的 net 实例（提供 send / setMeshHandlers）。
+
+const APP = 'lost';
+const MAX_GUESTS = 3;
+const OPEN_TIMEOUT = 9000;
+
+const STUN = [
+  'stun:stun.douyucdn.cn:18000',
+  'stun:stun.hitv.com:3478',
+  'stun:124.70.180.79:3478',
+  'stun:stun.chat.bilibili.com:3478',
+  'stun:stun.cloudflare.com:3478',
+];
+
+const randRoom = () => {
+  const s = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
+  for (let i = 0; i < 6; i++) out += s[Math.floor(Math.random() * s.length)];
+  return out;
+};
+
+export class LostCoop {
+  // hooks: { onInvite, onRoom, onStart, onLeave, onCtl, onFast, onStatus, onPeerState }
+  constructor(net, hooks = {}) {
+    this.net = net || null;
+    this.hooks = hooks;
+    this.role = 'none';
+    this.room = '';
+    this.host = '';
+    this.selfId = '';
+    this.members = [];
+    this.invites = [];
+    this.peers = new Map();
+    this.startCfg = null;
+    this.playing = false;
+
+    if (this.net) {
+      this.selfId = String(this.net.selfId || '');
+      this.net.setMeshHandlers({
+        onSignal: (msg) => this._onSignal(msg),
+      });
+    }
+    this._timer = setInterval(() => this._tick(), 1000);
+  }
+
+  get isHost() { return this.role === 'host'; }
+  get isGuest() { return this.role === 'guest'; }
+  get inRoom() { return this.role !== 'none'; }
+  get guestIds() { return this.members.filter((id) => id !== this.selfId); }
+  peerState(id) {
+    const p = this.peers.get(String(id));
+    return p ? p.state : 'offline';
+  }
+  directCount() {
+    let n = 0;
+    for (const p of this.peers.values()) if (p.state === 'open') n++;
+    return n;
+  }
+
+  destroy() {
+    clearInterval(this._timer);
+    this.leaveRoom(true);
+  }
+
+  setSelfId(id) {
+    this.selfId = String(id || '');
+  }
+
+  _sendSignal(to, data) {
+    if (!this.net || !to) return;
+    this.net.send({ t: 'signal', to: String(to), from: this.selfId, data: Object.assign({ app: APP, from: this.selfId }, data) });
+  }
+
+  createRoom() {
+    if (!this.selfId) { this._status('尚未连上服务器，无法建房'); return ''; }
+    this._closeAllPeers();
+    this.role = 'host';
+    this.room = randRoom();
+    this.host = this.selfId;
+    this.members = [this.selfId];
+    this.invites = [];
+    this.startCfg = null;
+    this.playing = false;
+    this._emitRoom();
+    this._status('房间 ' + this.room + ' 已创建，邀请好友即可开打');
+    return this.room;
+  }
+
+  invite(peerId) {
+    if (!this.isHost || !peerId || peerId === this.selfId) return;
+    if (this.members.length >= MAX_GUESTS + 1) { this._status('最多 4 人联机'); return; }
+    if (this.members.includes(String(peerId))) return;
+    this._sendSignal(peerId, {
+      k: 'invite', room: this.room, host: this.selfId,
+      zoneId: this.startCfg ? this.startCfg.zoneId : '',
+      modeId: this.startCfg ? this.startCfg.modeId : '',
+    });
+    this._status('已发送邀请 → ' + String(peerId));
+  }
+
+  acceptInvite(inv) {
+    if (!inv || !inv.host) return;
+    this._closeAllPeers();
+    this.role = 'guest';
+    this.room = inv.room || '';
+    this.host = String(inv.host);
+    this.members = [this.host, this.selfId];
+    this.invites = this.invites.filter((x) => x !== inv);
+    this.startCfg = null;
+    this.playing = false;
+    this._sendSignal(this.host, { k: 'accept', room: this.room, guest: this.selfId });
+    this._emitRoom();
+    this._status('已接受邀请，等待房主直连…');
+  }
+
+  declineInvite(inv) {
+    if (!inv || !inv.host) return;
+    this.invites = this.invites.filter((x) => x !== inv);
+    this._sendSignal(inv.host, { k: 'decline', host: this.selfId });
+    this._emitRoom();
+  }
+
+  startGame(cfg) {
+    if (!this.isHost) return;
+    this.startCfg = Object.assign({}, cfg || {});
+    this.playing = true;
+    const payload = { k: 'start', cfg: this.startCfg, members: this.members.slice() };
+    for (const id of this.guestIds) this._sendCtl(id, payload);
+  }
+
+  leaveRoom(silent) {
+    if (this.inRoom && !silent) {
+      if (this.isGuest) this._sendSignal(this.host, { k: 'leave', room: this.room, from: this.selfId });
+      else for (const id of this.guestIds) this._sendCtl(id, { k: 'leave', from: this.selfId, byHost: true });
+    }
+    this.role = 'none';
+    this.room = '';
+    this.host = '';
+    this.members = [];
+    this.playing = false;
+    this.startCfg = null;
+    this._closeAllPeers();
+    this._emitRoom();
+  }
+
+  _emitRoom() {
+    if (this.hooks.onRoom) this.hooks.onRoom(this);
+  }
+
+  _status(text) {
+    if (this.hooks.onStatus) this.hooks.onStatus(text);
+  }
+
+  // -------------------------------------------------------------------------
+  // 信令：全部走既有 wss signal 透传，服务端不解析 data
+  // -------------------------------------------------------------------------
+  _onSignal(msg) {
+    const d = msg && msg.data;
+    if (!d || d.app !== APP) return;
+    const from = String(msg.from || d.from || '');
+    if (this.selfId && from === this.selfId) return;
+
+    switch (d.k) {
+      case 'invite': {
+        if (this.inRoom) return;
+        const inv = { host: String(d.host || from), room: String(d.room || ''), zoneId: d.zoneId, modeId: d.modeId };
+        this.invites = this.invites.filter((x) => x.host !== inv.host);
+        this.invites.push(inv);
+        if (this.hooks.onInvite) this.hooks.onInvite(inv);
+        this._emitRoom();
+        break;
+      }
+      case 'accept': {
+        if (!this.isHost || d.room !== this.room) return;
+        const guest = String(d.guest || from);
+        if (!this.members.includes(guest)) this.members.push(guest);
+        this._ensurePeer(guest, true);
+        this._emitRoom();
+        this._status('玩家 ' + guest + ' 加入，正在直连…');
+        break;
+      }
+      case 'decline':
+        if (this.isHost) this._status('对方拒绝了邀请');
+        break;
+      case 'rtc': {
+        if (!this.inRoom) return;
+        if (this.isHost && d.to && d.to !== this.selfId) return;
+        const peerId = this.isHost ? String(d.from || from) : this.host;
+        if (d.to && d.to !== this.selfId) return;
+        this._handleRtc(peerId, d);
+        break;
+      }
+      case 'leave': {
+        const who = String(d.from || from);
+        if (this.isHost && d.byHost) return;
+        this._removeMember(who);
+        break;
+      }
+      case 'ctl':
+        this._onCtl(String(from), d.msg);
+        break;
+      case 'fast':
+        if (this.hooks.onFast) this.hooks.onFast(String(from), d.msg);
+        break;
+    }
+  }
+
+  _handleRtc(peerId, d) {
+    const p = this._ensurePeer(peerId, !this.isHost);
+    if (!p || !p.pc) return;
+    const pc = p.pc;
+    const run = async () => {
+      try {
+        if (d.sdp) {
+          if (d.sdp.type === 'offer') {
+            await pc.setRemoteDescription(d.sdp);
+            p.remoteDesc = true;
+            this._flushIce(p);
+            const ans = await pc.createAnswer();
+            await pc.setLocalDescription(ans);
+            this._sendSignal(peerId, { k: 'rtc', to: peerId, sdp: pc.localDescription });
+          } else if (d.sdp.type === 'answer' && !p.remoteDesc) {
+            await pc.setRemoteDescription(d.sdp);
+            p.remoteDesc = true;
+            this._flushIce(p);
+          }
+        } else if (d.ice) {
+          if (p.remoteDesc) await pc.addIceCandidate(d.ice).catch(() => {});
+          else p.earlyIce.push(d.ice);
+        }
+      } catch (e) {
+        console.warn('[lost-coop] 信令处理失败:', e && e.message);
+      }
+    };
+    run();
+  }
+
+  _flushIce(p) {
+    for (const c of p.earlyIce) p.pc.addIceCandidate(c).catch(() => {});
+    p.earlyIce.length = 0;
+  }
+
+  // -------------------------------------------------------------------------
+  // WebRTC DataChannel：ctl 可靠、fast 无序不重传
+  // -------------------------------------------------------------------------
+  _ensurePeer(peerId, offer) {
+    let p = this.peers.get(peerId);
+    if (p && p.pc) return p;
+    if (typeof RTCPeerConnection === 'undefined') {
+      this._status('当前浏览器不支持 WebRTC 直连');
+      return null;
+    }
+    p = {
+      id: peerId, pc: null, fast: null, ctl: null,
+      state: 'connecting', sentOffer: !!offer, remoteDesc: false,
+      earlyIce: [], gathered: [], timer: null,
+    };
+    this.peers.set(peerId, p);
+    const pc = new RTCPeerConnection({ iceServers: [{ urls: STUN }] });
+    p.pc = pc;
+
+    pc.onicecandidate = (e) => {
+      if (!e.candidate || !e.candidate.candidate) return;
+      const cand = e.candidate.toJSON ? e.candidate.toJSON() : e.candidate;
+      p.gathered.push(cand);
+      this._sendSignal(peerId, { k: 'rtc', to: peerId, ice: cand });
+    };
+    pc.onconnectionstatechange = () => {
+      const s = pc.connectionState;
+      if (s === 'connected') {
+        p.state = 'open';
+        this._status('直连成功 → ' + peerId);
+        this._emitRoom();
+        if (this.hooks.onPeerState) this.hooks.onPeerState(peerId, 'open');
+      } else if (s === 'failed' || s === 'disconnected' || s === 'closed') {
+        p.state = 'failed';
+        this._emitRoom();
+        if (this.hooks.onPeerState) this.hooks.onPeerState(peerId, 'failed');
+        if (s === 'failed') this._status('与 ' + peerId + ' 直连失败（对称 NAT 时请换网络或重试）');
+      }
+    };
+
+    const bindFast = (dc) => {
+      p.fast = dc;
+      dc.onmessage = (e) => {
+        try { const m = JSON.parse(e.data); if (this.hooks.onFast) this.hooks.onFast(peerId, m); } catch { /* ignore */ }
+      };
+    };
+    const bindCtl = (dc) => {
+      p.ctl = dc;
+      dc.onmessage = (e) => {
+        try { const m = JSON.parse(e.data); this._onCtl(peerId, m); } catch { /* ignore */ }
+      };
+    };
+    if (offer) {
+      bindFast(pc.createDataChannel('fast', { ordered: false, maxRetransmits: 0 }));
+      bindCtl(pc.createDataChannel('ctl', { ordered: true }));
+    } else {
+      pc.ondatachannel = (e) => {
+        if (e.channel.label === 'fast') bindFast(e.channel);
+        else if (e.channel.label === 'ctl') bindCtl(e.channel);
+      };
+    }
+
+    p.timer = setTimeout(() => {
+      if (p.state === 'connecting') {
+        p.state = 'failed';
+        this._status('与 ' + peerId + ' 直连超时（NAT 打洞未成功）');
+        this._emitRoom();
+        if (this.hooks.onPeerState) this.hooks.onPeerState(peerId, 'failed');
+      }
+    }, OPEN_TIMEOUT);
+
+    if (offer) {
+      pc.createOffer().then((ld) => pc.setLocalDescription(ld)).then(() => {
+        this._sendSignal(peerId, { k: 'rtc', to: peerId, sdp: pc.localDescription });
+      }).catch((e) => console.warn('[lost-coop] offer 失败:', e && e.message));
+    }
+    return p;
+  }
+
+  _onCtl(from, m) {
+    if (!m) return;
+    if (m.k === 'start') {
+      this.startCfg = m.cfg || {};
+      this.members = Array.isArray(m.members) && m.members.length ? m.members.slice() : this.members;
+      this.playing = true;
+      this._emitRoom();
+      if (this.hooks.onStart) this.hooks.onStart(this.startCfg, from);
+      return;
+    }
+    if (m.k === 'leave') {
+      this._removeMember(String(m.from || from));
+      return;
+    }
+    if (this.hooks.onCtl) this.hooks.onCtl(from, m);
+  }
+
+  _removeMember(id) {
+    this.members = this.members.filter((x) => x !== id);
+    this._closePeer(id);
+    this._emitRoom();
+    if (this.hooks.onLeave) this.hooks.onLeave(id);
+    if (this.isHost) this._status('玩家 ' + id + ' 已离开');
+    else if (id === this.host) {
+      this._status('房主已离开房间');
+      this.leaveRoom(true);
+    }
+  }
+
+  _closePeer(id) {
+    const p = this.peers.get(String(id));
+    if (!p) return;
+    clearTimeout(p.timer);
+    try { if (p.fast) p.fast.close(); } catch { /* ignore */ }
+    try { if (p.ctl) p.ctl.close(); } catch { /* ignore */ }
+    try { if (p.pc) p.pc.close(); } catch { /* ignore */ }
+    this.peers.delete(String(id));
+  }
+
+  _closeAllPeers() {
+    for (const id of [...this.peers.keys()]) this._closePeer(id);
+  }
+
+  _tick() {
+    if (!this.selfId && this.net && this.net.selfId) this.setSelfId(this.net.selfId);
+    if (!this.inRoom) return;
+    for (const p of this.peers.values()) {
+      const s = p.pc ? p.pc.connectionState : 'closed';
+      if (p.state === 'open' && s !== 'connected' && s !== 'connecting') {
+        p.state = 'failed';
+        this._emitRoom();
+        if (this.hooks.onPeerState) this.hooks.onPeerState(p.id, 'failed');
+      }
+    }
+  }
+
+  _sendCtl(to, m) {
+    const p = this.peers.get(String(to));
+    if (p && p.ctl && p.ctl.readyState === 'open') {
+      try { p.ctl.send(JSON.stringify(m)); return true; } catch { /* fall through */ }
+    }
+    this._sendSignal(to, { k: 'ctl', to: String(to), msg: m });
+    return false;
+  }
+
+  broadcastCtl(m) {
+    for (const id of this.isHost ? this.guestIds : [this.host]) this._sendCtl(id, m);
+  }
+
+  sendFast(to, m) {
+    const p = this.peers.get(String(to));
+    if (!p || !p.fast || p.fast.readyState !== 'open') return false;
+    try { p.fast.send(JSON.stringify(m)); return true; } catch { return false; }
+  }
+
+  broadcastFast(m) {
+    const targets = this.isHost ? this.guestIds : [this.host];
+    const s = JSON.stringify(m);
+    for (const id of targets) {
+      const p = this.peers.get(String(id));
+      if (p && p.fast && p.fast.readyState === 'open') {
+        try { p.fast.send(s); } catch { /* ignore dropped frame */ }
+      }
+    }
+  }
+}

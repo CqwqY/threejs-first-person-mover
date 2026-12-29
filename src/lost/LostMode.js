@@ -23,6 +23,7 @@ import { ADAPT, adaptScaleDecision } from '../core/AdaptiveScale.js';
 import { isEditableTarget } from '../core/Input.js';
 import { ZONES, DEFAULT_ZONE, MODES, MODES_BY_ID, PLAYER_DEF, GRENADE_DEF, MONSTERS, LEGACY_MONSTERS, LEGACY_WAVES, WAVES, MAX_ALIVE, UPGRADES, PASSIVES, PASSIVES_BY_ID, RARITY, SKILLS, SKILLS_BY_ID, ELITES, ELITE_IDS } from './config.js';
 import { createMonster, animateMonster, createWeaponModel, createGrenadeLauncherModel, preloadLostAssets } from './models.js';
+import { LostCoop } from './CoopNet.js';
 import { createVFX, createFogWall } from './vfx.js';
 import { initAudio, sfx, toggleMute, isMuted, audioBus } from './audio.js';
 import { initMusic, musicStart, musicMode, musicIntensity, musicStop, musicMute } from './music.js';
@@ -547,6 +548,17 @@ export class LostMode {
     this._regenOn = false;
     this._cloud = null;       // 云端战绩（GET /api/lost/record）
     this._passSig = '';       // 被动栏渲染签名（变更才重建 DOM）
+    // ---- 联机肉鸽（房主权威 + WebRTC 直连，服务器只搬信令）----
+    this.coop = null;
+    this.coopMode = '';       // '' | 'host' | 'guest'
+    this._coopPeers = [];     // 大厅可见的在线玩家 id
+    this._coopGuests = new Map(); // host 侧：cid -> 远端玩家状态与模型
+    this._coopSnapT = 0;
+    this._coopInputT = 0;
+    this._coopSeq = 0;
+    this._cidSeq = 1;
+    this._coopEvtQueue = [];
+    this._coopLowTick = 0;
 
     // 输入状态
     this.keys = new Set();
@@ -937,6 +949,7 @@ export class LostMode {
     this._showLayer('menu');
     this._hudShow(false);
     this._refreshMenu();
+    this._coopSetup();
   }
 
   // 彻底退出：清世界 + 还原 UI/指针锁 + 通知主站还原渲染器状态
@@ -945,6 +958,7 @@ export class LostMode {
     this.active = false;
     this.loadToken++;
     this.state = STATE.OFF;
+    this._coopExit();
     this._layoutEdit = false;
     this._drag = null;
     musicStop();
@@ -1039,7 +1053,9 @@ export class LostMode {
     ui.btnMenuExit.type = 'button';
     ui.btnSettings = h('button', 'kui-btn kui-btn--grey', '', '设置');
     ui.btnSettings.type = 'button';
-    mRow.appendChild(ui.btnEnter); mRow.appendChild(ui.btnSettings); mRow.appendChild(ui.btnMenuExit);
+    ui.btnCoop = h('button', 'kui-btn kui-btn--grey', '', '联机肉鸽');
+    ui.btnCoop.type = 'button';
+    mRow.appendChild(ui.btnEnter); mRow.appendChild(ui.btnCoop); mRow.appendChild(ui.btnSettings); mRow.appendChild(ui.btnMenuExit);
     mp.appendChild(mRow);
     // 本地存档（自动 + 两个手动槽）
     ui.saveRow = h('div', 'lv-row', 'margin-top:8px;');
@@ -1052,6 +1068,34 @@ export class LostMode {
       '操作：WASD 移动 · Shift 疾跑 · 空格 跳跃 · 左键 开火 · F 切换粉笔枪 / 雾榴弹发射器 · 右键按住 开镜 · 1-5 手动放技能 · M 静音 · Esc 暂停。技能默认没有：升级三选一里解锁与强化。手机端自动出现摇杆、开火与开镜键。'));
     menu.appendChild(mp);
     root.appendChild(menu);
+
+    // ================= 联机肉鸽房间面板 =================
+    const coop = h('div', 'lv-layer lv-menu'); layers.coop = coop;
+    const cp = h('div', 'kui-panel lv-menupanel lv-pop');
+    const cHead = h('div', 'lv-hrow');
+    cHead.appendChild(h('div', 'kui-title lv-menutitle', '', '联机肉鸽'));
+    cHead.appendChild(h('span', 'kui-tag kui-tag--ok', '', 'P2P 直连 · 服务器零负载'));
+    cp.appendChild(cHead);
+    cp.appendChild(h('div', 'lv-desc', '',
+      '房主权威跑波次、怪物与伤害，其余玩家通过 WebRTC DataChannel 直连；服务器只转发一次建房 / 邀请 / SDP 信令，不对局期间传输任何游戏数据。最多 4 人：每人独立升级与卡牌，共享波次与怪群，队友可互相支援火力。'));
+    ui.coopStatus = h('div', 'lv-zmeta', '', '正在检查在线玩家…');
+    cp.appendChild(ui.coopStatus);
+    ui.coopRoom = h('div', 'lv-zoneinfo');
+    cp.appendChild(ui.coopRoom);
+    cp.appendChild(h('div', 'lv-zmeta', 'margin-top:10px;', '在线玩家（点邀请加入你的房间）'));
+    ui.coopInvites = h('div', 'lv-row');
+    cp.appendChild(ui.coopInvites);
+    ui.coopList = h('div', 'lv-help', 'max-height:170px;overflow:auto;display:flex;flex-direction:column;gap:6px;');
+    cp.appendChild(ui.coopList);
+    const cRow = h('div', 'lv-row', 'margin-top:12px;');
+    ui.btnCoopCreate = h('button', 'kui-btn kui-btn--primary', '', '创建房间');
+    ui.btnCoopStart = h('button', 'kui-btn kui-btn--primary', '', '开始联机');
+    ui.btnCoopLeave = h('button', 'kui-btn kui-btn--grey', '', '离开房间');
+    ui.btnCoopBack = h('button', 'kui-btn kui-btn--grey', '', '返回');
+    for (const b of [ui.btnCoopCreate, ui.btnCoopStart, ui.btnCoopLeave, ui.btnCoopBack]) { b.type = 'button'; cRow.appendChild(b); }
+    cp.appendChild(cRow);
+    coop.appendChild(cp);
+    root.appendChild(coop);
 
     // ================= 加载 =================
     const loading = h('div', 'lv-layer lv-load'); layers.loading = loading;
@@ -1447,6 +1491,18 @@ export class LostMode {
     ui.btnEndlessGo.addEventListener('click', () => { this._blurAll(); this._enterEndless(); });
     ui.btnEndlessStop.addEventListener('click', () => { this._blurAll(); this._openEnd(true); });
     // 设置面板
+    ui.btnCoop.addEventListener('click', () => {
+      this._coopSetup();
+      this._refreshCoop();
+      this._showLayer('coop');
+    });
+    ui.btnCoopBack.addEventListener('click', () => this._showLayer('menu'));
+    ui.btnCoopCreate.addEventListener('click', () => { if (this.coop) this.coop.createRoom(); });
+    ui.btnCoopStart.addEventListener('click', () => this._coopStartGame());
+    ui.btnCoopLeave.addEventListener('click', () => {
+      if (this.coop) this.coop.leaveRoom();
+      this.coopMode = '';
+    });
     ui.btnSettings.addEventListener('click', () => this._openSettings('menu'));
     ui.btnPauseSet.addEventListener('click', () => this._openSettings('pause'));
     ui.btnSetBack.addEventListener('click', () => { this._blurAll(); this._closeSettings(); });
@@ -1784,6 +1840,484 @@ export class LostMode {
     ui.readyTitle.textContent = z.sub + ' · ' + z.name + ' · ' + m.name;
     ui.readyBlurb.textContent = z.blurb + ' 【' + m.tag + '】' + m.blurb
       + (m.bossRush ? '' : (m.timeLimit ? ' 撑满 ' + m.timeLimit + ' 秒即撤离成功。' : ' 打完 ' + WAVES.length + ' 波可选择进入无尽模式（成绩存云端）。'));
+  }
+
+  // ---------------------------------------------------------------------------
+  // 联机肉鸽：房主权威 + WebRTC 直连（服务器只搬信令）
+  // ---------------------------------------------------------------------------
+  _coopSetup() {
+    if (this.coop) return;
+    const net = this.game && this.game.network;
+    if (!net) { this.ui.coopStatus.textContent = '尚未连上主站服务器，无法联机'; return; }
+    this.coop = new LostCoop(net, {
+      onInvite: () => {
+        this._refreshCoop();
+        this._toast('收到联机邀请', 2200);
+      },
+      onRoom: () => this._refreshCoop(),
+      onStatus: (s) => { this.ui.coopStatus.textContent = s; },
+      onStart: (cfg) => this._coopEnterRun(cfg, 'guest'),
+      onLeave: () => this._coopOnPeerLeave(),
+      onPeerState: () => this._refreshCoop(),
+      onCtl: (from, m) => this._coopCtl(from, m),
+      onFast: (from, m) => this._coopFast(from, m),
+    });
+    this.coop.setSelfId(net.selfId || '');
+    net.onMessage((msg) => {
+      if (msg.t === 'welcome') {
+        this._coopPeers = (msg.players || []).map((p) => String(p.id)).filter(Boolean);
+        this._refreshCoop();
+      } else if (msg.t === 'join' && msg.id) {
+        const id = String(msg.id);
+        if (!this._coopPeers.includes(id) && id !== (net.selfId || '')) this._coopPeers.push(id);
+        this._refreshCoop();
+      } else if (msg.t === 'leave' && msg.id) {
+        this._coopPeers = this._coopPeers.filter((x) => x !== String(msg.id));
+        this._refreshCoop();
+      }
+    });
+    this.ui.coopStatus.textContent = '在线玩家 ' + this._coopPeers.length + ' 人 · 你的 ID ' + (net.selfId || '连接中');
+  }
+
+  _refreshCoop() {
+    const ui = this.ui, c = this.coop;
+    if (!c) return;
+    ui.coopStatus.textContent = c.inRoom
+      ? ('房间 ' + c.room + ' · ' + (c.isHost ? '你是房主' : '房主 ' + c.host) + ' · 成员 ' + c.members.length + '/4 · 直连 ' + c.directCount() + '/' + Math.max(0, c.members.length - 1))
+      : ('在线玩家 ' + this._coopPeers.length + ' 人 · 你的 ID ' + c.selfId);
+    ui.coopRoom.innerHTML = '';
+    if (c.inRoom) {
+      ui.coopRoom.appendChild(h('div', 'lv-zmeta', '', '房间码 ' + c.room));
+      for (const id of c.members) {
+        const st = id === c.selfId ? '本人' : (c.peerState(id) === 'open' ? '直连已通' : '握手中/失败');
+        ui.coopRoom.appendChild(h('div', 'lv-zblurb', '', '· ' + id + '（' + st + '）'));
+      }
+    } else {
+      ui.coopRoom.appendChild(h('div', 'lv-zblurb', '', '创建房间后，可从下方在线列表邀请好友；也可让好友把你的 ID 发给他直接邀请。'));
+    }
+    ui.coopInvites.innerHTML = '';
+    for (const inv of c.invites) {
+      const row = h('div', 'lv-row', 'gap:6px;');
+      row.appendChild(h('span', 'lv-zmeta', '', '房主 ' + inv.host + ' 邀请你（房间 ' + inv.room + '）'));
+      const ok = h('button', 'kui-btn kui-btn--primary', 'padding:0 10px;min-height:28px;font-size:12px;', '加入');
+      const no = h('button', 'kui-btn kui-btn--grey', 'padding:0 10px;min-height:28px;font-size:12px;', '拒绝');
+      ok.type = 'button'; no.type = 'button';
+      ok.addEventListener('click', () => c.acceptInvite(inv));
+      no.addEventListener('click', () => c.declineInvite(inv));
+      row.appendChild(ok); row.appendChild(no);
+      ui.coopInvites.appendChild(row);
+    }
+    ui.coopList.innerHTML = '';
+    const candidates = this._coopPeers.filter((id) => id !== c.selfId);
+    if (!candidates.length) ui.coopList.appendChild(h('div', 'lv-soft', '', '大厅暂无其他在线玩家，可让好友在另一个窗口登录后刷新此列表。'));
+    for (const id of candidates) {
+      const row = h('div', 'lv-row', 'justify-content:space-between;margin-bottom:4px;');
+      row.appendChild(h('span', '', '', id));
+      const b = h('button', 'kui-btn kui-btn--grey', 'padding:0 10px;min-height:26px;font-size:12px;', '邀请');
+      b.type = 'button';
+      b.disabled = !c.isHost || c.members.includes(id);
+      b.addEventListener('click', () => c.invite(id));
+      row.appendChild(b);
+      ui.coopList.appendChild(row);
+    }
+    ui.btnCoopCreate.style.display = c.inRoom ? 'none' : '';
+    ui.btnCoopStart.style.display = c.isHost ? '' : 'none';
+    ui.btnCoopStart.disabled = c.guestIds.length === 0;
+    ui.btnCoopLeave.style.display = c.inRoom ? '' : 'none';
+  }
+
+  _coopCidMap() {
+    const c = this.coop;
+    const map = {};
+    if (!c) return map;
+    let n = 1;
+    for (const id of c.members) map[id] = n++;
+    return map;
+  }
+
+  _coopStartGame() {
+    const c = this.coop;
+    if (!c || !c.isHost) return;
+    const cidMap = this._coopCidMap();
+    c.startGame({
+      zoneId: this.zoneId, modeId: this.modeId, quality: this.cfg.quality,
+      cids: cidMap, members: c.members.slice(),
+    });
+    this.coopMode = 'host';
+    this._coopCid = cidMap[c.selfId] || 1;
+    this._clearRemotePlayers();
+    this._startRun();
+    this._toast('联机已开始 · 房主权威', 2000);
+  }
+
+  async _coopEnterRun(cfg, role) {
+    if (!cfg || !this.coop) return;
+    this.coopMode = role;
+    this._coopCid = (cfg.cids && cfg.cids[this.coop.selfId]) || 2;
+    this.modeId = cfg.modeId || MODES[0].id;
+    this.cfg.quality = cfg.quality || this.cfg.quality;
+    this._saveCfg();
+    this._applyQuality();
+    this._clearRemotePlayers();
+    if (!this.world || !this.worldReady || this.world.zone.id !== cfg.zoneId) {
+      await this._loadZone(cfg.zoneId);
+      if (!this.active || !this.coop || !this.coop.inRoom) return;
+    }
+    this._startRun();
+    this._toast('已加入联机 · 房主同步怪群', 2000);
+  }
+
+  _coopOnPeerLeave() {
+    for (const [cid, rp] of this._coopGuests) {
+      if (rp.netId && this.coop && !this.coop.members.includes(rp.netId)) {
+        this._removeRemotePlayer(cid);
+      }
+    }
+    if (this.state === STATE.PLAYING && this.coopMode === 'guest' && !this.coop.inRoom) {
+      this._backToMenu();
+      this._toast('房主已解散房间', 2000);
+    }
+    this._refreshCoop();
+  }
+
+  _coopExit() {
+    this.coopMode = '';
+    this._clearRemotePlayers();
+    if (this.coop && this.coop.inRoom) this.coop.leaveRoom();
+  }
+
+  _coopCtl(from, m) {
+    if (!m) return;
+    if (m.k === 'evt') this._coopEvent(m.e);
+    else if (m.k === 'end') {
+      if (this.state === STATE.PLAYING || this.state === STATE.ENDING) this._openEnd(!!m.win);
+    } else if (m.k === 'wave') {
+      if (this.state === STATE.PLAYING) this._toast(m.text || ('第 ' + (m.idx + 1) + ' 波'), 1800);
+    }
+  }
+
+  _coopFast(from, m) {
+    if (!m || !this.coop) return;
+    if (m.k === 'input') this._coopGuestInput(m);
+    else if (m.k === 'snap') this._coopApplySnapshot(m);
+    else if (m.k === 'evt') this._coopEvent(m.e);
+  }
+
+  // 主机：接收客机输入并驱动远端玩家火力
+  _coopGuestInput(m) {
+    if (!this.coop || !this.coop.isHost || this.state !== STATE.PLAYING) return;
+    const cid = Number(m.c) || 0;
+    if (!cid || cid === (this._coopCid || 1)) return;
+    let rp = this._coopGuests.get(cid);
+    if (!rp) {
+      const netId = this.coop.members[cid - 1] || '';
+      if (!netId) return;
+      rp = this._makeRemotePlayer(cid, netId);
+      this._coopGuests.set(cid, rp);
+    }
+    rp.x = m.x; rp.y = m.y; rp.z = m.z;
+    rp.yaw = m.yw || 0; rp.pitch = m.pt || 0;
+    rp.hp = m.hp; rp.maxHp = m.maxHp;
+    rp.dmgMul = m.dm || 1;
+    rp.weapon = m.w || 'chalk';
+    rp.lastT = performance.now();
+    if (rp.model) {
+      rp.model.position.set(rp.x, rp.y - PLAYER_DEF.eye, rp.z);
+      rp.model.rotation.y = rp.yaw;
+    }
+    // 开火：按客机视角在主机权威世界里做 hitscan
+    if (m.f && (m.seq || 0) > rp.seq && this.world) {
+      rp.seq = m.seq || 0;
+      const eye = this._v1.set(rp.x, rp.y, rp.z);
+      const sy = Math.sin(rp.yaw), cy = Math.cos(rp.yaw), sp = Math.sin(rp.pitch), cp = Math.cos(rp.pitch);
+      const dir = this._v2.set(-sy * cp, sp, -cy * cp).normalize();
+      const hit = this._castHitscan(eye, dir, null, { dmgMul: rp.dmgMul, source: cid, silent: true });
+      if (hit) this.world.vfx.burst(hit.x, hit.y, hit.z, [0.55, 0.95, 1], 5, 2.5, 0.25, 0.22);
+      this.world.vfx.burst(rp.x + dir.x * 0.7, rp.y - 0.15, rp.z + dir.z * 0.7, [1, 0.92, 0.55], 4, 2.2, 0.18, 0.16);
+    }
+    // 技能：客机按键，主机代为释放
+    if (m.sk && (m.sseq || 0) > rp.sseq) {
+      rp.sseq = m.sseq || 0;
+      const old = { x: this.P.pos.x, y: this.P.pos.y, z: this.P.pos.z, yaw: this.P.yaw, pitch: this.P.pitch };
+      this.P.pos.x = rp.x; this.P.pos.y = rp.y; this.P.pos.z = rp.z;
+      this.P.yaw = rp.yaw; this.P.pitch = rp.pitch;
+      const prevLv = this.P.skillLv[m.sk] || 0;
+      this.P.skillLv[m.sk] = Math.max(1, this.P.skillLv[m.sk] || 1);
+      try { this._castSkill(m.sk, false); } catch { /* ignore */ }
+      if (!prevLv) delete this.P.skillLv[m.sk];
+      this.P.pos.x = old.x; this.P.pos.y = old.y; this.P.pos.z = old.z;
+      this.P.yaw = old.yaw; this.P.pitch = old.pitch;
+    }
+    this._removeDeadRemotes();
+  }
+
+  _coopBroadcastCtl(m) {
+    if (this.coop && this.coop.isHost) this.coop.broadcastCtl(m);
+  }
+
+  _coopEvent(e) {
+    if (!e) return;
+    const w = this.world;
+    if (e.k === 'xp') {
+      this._addXp(e.v || 0);
+    } else if (e.k === 'kill') {
+      if (w && w.vfx) {
+        w.vfx.burst(e.x, 1.0, e.z, [0.9, 0.75, 0.4], 8, 3.5, 0.35, 0.35);
+        w.vfx.shockwave(e.x, 0.3, e.z, 1.8, 0xffd84a, 0.25, 0.3);
+      }
+    } else if (e.k === 'hurt' && e.v > 0 && this.coopMode === 'guest') {
+      this._hurtPlayer(e.v, 0, 0);
+    } else if (e.k === 'blast') {
+      if (w && w.vfx) {
+        w.vfx.shockwave(e.x, 0.3, e.z, e.r || 5, 0xff5a7a, 0.45, 0.4);
+        w.vfx.burst(e.x, 1.0, e.z, [1, 0.45, 0.4], 12, 5, 0.4, 0.4);
+      }
+    } else if (e.k === 'mark') {
+      if (w && w.vfx) w.vfx.spawnMark(e.x, e.z, e.t || 1.0, e.r || 3, 0xff5a7a);
+    } else if (e.k === 'wave') {
+      this._toast(e.text || ('第 ' + ((e.idx || 0) + 1) + ' 波'), 1800);
+      sfx('warn');
+    } else if (e.k === 'boss') {
+      this.ui.bossWrap.classList.add('is-enraged');
+      this._toast('广播器进入暴走', 1800);
+    } else if (e.k === 'num') {
+      this._spawnDamageNumber(e.x, e.y, e.z, String(e.t), e.c || '');
+    }
+  }
+
+  // 远端队友模型（程序化胶囊 + 头 + 粉笔枪，按 cid 配色）
+  _makeRemotePlayer(cid, netId) {
+    const w = this.world;
+    if (!w) return null;
+    const hue = ((cid * 71) % 360) / 360;
+    const col = new THREE.Color().setHSL(hue, 0.72, 0.62);
+    const g = new THREE.Group();
+    const bodyMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.55, metalness: 0.15, emissive: col, emissiveIntensity: 0.22 });
+    const dark = new THREE.MeshStandardMaterial({ color: 0x1a2230, roughness: 0.7 });
+    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.34, 0.85, 6, 10), bodyMat);
+    body.position.y = 0.92;
+    g.add(body);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10), dark);
+    head.position.y = 1.72;
+    g.add(head);
+    const gun = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.14, 0.72), dark);
+    gun.position.set(0.26, 1.25, -0.38);
+    g.add(gun);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.52, 0.62, 20), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.7, side: THREE.DoubleSide }));
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.04;
+    g.add(ring);
+    w.scene.add(g);
+    return { cid, netId, x: 0, y: 1.3, z: 0, yaw: 0, pitch: 0, hp: 100, maxHp: 100, dmgMul: 1,
+      weapon: 'chalk', seq: 0, sseq: 0, lastT: performance.now(), model: g };
+  }
+
+  _removeRemotePlayer(cid) {
+    const rp = this._coopGuests.get(cid);
+    if (!rp) return;
+    if (rp.model && rp.model.parent) rp.model.parent.remove(rp.model);
+    this._coopGuests.delete(cid);
+  }
+
+  _clearRemotePlayers() {
+    for (const cid of [...this._coopGuests.keys()]) this._removeRemotePlayer(cid);
+    if (this._coopMonMap) {
+      for (const e of this._coopMonMap.values()) this._coopReleaseEnemy(e);
+      this._coopMonMap.clear();
+    }
+  }
+
+  _removeDeadRemotes() {
+    const now = performance.now();
+    for (const [cid, rp] of this._coopGuests) {
+      if (now - rp.lastT > 6000) this._removeRemotePlayer(cid);
+    }
+  }
+
+  // 主机：15Hz 广播压缩快照（怪物 / 敌弹 / 经验球 / 玩家 / 波次），全部走 WebRTC 直连
+  _coopSendSnapshot() {
+    const c = this.coop;
+    if (!c || !c.isHost || this.state !== STATE.PLAYING) return;
+    const G = this.G, P = this.P, m = this._mode();
+    const cidMap = this._coopCidMap();
+    const ens = [];
+    for (const e of this.enemies) {
+      if (e.dead) continue;
+      ens.push([e.cid || 0, e.type, Math.round(e.x * 10) / 10, Math.round(e.z * 10) / 10,
+        Math.round(e.hp), Math.round(e.maxHp), e.scale, e.elite ? ELITE_IDS.indexOf(e.elite.id) : -1,
+        Math.round(e.shieldHp || 0), e.shieldOn ? 1 : 0, e.enraged ? 1 : 0,
+        Math.round((e.coreA || 0) * 100) / 100, Math.round((e.overloadT || 0) * 10) / 10]);
+    }
+    const prs = [];
+    for (const p of this.projectiles) {
+      prs.push([Math.round(p.x * 10) / 10, Math.round(p.y * 10) / 10, Math.round(p.z * 10) / 10,
+        Math.round(p.vx * 10) / 10, Math.round(p.vy * 10) / 10, Math.round(p.vz * 10) / 10, p.color, Math.round(p.dmg), p.homing || 0]);
+    }
+    const orbs = [];
+    for (const o of this.orbs) orbs.push([Math.round(o.x * 10) / 10, Math.round(o.z * 10) / 10, Math.round(o.val)]);
+    const pls = [[this._coopCid || 1, Math.round(P.pos.x * 100) / 100, Math.round(P.pos.y * 100) / 100,
+      Math.round(P.pos.z * 100) / 100, Math.round(P.yaw * 100) / 100, Math.round(P.pitch * 100) / 100,
+      Math.round(P.hp), Math.round(P.maxHp), P.level, P.weapon, P.ammo]];
+    for (const rp of this._coopGuests.values()) {
+      pls.push([rp.cid, Math.round(rp.x * 100) / 100, Math.round(rp.y * 100) / 100, Math.round(rp.z * 100) / 100,
+        Math.round(rp.yaw * 100) / 100, Math.round(rp.pitch * 100) / 100, Math.round(rp.hp), Math.round(rp.maxHp),
+        (cidMap && cidMap[rp.netId]) || rp.cid, rp.weapon, 0]);
+    }
+    const boss = G.boss && !G.boss.dead ? [Math.round(G.boss.hp), Math.round(G.boss.maxHp), G.boss.enraged ? 1 : 0] : null;
+    c.broadcastFast({
+      k: 'snap', w: G.waveIdx, t: Math.round(G.time * 10) / 10, k: G.kills,
+      tl: m.timeLimit ? Math.max(0, Math.round((m.timeLimit - G.time) * 10) / 10) : 0,
+      dyn: Math.round((G.dynHpK || 1) * 100) / 100, boss,
+      e: ens, p: prs, o: orbs, pl: pls,
+    });
+  }
+
+  _coopReleaseEnemy(e) {
+    const i = this.enemies.indexOf(e);
+    if (i >= 0) this.enemies.splice(i, 1);
+    e.dead = true;
+    e.root.visible = false;
+    if (e.root.parent) e.root.parent.remove(e.root);
+    if (e._shieldMesh && e._shieldMesh.parent) e._shieldMesh.parent.remove(e._shieldMesh);
+    e._shieldMesh = null;
+    if (e.coreMesh && e.coreMesh.parent) e.coreMesh.parent.remove(e.coreMesh);
+    e.coreMesh = null;
+    if (this.pools[e.type]) this.pools[e.type].push(e.mon);
+  }
+
+  // 客机：应用主机快照，复用本地怪物 / 弹幕渲染，不跑本地 AI 与波次
+  _coopApplySnapshot(s) {
+    if (!s || this.coopMode !== 'guest' || this.state !== STATE.PLAYING) return;
+    const G = this.G;
+    G.waveIdx = s.w; G.time = s.t; G.kills = s.k; G.dynHpK = s.dyn || 1;
+    this._coopTimeLimit = s.tl || 0;
+    const seen = new Set();
+    const map = this._coopMonMap || (this._coopMonMap = new Map());
+    for (const a of (s.e || [])) {
+      const cid = a[0], type = a[1];
+      if (!MONSTERS[type]) continue;
+      seen.add(cid);
+      let e = map.get(cid);
+      if (!e || e.dead || e.type !== type) {
+        if (e) this._coopReleaseEnemy(e);
+        e = this._spawnEnemy(type, a[2], a[3], { spawnT: 0, noElite: true, silent: true, noCore: true });
+        if (!e) continue;
+        e.cid = cid;
+        map.set(cid, e);
+      }
+      const elite = a[7] >= 0 ? ELITES[ELITE_IDS[a[7]]] : null;
+      e.elite = elite;
+      e.x = a[2]; e.z = a[3]; e.hp = a[4]; e.maxHp = a[5]; e.scale = a[6];
+      e.shieldHp = a[8]; e.shieldOn = !!a[9]; e.enraged = !!a[10];
+      e.coreA = a[11] || 0; e.overloadT = a[12] || 0;
+      e.mon.root.position.set(e.x, 0, e.z);
+      e.mon.root.scale.setScalar(e.scale * (e.spawnT > 0 ? 0.2 + 0.8 * (1 - e.spawnT) : 1));
+      e.mon.phase = G.time * 2 + cid;
+      if (e.coreMesh) {
+        const rad = e.radius * 0.92;
+        e.coreMesh.position.set(e.x + Math.cos(e.coreA) * rad, 2.6, e.z + Math.sin(e.coreA) * rad);
+        e.coreMesh.material.color.setHex(e.overloadT > 0 ? 0xfff08a : 0xffc93c);
+      }
+      if (e._shieldMesh) e._shieldMesh.visible = e.shieldOn;
+    }
+    for (const [cid, e] of map) if (!seen.has(cid)) { this._coopReleaseEnemy(e); map.delete(cid); }
+    G.boss = null;
+    for (const e of this.enemies) if (e.def.boss) { G.boss = e; break; }
+    if (G.boss) {
+      if (s.boss) { G.boss.hp = s.boss[0]; G.boss.maxHp = s.boss[1]; G.boss.enraged = !!s.boss[2]; }
+      this.ui.bossWrap.style.display = 'block';
+      this.ui.bossWrap.classList.toggle('is-enraged', !!G.boss.enraged);
+      this._updateBossBar();
+    } else {
+      this.ui.bossWrap.style.display = 'none';
+    }
+    // 敌弹：复用现有网格池，按快照重建位置
+    while (this.projectiles.length) this._releaseProj(this.projectiles.length - 1);
+    for (const p of (s.p || [])) this._fireEnemyProj(p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]);
+    // 经验球：只作视觉，经验由主机的 xp 事件直发
+    while (this.orbs.length) this._releaseOrb(this.orbs.length - 1);
+    for (const o of (s.o || [])) this._spawnOrb(o[0], o[1], o[2]);
+    // 队友模型（主机快照里的 pl 包含全部人，跳过自己）
+    const plSeen = new Set();
+    for (const a of (s.pl || [])) {
+      const cid = a[0];
+      if (cid === (this._coopCid || 2)) continue;
+      plSeen.add(cid);
+      let rp = this._coopGuests.get(cid);
+      if (!rp) { rp = this._makeRemotePlayer(cid, ''); if (rp) this._coopGuests.set(cid, rp); }
+      if (rp && rp.model) {
+        rp.x = a[1]; rp.y = a[2]; rp.z = a[3]; rp.yaw = a[4]; rp.pitch = a[5];
+        rp.hp = a[6]; rp.maxHp = a[7];
+        rp.model.position.set(rp.x, rp.y - PLAYER_DEF.eye, rp.z);
+        rp.model.rotation.y = rp.yaw;
+      }
+    }
+    for (const cid of [...this._coopGuests.keys()]) if (!plSeen.has(cid)) this._removeRemotePlayer(cid);
+  }
+
+  // 客机：20Hz 上报输入与开火序号
+  _coopSendInput(dt) {
+    if (!this.coop || !this.coop.isGuest || this.state !== STATE.PLAYING) return;
+    const P = this.P, G = this.G;
+    let fire = false;
+    const nowMs = performance.now();
+    if ((this.mouseFire || this.touchFire) && !P.reloading && P.ammo > 0 && nowMs >= (this._coopNextShot || 0)) {
+      this._coopNextShot = nowMs + 1000 / P.fireRate;
+      P.ammo--;
+      P.recoil = Math.min(1, (P.recoil || 0) + 0.45);
+      G.recoil = Math.min(1, (G.recoil || 0) + 0.45);
+      G.shake = Math.max(G.shake, 0.08);
+      sfx('shot');
+      this._coopFireSeq = (this._coopFireSeq || 0) + 1;
+      fire = true;
+      if (P.ammo <= 0) this._startReload(true);
+    }
+    const sk = this._coopSkillSend || '';
+    this._coopSkillSend = '';
+    if (sk) this._coopSkillSeq = (this._coopSkillSeq || 0) + 1;
+    this.coop.broadcastFast({
+      k: 'input', c: this._coopCid || 2,
+      x: Math.round(P.pos.x * 100) / 100, y: Math.round(P.pos.y * 100) / 100, z: Math.round(P.pos.z * 100) / 100,
+      yw: Math.round(P.yaw * 100) / 100, pt: Math.round(P.pitch * 100) / 100,
+      hp: Math.round(P.hp), maxHp: Math.round(P.maxHp), dm: P.damageMul, w: P.weapon,
+      f: fire, seq: this._coopFireSeq || 0, sk, sseq: this._coopSkillSeq || 0,
+    });
+    this._coopHazardCheck(dt);
+  }
+
+  // 客机：用主机同步来的怪 / 弹做本地受击判定，保证真实生存压力
+  _coopHazardCheck(dt) {
+    const P = this.P;
+    if (P.hurtIframe > 0 || P.godT > 0) return;
+    this._coopHurtCd = Math.max(0, (this._coopHurtCd || 0) - dt);
+    if (this._coopHurtCd > 0) return;
+    for (const e of this.enemies) {
+      if (!e.def || e.dead) continue;
+      const reach = (e.radius || 0.6) + (e.def.meleeRange || 1.3);
+      if (Math.hypot(P.pos.x - e.x, P.pos.z - e.z) <= reach) {
+        this._hurtPlayer((e.def.dmg || 8) * 0.65, 0, 0);
+        this._coopHurtCd = 0.5;
+        return;
+      }
+    }
+    for (let i = 0; i < this.projectiles.length; i++) {
+      const p = this.projectiles[i];
+      if (Math.hypot(P.pos.x - p.x, P.pos.z - p.z) <= 0.7 && Math.abs(P.pos.y - p.y) <= 1.3) {
+        this._hurtPlayer((p.dmg || 8) * 0.65, 0, 0);
+        this._releaseProj(i);
+        this._coopHurtCd = 0.4;
+        return;
+      }
+    }
+  }
+
+  _coopHostTick(dt) {
+    if (!this.coop || !this.coop.isHost || this.state !== STATE.PLAYING) return;
+    this._coopSnapT += dt;
+    if (this._coopSnapT >= 0.05) {
+      this._coopSnapT = 0;
+      this._coopSendSnapshot();
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -2246,6 +2780,7 @@ export class LostMode {
 
   _backToMenu() {
     if (!this.active) return;
+    this._coopExit();
     if (document.pointerLockElement === this.canvas && document.exitPointerLock) document.exitPointerLock();
     if (this.world && this.worldReady) {
       this._clearEntities();
@@ -2410,6 +2945,9 @@ export class LostMode {
     G.waveTime = 0;
     G.waveSpawned = 0;
     G.waveAcc = 0;
+    if (this.coopMode === 'host' && this.coop && this.coop.isHost && idx >= 0) {
+      this.coop.broadcastCtl({ k: 'evt', e: { k: 'wave', idx, text: w && w.boss ? '最终波 · 广播器' : ('第 ' + (idx + 1) + ' 波') } });
+    }
     const w = this._waveDef(idx);
     if (!w) return;
     const ui = this.ui;
@@ -2681,13 +3219,16 @@ export class LostMode {
     const st0 = opts.spawnT != null ? opts.spawnT : (def.boss ? 1.25 : 0.85);
     // 出生前地面预警圈（半径随怪体积 / Boss 放大；时长 = 出生无敌时长）
     let mark = null;
-    try {
-      const col = this._enemyCol(type);
-      const mr = def.boss ? 4.6 : (def.radius * 1.7 + 0.55);
-      mark = this.world.vfx.spawnMark(x, z, st0 + 0.05, mr, col.hex);
-    } catch (e) { mark = null; }
+    if (!opts.silent) {
+      try {
+        const col = this._enemyCol(type);
+        const mr = def.boss ? 4.6 : (def.radius * 1.7 + 0.55);
+        mark = this.world.vfx.spawnMark(x, z, st0 + 0.05, mr, col.hex);
+      } catch (e) { mark = null; }
+    }
     const e = {
       type, def, mon: this._acquireMonster(type),
+      cid: opts.cid || this._cidSeq++,
       x, z, elite,
       hp: def.hp * hpMul * (elite ? elite.hp : 1), maxHp: def.hp * hpMul * (elite ? elite.hp : 1),
       scale: def.scale * (elite ? elite.scale : 1), radius: def.radius * (elite ? elite.scale : 1),
@@ -2711,7 +3252,7 @@ export class LostMode {
     e.mon.root.scale.setScalar(e.scale * 0.2);
     e.mon.phase = e.phase;
     e.root = e.mon.root;
-    if (def.boss && def.stationary) {
+    if (def.boss && def.stationary && !opts.noCore) {
       e.coreA = Math.random() * Math.PI * 2;
       e.overloadT = 0; e.coreSwitchT = 5.0;
       e.resonT = 7.5; e.resonPos = null; e.resonMesh = null;
@@ -2722,7 +3263,7 @@ export class LostMode {
     this.enemies.push(e);
     if (def.boss) G.boss = e;
     // 精英：出生冲击环 + 持续脉冲（_updateEnemies 里按 elite.color 发光）
-    if (elite && this.world && this.world.vfx) {
+    if (elite && !opts.silent && this.world && this.world.vfx) {
       this.world.vfx.shockwave(x, 0.3, z, 3.2, elite.color, 0.5, 0.4);
       this.world.vfx.burst(x, 1.0, z, [((elite.color >> 16) & 255) / 255, ((elite.color >> 8) & 255) / 255, (elite.color & 255) / 255], 10, 4, 0.42, 0.4);
     }
@@ -2736,8 +3277,9 @@ export class LostMode {
   // ---------------------------------------------------------------------------
   // 战斗：粉笔枪 hitscan / 伤害 / 击杀 / 雾爆
   // ---------------------------------------------------------------------------
-  _castHitscan(origin, dir, muzzle) {
+  _castHitscan(origin, dir, muzzle, opts) {
     const P = this.P, G = this.G;
+    const extraMul = (opts && opts.dmgMul) || 1;
     const items = this.world.obsItems;
     // 障碍遮挡：射线先撞到陨石/断墙/断柱 → 后面的怪打不到，弹着点冒碎屑
     const oh = (items && items.length) ? obsRay(items, origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, PLAYER_DEF.range, 0.06) : null;
@@ -2762,7 +3304,7 @@ export class LostMode {
       if (used.size >= maxHits) break;
       if (used.has(h.e)) continue;
       used.add(h.e);
-      const base = PLAYER_DEF.damage * P.damageMul;
+      const base = PLAYER_DEF.damage * P.damageMul * extraMul;
       const crit = Math.random() < P.critChance;
       let dmg = base * (crit ? P.critMult : 1);
       // 反手举报：受击后 2s 内下一发增伤（满 5 层附带击退 + 沉默 1s）；雾墙穿行：贴墙后下一发 +30%
@@ -2803,8 +3345,9 @@ export class LostMode {
       // 打在障碍上的火花（障碍确实挡子弹）
       this.world.vfx.burst(end.x, end.y, end.z, [0.78, 0.82, 0.88], 4, 2.6, 0.26, 0.2);
     } else end.addScaledVector(dir, Math.min(PLAYER_DEF.range, this.world.zone.far - 2));
-    this.world.vfx.tracer(muzzle, end, 0x8ef6ff, 0.07, 0.9);
-    if (lastT > 0) this._showHitmark(lastCrit);
+    if (!(opts && opts.silent)) this.world.vfx.tracer(muzzle, end, 0x8ef6ff, 0.07, 0.9);
+    if (lastT > 0 && !(opts && opts.silent)) this._showHitmark(lastCrit);
+    return lastT > 0 ? { t: lastT, x: end.x, y: end.y, z: end.z } : null;
   }
 
   // 辅助瞄准：在准星附近挑夹角最小的怪（开启锁定且已有锁定目标时优先保持"咬住"）
@@ -3093,6 +3636,10 @@ export class LostMode {
     let orbVal = e.def.xp * this._mode().xp * (e.elite ? e.elite.xp : 1) * (1 + 0.10 * (plk.studentcard || 0)) * (1 + 0.12 * (plk.nightowl || 0));
     if ((plk.studentcard || 0) >= 5 && (isBoss || e.type === 'desk' || e.type === 'bucket')) { orbVal *= 2; orbN += 1; }
     for (let i = 0; i < orbN; i++) this._spawnOrb(e.x, e.z, orbVal / orbN);
+    if (this.coopMode === 'host' && this.coop && this.coop.isHost) {
+      this.coop.broadcastCtl({ k: 'evt', e: { k: 'xp', v: orbVal } });
+      this.coop.broadcastCtl({ k: 'evt', e: { k: 'kill', x: e.x, z: e.z } });
+    }
     if (this._lockTarget === e) this._lockTarget = null;
     if (!e._inDying) { e._inDying = true; this.dying.push({ mon: e.mon, t: 0.2, dur: 0.2, scale: e.scale, type: e.type }); }
   }
@@ -3289,6 +3836,7 @@ export class LostMode {
   _castSkill(id, manual) {
     const P = this.P, G = this.G, w = this.world;
     if (this.state !== STATE.PLAYING || !w) return false;
+    if (this.coopMode === 'guest') { this._coopSkillSend = id; return false; }
     if (!P.skillLv[id]) return false;                 // 未学会不能放
     const skDef = SKILLS_BY_ID[id];
     if (skDef && (skDef.kind === 'orbit' || skDef.kind === 'drone')) return false;   // 环绕飞剑 / 浮游灯常驻，不走冷却释放
@@ -6365,6 +6913,9 @@ export class LostMode {
   // ---------------------------------------------------------------------------
   _openEnd(win) {
     const G = this.G, P = this.P, ui = this.ui;
+    if (this.coopMode === 'host' && this.coop && this.coop.isHost) {
+      this.coop.broadcastCtl({ k: 'end', win: !!win });
+    }
     if (G.endShown && this.state === STATE.OVER) return;
     G.endShown = true;
     this.state = STATE.OVER;
@@ -6713,8 +7264,25 @@ export class LostMode {
       if (w.fogWall) w.fogWall.update(dt);
       if (w.obstacles) w.obstacles.update(this.G.time);
       if (w.vfx) w.vfx.update(dt, this._vfxScale());
+    } else if (st === STATE.PLAYING && this.coopMode === 'guest') {
+      this._updatePlayer(dt);
+      if (this.state === STATE.PLAYING) this._coopSendInput(dt);
+      for (const e of this.enemies) animateMonster(e.mon, this.G.time, dt, true, 0);
+      if (this.state === STATE.PLAYING) this._updateWeapon(dt);
+      if (this.state === STATE.PLAYING) this._updateOrbit(dt);
+      if (this.state === STATE.PLAYING) this._updateSkills(dt);
+      if (this.state === STATE.PLAYING) this._updatePassiveTimers(dt);
+      this._updateDying(dt);
+      this._updateFx(dt);
+      if (this.state === STATE.PLAYING) { this._updateAmbient(dt); this._updateHud(dt); }
+      if (w.obstacles) w.obstacles.update(this.G.time);
+      if (w.fogWall) w.fogWall.update(dt);
+      w.timeSky.update(w.zone.time, w.camera);
+      this._updateSun(w.camera.position.x, w.camera.position.z);
+      if (w.vfx) w.vfx.update(dt, this._vfxScale());
     } else if (st === STATE.PLAYING) {
       this._updatePlayer(dt);
+      if (this.state === STATE.PLAYING) this._coopHostTick(dt);
       if (this.state === STATE.PLAYING) this._updateWaves(dt);
       if (this.state === STATE.PLAYING) this._updateOrbit(dt);
       if (this.state === STATE.PLAYING) this._updateSkills(dt);
