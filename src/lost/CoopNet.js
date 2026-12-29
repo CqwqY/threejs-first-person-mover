@@ -52,7 +52,11 @@ export class LostCoop {
   get guestIds() { return this.members.filter((id) => id !== this.selfId); }
   peerState(id) {
     const p = this.peers.get(String(id));
-    return p ? p.state : 'offline';
+    if (!p) return 'offline';
+    if (p.state !== 'open') return p.state;
+    // pc connected 但 ctl 尚未 open 时仍不算「可开局」，防止 start 丢失
+    if (!p.ctl || p.ctl.readyState !== 'open') return 'connecting';
+    return 'open';
   }
   directCount() {
     let n = 0;
@@ -124,11 +128,18 @@ export class LostCoop {
   }
 
   startGame(cfg) {
-    if (!this.isHost) return;
+    if (!this.isHost) return 0;
     this.startCfg = Object.assign({}, cfg || {});
-    this.playing = true;
     const payload = { k: 'start', cfg: this.startCfg, members: this.members.slice() };
-    for (const id of this.guestIds) this._sendCtl(id, payload);
+    let sent = 0;
+    // 开局只走已打通的 DataChannel，绝不用信令兜底，避免客机未进选图就被拉进对局
+    for (const id of this.guestIds) {
+      const p = this.peers.get(String(id));
+      if (!p || !p.ctl || p.ctl.readyState !== 'open') continue;
+      if (this._sendCtl(id, payload, false)) sent++;
+    }
+    this.playing = sent > 0;
+    return sent;
   }
 
   leaveRoom(silent) {
@@ -199,9 +210,14 @@ export class LostCoop {
         this._removeMember(who);
         break;
       }
-      case 'ctl':
-        this._onCtl(String(from), d.msg);
+      case 'ctl': {
+        if (!this.inRoom) return;
+        const m = d.msg;
+        if (!m || m.k === 'start') return; // 开局只认直连通道，丢弃信令里的 start
+        if (this.isGuest && String(d.from || from) !== this.host) return;
+        this._onCtl(String(from), m);
         break;
+      }
       case 'fast':
         if (this.hooks.onFast) this.hooks.onFast(String(from), d.msg);
         break;
@@ -291,6 +307,7 @@ export class LostCoop {
     };
     const bindCtl = (dc) => {
       p.ctl = dc;
+      dc.onopen = () => this._emitRoom();
       dc.onmessage = (e) => {
         try { const m = JSON.parse(e.data); this._onCtl(peerId, m); } catch { /* ignore */ }
       };
@@ -325,6 +342,7 @@ export class LostCoop {
   _onCtl(from, m) {
     if (!m) return;
     if (m.k === 'start') {
+      if (!this.isGuest || String(from) !== this.host) return;
       this.startCfg = m.cfg || {};
       this.members = Array.isArray(m.members) && m.members.length ? m.members.slice() : this.members;
       this.playing = true;
@@ -378,11 +396,12 @@ export class LostCoop {
     }
   }
 
-  _sendCtl(to, m) {
+  _sendCtl(to, m, viaSignal = true) {
     const p = this.peers.get(String(to));
     if (p && p.ctl && p.ctl.readyState === 'open') {
       try { p.ctl.send(JSON.stringify(m)); return true; } catch { /* fall through */ }
     }
+    if (!viaSignal) return false;
     this._sendSignal(to, { k: 'ctl', to: String(to), msg: m });
     return false;
   }

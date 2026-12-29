@@ -2006,7 +2006,7 @@ export class LostMode {
     }
     ui.btnCoopCreate.style.display = c.inRoom ? 'none' : '';
     ui.btnCoopStart.style.display = c.isHost ? '' : 'none';
-    ui.btnCoopStart.disabled = c.guestIds.length === 0;
+    ui.btnCoopStart.disabled = guestN === 0 || readyN < guestN;
     ui.btnCoopLeave.style.display = c.inRoom ? '' : 'none';
     // 直连打通即自动进入「选择场景」界面，无需再点开始联机
     if (c.inRoom && readyN >= 1 && !this._coopAutoSelect && this.state === STATE.MENU) {
@@ -2041,6 +2041,11 @@ export class LostMode {
   async _coopStartGame() {
     const c = this.coop;
     if (!c || !c.isHost) return;
+    const guestN = c.guestIds.length;
+    const readyN = c.guestIds.filter((id) => c.peerState(id) === 'open').length;
+    if (guestN === 0) { this._toast('还没有好友加入房间', 1600); return; }
+    if (readyN < guestN) { this._toast('等所有好友「直连已通」并进入选图后再开始', 2000); return; }
+    this._coopSendPick();
     if (!this.world || !this.worldReady || this.world.zone.id !== this.zoneId) {
       await this._loadZone(this.zoneId);
       if (!this.active || !this.coop || !this.coop.inRoom) return;
