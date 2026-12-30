@@ -31,8 +31,10 @@ export class LostCoop {
     this.room = '';
     this.host = '';
     this.selfId = '';
+    this.selfName = '';
     this.members = [];
     this.invites = [];
+    this.peerNames = {};
     this.peers = new Map();
     this.startCfg = null;
     this.playing = false;
@@ -82,10 +84,20 @@ export class LostCoop {
   setSelfId(id) {
     this.selfId = String(id || '');
   }
+  setSelfName(name) {
+    this.selfName = String(name || '');
+    if (this.selfId) this.peerNames[this.selfId] = this.selfName;
+  }
+  setPeerName(id, name) {
+    if (id && name) this.peerNames[String(id)] = String(name);
+  }
+  peerName(id, fallback) {
+    return this.peerNames[String(id)] || String(fallback || id || '玩家');
+  }
 
   _sendSignal(to, data) {
     if (!this.net || !to) return;
-    const payload = Object.assign({ app: APP, from: this.selfId, src: this.selfId, room: this.room, host: this.host }, data);
+    const payload = Object.assign({ app: APP, from: this.selfId, src: this.selfId, nick: this.selfName, room: this.room, host: this.host }, data);
     if (data && data.host) payload.host = data.host;
     this.net.send({ t: 'signal', to: String(to), from: this.selfId, data: payload });
   }
@@ -116,7 +128,7 @@ export class LostCoop {
       zoneId: this.startCfg ? this.startCfg.zoneId : '',
       modeId: this.startCfg ? this.startCfg.modeId : '',
     });
-    this._status('已发送邀请 → ' + String(peerId));
+    this._status('已发送邀请 → ' + this.peerName(peerId));
   }
 
   acceptInvite(inv) {
@@ -195,12 +207,14 @@ export class LostCoop {
     const d = msg && msg.data;
     if (!d || d.app !== APP) return;
     const from = String(msg.from || d.from || '');
-    if (this.selfId && from === this.selfId) return;
+    const src = String(d.src || from || '');
+    if (src && d.nick) this.peerNames[src] = String(d.nick);
+    if (this.selfId && src === this.selfId) return;
 
     switch (d.k) {
       case 'invite': {
         if (this.inRoom) return;
-        const inv = { host: String(d.host || from), room: String(d.room || ''), zoneId: d.zoneId, modeId: d.modeId };
+        const inv = { host: String(d.host || src), hostName: String(d.nick || ''), room: String(d.room || ''), zoneId: d.zoneId, modeId: d.modeId };
         this.invites = this.invites.filter((x) => x.host !== inv.host);
         this.invites.push(inv);
         if (this.hooks.onInvite) this.hooks.onInvite(inv);
@@ -209,11 +223,11 @@ export class LostCoop {
       }
       case 'accept': {
         if (!this.isHost || d.room !== this.room) return;
-        const guest = String(d.guest || from);
+        const guest = String(d.guest || src);
         if (!this.members.includes(guest)) this.members.push(guest);
         this._ensurePeer(guest, true);
         this._emitRoom();
-        this._status('玩家 ' + guest + ' 加入，正在直连…');
+        this._status('玩家 ' + this.peerName(guest) + ' 加入，正在直连…');
         break;
       }
       case 'decline':
@@ -222,7 +236,7 @@ export class LostCoop {
       case 'rtc': {
         if (!this.inRoom) return;
         if (this.isHost && d.to && d.to !== this.selfId) return;
-        const peerId = this.isHost ? String(d.from || from) : this.host;
+        const peerId = this.isHost ? src : this.host;
         if (d.to && d.to !== this.selfId) return;
         const existing = this.peers.get(peerId);
         if (existing && existing.relay) return;
@@ -230,7 +244,7 @@ export class LostCoop {
         break;
       }
       case 'leave': {
-        const who = String(d.from || from);
+        const who = src;
         if (this.isHost && d.byHost) return;
         this._removeMember(who);
         break;

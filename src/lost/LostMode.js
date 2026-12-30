@@ -572,6 +572,7 @@ export class LostMode {
     this.coop = null;
     this.coopMode = '';       // '' | 'host' | 'guest'
     this._coopPeers = [];     // 大厅可见的在线玩家 id
+    this._coopPeerInfo = {};  // id -> { id, nick, color, num }
     this._coopGuests = new Map(); // host 侧：cid -> 远端玩家状态与模型
     this._coopSnapT = 0;
     this._coopInputT = 0;
@@ -1941,20 +1942,56 @@ export class LostMode {
       onFast: (from, m) => this._coopFast(from, m),
     });
     this.coop.setSelfId(net.selfId || '');
+    this.coop.setSelfName(this._selfNick());
+    // welcome 在进入落失校园前就已被 Game 消费，所以在线名单以 20Hz snapshot 为主、
+    // join/leave/welcome 增量补齐；snapshot 是增量 diff，只合并字段、不整表覆盖。
     net.onMessage((msg) => {
-      if (msg.t === 'welcome') {
-        this._coopPeers = (msg.players || []).map((p) => String(p.id)).filter(Boolean);
-        this._refreshCoop();
+      if (msg.t === 'welcome' || msg.t === 'snapshot') {
+        const list = msg.players || [];
+        let changed = false;
+        for (const p of list) if (this._coopUpsert(p)) changed = true;
+        if (changed) this._refreshCoop();
       } else if (msg.t === 'join' && msg.id) {
-        const id = String(msg.id);
-        if (!this._coopPeers.includes(id) && id !== (net.selfId || '')) this._coopPeers.push(id);
-        this._refreshCoop();
+        if (this._coopUpsert(Object.assign({ id: msg.id }, msg.state || {}))) this._refreshCoop();
       } else if (msg.t === 'leave' && msg.id) {
-        this._coopPeers = this._coopPeers.filter((x) => x !== String(msg.id));
+        const id = String(msg.id);
+        delete this._coopPeerInfo[id];
+        delete this.coop.peerNames[id];
+        this._coopPeers = this._coopPeers.filter((x) => x !== id);
         this._refreshCoop();
       }
     });
-    this.ui.coopStatus.textContent = '在线玩家 ' + this._coopPeers.length + ' 人 · 你的 ID ' + (net.selfId || '连接中');
+    this.ui.coopStatus.textContent = '在线玩家 ' + this._coopPeers.length + ' 人 · 你 ' + this._selfNick();
+  }
+
+  _selfNick() {
+    const p = this.game && this.game._profile;
+    return (p && (p.nickname || p.username)) || '你（未登录）';
+  }
+  _coopUpsert(p) {
+    if (!p) return false;
+    const id = String(p.id || '');
+    if (!id || id === (this.coop && this.coop.selfId)) return false;
+    const cur = this._coopPeerInfo[id] || { id, nick: '', color: '', num: 0 };
+    const nick = p.nick || p.nickname || p.username || '';
+    const color = p.color || '';
+    const num = Number(p.num) || 0;
+    let changed = !this._coopPeers.includes(id);
+    if (nick && nick !== cur.nick) { cur.nick = String(nick); changed = true; }
+    if (color && color !== cur.color) { cur.color = String(color); changed = true; }
+    if (num && num !== cur.num) { cur.num = num; changed = true; }
+    this._coopPeerInfo[id] = cur;
+    if (nick && this.coop) this.coop.setPeerName(id, cur.nick);
+    if (changed && !this._coopPeers.includes(id)) this._coopPeers.push(id);
+    return changed;
+  }
+  _coopName(id, fallback) {
+    const c = this.coop;
+    if (c && c.peerNames[String(id)]) return c.peerNames[String(id)];
+    const info = this._coopPeerInfo[String(id)];
+    if (info && info.nick) return info.nick;
+    if (info && info.num) return '玩家' + info.num;
+    return String(fallback || id || '玩家');
   }
 
   _refreshCoop() {
@@ -1963,10 +2000,10 @@ export class LostMode {
     const relayN = c.relayCount();
     const ackN = c.startAcks ? c.startAcks.size : 0;
     ui.coopStatus.textContent = c.inRoom
-      ? ('房间 ' + c.room + ' · ' + (c.isHost ? '你是房主' : '房主 ' + c.host) + ' · 成员 ' + c.members.length + '/4 · 直连 ' + c.directCount() + '/' + Math.max(0, c.members.length - 1)
+      ? ('房间 ' + c.room + ' · ' + (c.isHost ? '你是房主' : '房主 ' + this._coopName(c.host)) + ' · 成员 ' + c.members.length + '/4 · 直连 ' + c.directCount() + '/' + Math.max(0, c.members.length - 1)
         + (relayN ? ' · 服务器转发 ' + relayN : '')
         + (c.playing && c.isHost ? ' · 开局确认 ' + ackN : ''))
-      : ('在线玩家 ' + this._coopPeers.length + ' 人 · 你的 ID ' + c.selfId);
+      : ('在线玩家 ' + this._coopPeers.length + ' 人 · 你 ' + this._selfNick());
     const readyN = c.guestIds.filter((id) => c.isReady(id)).length;
     const guestN = c.guestIds.length;
     ui.coopGuide.textContent = !c.inRoom
@@ -1983,8 +2020,8 @@ export class LostMode {
       ui.coopRoom.appendChild(h('div', 'lv-zmeta', '', '房间码 ' + c.room));
       for (const id of c.members) {
         const ps = c.peerState(id);
-        const st = id === c.selfId ? '本人' : (ps === 'open' ? '直连已通' : (ps === 'relay' ? '服务器转发' : '握手中…'));
-        ui.coopRoom.appendChild(h('div', 'lv-zblurb', '', '· ' + id + '（' + st + '）'));
+        const st = id === c.selfId ? '本人 ' + this._selfNick() : (ps === 'open' ? '直连已通' : (ps === 'relay' ? '服务器转发' : '握手中…'));
+        ui.coopRoom.appendChild(h('div', 'lv-zblurb', '', '· ' + this._coopName(id) + '（' + st + '）'));
       }
     } else {
       ui.coopRoom.appendChild(h('div', 'lv-zblurb', '', '创建房间后，可从下方在线列表邀请好友；也可让好友把你的 ID 发给他直接邀请。'));
@@ -1992,7 +2029,7 @@ export class LostMode {
     ui.coopInvites.innerHTML = '';
     for (const inv of c.invites) {
       const row = h('div', 'lv-row', 'gap:6px;');
-      row.appendChild(h('span', 'lv-zmeta', '', '房主 ' + inv.host + ' 邀请你（房间 ' + inv.room + '）'));
+      row.appendChild(h('span', 'lv-zmeta', '', '房主 ' + this._coopName(inv.host, inv.hostName) + ' 邀请你（房间 ' + inv.room + '）'));
       const ok = h('button', 'kui-btn kui-btn--primary', 'padding:0 10px;min-height:28px;font-size:12px;', '加入');
       const no = h('button', 'kui-btn kui-btn--grey', 'padding:0 10px;min-height:28px;font-size:12px;', '拒绝');
       ok.type = 'button'; no.type = 'button';
@@ -2005,12 +2042,14 @@ export class LostMode {
     const candidates = this._coopPeers.filter((id) => id !== c.selfId);
     if (!candidates.length) ui.coopList.appendChild(h('div', 'lv-soft', '', '大厅暂无其他在线玩家，可让好友在另一个窗口登录后刷新此列表。'));
     for (const id of candidates) {
+      const info = this._coopPeerInfo[id] || {};
       const row = h('div', 'lv-row', 'justify-content:space-between;margin-bottom:4px;');
-      row.appendChild(h('span', '', '', id));
+      const label = h('span', '', /^#[0-9a-fA-F]{6}$/.test(info.color || '') ? ('color:' + info.color) : '', this._coopName(id));
+      row.appendChild(label);
       const b = h('button', 'kui-btn kui-btn--grey', 'padding:0 10px;min-height:26px;font-size:12px;', '邀请');
       b.type = 'button';
       b.disabled = !c.isHost || c.members.includes(id);
-      b.addEventListener('click', () => c.invite(id));
+      b.addEventListener('click', () => { c.setPeerName(id, this._coopName(id)); c.invite(id); });
       row.appendChild(b);
       ui.coopList.appendChild(row);
     }
@@ -7411,6 +7450,13 @@ export class LostMode {
   // ---------------------------------------------------------------------------
   frame(dt) {
     if (!this.active) return;
+    // 落失校园接管主循环后 Game 不再上报 state；这里低频续报，保证联机大厅能扫到本人与真实昵称
+    this._coopStateT = (this._coopStateT || 0) - dt;
+    if (this._coopStateT <= 0) {
+      this._coopStateT = 1;
+      const net = this.game && this.game.network;
+      if (net && this.game.localState) net.sendState(this.game.localState.toJSON());
+    }
     const st = this.state;
     if (st === STATE.OFF || st === STATE.LOADING) return;
     const w = this.world;
