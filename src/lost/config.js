@@ -48,9 +48,9 @@ export const ZONES = [
   },
   {
     id: 'deskhall', name: '课桌大厅 · 广播室', sub: '失落地块 08 · Boss 战场',
-    blurb: '巨型课桌列阵围成环形掩体，中央是纹丝不动的巨大广播器。普通子弹刮痧，必须绕走位打亮起的金色共鸣核心、站反相共鸣圈破防。',
-    x: 160, z: -40, r: 32, spawnX: 160, spawnZ: -25,
-    time: 0.86, fogColor: 0x1a1728, fogColor2: 0x2c2444, fogDensity: 0.042, far: 80, loadR: 64, track: false,
+    blurb: '一整张超巨型课桌平面，广播器立在正中，怪群聚在桌沿外。躲锁定激光与场地切割，浓雾里拆黑暗装置，持久音波时打掉外露电线令其瘫痪；打至 1% 会被吸进腹中，拆除中央核心即胜。',
+    x: 160, z: -40, r: 56, spawnX: 160, spawnZ: -18,
+    time: 0.86, fogColor: 0x1a1728, fogColor2: 0x2c2444, fogDensity: 0.016, far: 120, loadR: 92, track: false,
     bossArena: true,
   },
 ];
@@ -80,6 +80,10 @@ export const MODES = [
     blurb: '取消普通十波：8 波里 4 只广播怪轮番登场，每只带小怪护卫；经验 ×1.5，回血 +20%。',
     hp: 0.95, dmg: 1.05, speed: 1.05, elite: 1.15, bossHp: 0.55, regen: 1.2, xp: 1.5, dynStart: 1.45,
     bossRush: true },
+  { id: 'bossduel', name: '广播器 · 直面', sub: '创新 · Boss 直入', tag: 'Boss', rarity: 3,
+    blurb: '跳过全部普通波次，直接进巨大广播器机制战：锁定激光、10m 浓雾拆装置、切割场地、20s 音波拆电线、1% 血吞入腹中拆核心。',
+    hp: 1, dmg: 1, speed: 1.05, elite: 1, bossHp: 0.65, regen: 1.2, xp: 1.6, dynStart: 1.3,
+    bossDuel: true },
 ];
 export const MODES_BY_ID = Object.fromEntries(MODES.map((m) => [m.id, m]));
 

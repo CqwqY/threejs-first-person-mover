@@ -1213,8 +1213,10 @@ export class LostMode {
 
     const boss = h('div', 'kui-hud lv-boss'); ui.bossWrap = boss;
     const bossRow = h('div', 'lv-bossrow');
-    bossRow.appendChild(h('span', '', '', '巨大广播器'));
-    bossRow.appendChild(h('span', 'lv-ename', '', '打金色核心 / 站共鸣圈 · 普通伤害刮痧'));
+    ui.bossRowName = h('span', '', '', '巨大广播器');
+    ui.bossRowSub = h('span', 'lv-ename', '', '打金色核心 / 站共鸣圈 · 普通伤害刮痧');
+    bossRow.appendChild(ui.bossRowName);
+    bossRow.appendChild(ui.bossRowSub);
     bossRow.appendChild(h('span', 'kui-tag kui-tag--danger lv-bossenrage', '', '暴走'));
     boss.appendChild(bossRow);
     const bbar = h('div', 'kui-bar kui-bar--danger');
@@ -1855,7 +1857,7 @@ export class LostMode {
     ui.zoneSub.textContent = z.sub + ' · ' + m.name;
     ui.zoneBlurb.textContent = z.blurb + ' 【' + m.tag + '】' + m.blurb;
     ui.zoneMeta.textContent = '活动半径 ' + z.r + 'm · 视距 ' + z.far + 'm · 雾浓度 ' + z.fogDensity.toFixed(3)
-      + ' · ' + (m.bossRush ? '8 波四连 Boss' : (m.timeLimit ? m.timeLimit + ' 秒撤离' : WAVES.length + ' 波 + 无尽'))
+      + ' · ' + ((m.bossDuel || z.bossArena) ? 'Boss 直入 · 无需清波' : (m.bossRush ? '8 波四连 Boss' : (m.timeLimit ? m.timeLimit + ' 秒撤离' : WAVES.length + ' 波 + 无尽')))
       + ' · 怪血 ×' + m.hp + ' 怪伤 ×' + m.dmg;
     if (ui.diffInfo) {
       ui.diffInfo.innerHTML = '';
@@ -1913,7 +1915,7 @@ export class LostMode {
     const m = this._mode();
     ui.readyTitle.textContent = z.sub + ' · ' + z.name + ' · ' + m.name;
     ui.readyBlurb.textContent = z.blurb + ' 【' + m.tag + '】' + m.blurb
-      + (m.bossRush ? '' : (m.timeLimit ? ' 撑满 ' + m.timeLimit + ' 秒即撤离成功。' : ' 打完 ' + WAVES.length + ' 波可选择进入无尽模式（成绩存云端）。'));
+      + ((m.bossDuel || z.bossArena) ? ' 跳过普通波次，直接开始广播器机制战。' : (m.bossRush ? '' : (m.timeLimit ? ' 撑满 ' + m.timeLimit + ' 秒即撤离成功。' : ' 打完 ' + WAVES.length + ' 波可选择进入无尽模式（成绩存云端）。')));
   }
 
   // ---------------------------------------------------------------------------
@@ -2514,57 +2516,101 @@ export class LostMode {
     await this._loadZone(zoneId);
   }
 
-  // 全新课桌大厅：环形巨型课桌列阵 + 中央广播器基座；课桌作为掩体挡弹与挡射线
+  // 超大课桌平面：整张巨桌占满中央，广播器固定在正中，桌沿外是怪群聚集的环形外场
   _buildDeskHall(scene, zone, world) {
     const g = new THREE.Group();
     g.name = 'lost-deskhall';
     scene.add(g);
-    const floorMat = new THREE.MeshStandardMaterial({ color: 0x1f2230, roughness: 0.92, metalness: 0.08 });
+    const woodTex = (() => {
+      const cv = document.createElement('canvas');
+      cv.width = cv.height = 256;
+      const cx = cv.getContext('2d');
+      cx.fillStyle = '#6e4c2e';
+      cx.fillRect(0, 0, 256, 256);
+      for (let i = 0; i < 96; i++) {
+        cx.fillStyle = i % 3 === 0 ? 'rgba(255,215,160,.07)' : 'rgba(36,20,10,.11)';
+        cx.fillRect(0, i * 2.7, 256, 1.5);
+      }
+      cx.strokeStyle = 'rgba(24,14,8,.34)';
+      cx.lineWidth = 2;
+      for (let k = 1; k < 4; k++) {
+        cx.beginPath(); cx.moveTo(k * 64, 0); cx.lineTo(k * 64, 256); cx.stroke();
+      }
+      const tx = new THREE.CanvasTexture(cv);
+      tx.wrapS = tx.wrapT = THREE.RepeatWrapping;
+      tx.repeat.set(7, 7);
+      return tx;
+    })();
+    const floorMat = new THREE.MeshStandardMaterial({ color: 0x191c28, roughness: 0.94, metalness: 0.06 });
+    const deskMat = new THREE.MeshStandardMaterial({ map: woodTex, color: 0xa07a4e, roughness: 0.86 });
     const wood = new THREE.MeshStandardMaterial({ color: 0x8a6238, roughness: 0.82 });
     const metal = new THREE.MeshStandardMaterial({ color: 0x414856, roughness: 0.65, metalness: 0.5 });
-    const board = new THREE.MeshStandardMaterial({ color: 0x18332a, roughness: 0.9 });
+    const paper = new THREE.MeshStandardMaterial({ color: 0xd9d2bd, roughness: 0.95 });
     const glow = new THREE.MeshBasicMaterial({ color: 0xffc93c, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false });
-    const floor = new THREE.Mesh(new THREE.CircleGeometry(zone.r + 2, 48), floorMat);
-    floor.rotation.x = -Math.PI / 2; floor.position.set(zone.x, -0.03, zone.z);
-    floor.receiveShadow = true;
-    g.add(floor);
+    // 外场地面（怪群在外围环带聚集）
+    const outer = new THREE.Mesh(new THREE.CircleGeometry(zone.r + 3, 64), floorMat);
+    outer.rotation.x = -Math.PI / 2; outer.position.set(zone.x, -0.12, zone.z);
+    outer.receiveShadow = true;
+    g.add(outer);
+    // 超巨型课桌桌面：88×88 平面，桌沿包金属边
+    const half = 44;
+    const table = new THREE.Mesh(new THREE.BoxGeometry(half * 2, 0.24, half * 2), deskMat);
+    table.position.set(zone.x, -0.12, zone.z);
+    table.receiveShadow = true;
+    g.add(table);
+    const edgeMat = new THREE.MeshStandardMaterial({ color: 0x303744, roughness: 0.55, metalness: 0.6 });
+    for (const [ex, ez, w, d] of [[0, -half, half * 2 + 1.2, 1.2], [0, half, half * 2 + 1.2, 1.2], [-half, 0, 1.2, half * 2], [half, 0, 1.2, half * 2]]) {
+      const ed = new THREE.Mesh(new THREE.BoxGeometry(w, 0.42, d), edgeMat);
+      ed.position.set(zone.x + ex, 0.06, zone.z + ez);
+      g.add(ed);
+    }
+    // 桌沿刻度线，强化「一整张课桌」的尺度感
+    const tickMat = new THREE.MeshBasicMaterial({ color: 0x2b1d12, transparent: true, opacity: 0.45 });
+    for (let i = -20; i <= 20; i++) {
+      const len = i % 5 === 0 ? 2.2 : 1.0;
+      const t1 = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.01, len), tickMat);
+      t1.position.set(zone.x + i * 2, 0.01, zone.z - half + 1.6); g.add(t1);
+      const t2 = new THREE.Mesh(new THREE.BoxGeometry(len, 0.01, 0.1), tickMat);
+      t2.position.set(zone.x - half + 1.6, 0.01, zone.z + i * 2); g.add(t2);
+    }
+    // 中央广播器基座
     const base = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 5.8, 0.4, 32), metal);
     base.position.set(zone.x, 0.2, zone.z); g.add(base);
     const ring = new THREE.Mesh(new THREE.RingGeometry(5.3, 5.8, 40), glow);
     ring.rotation.x = -Math.PI / 2; ring.position.set(zone.x, 0.42, zone.z); g.add(ring);
-    const topGeo = new THREE.BoxGeometry(3.4, 0.2, 1.7);
-    const legGeo = new THREE.BoxGeometry(0.14, 1.15, 0.14);
-    const chairGeo = new THREE.BoxGeometry(1.1, 0.14, 0.95);
-    const backGeo = new THREE.BoxGeometry(1.1, 0.9, 0.12);
-    const rings = [{ r: 10.5, n: 8 }, { r: 17.5, n: 12 }, { r: 24.5, n: 16 }];
-    for (const rg of rings) {
-      for (let i = 0; i < rg.n; i++) {
-        const a = (i / rg.n) * Math.PI * 2 + rg.r * 0.07;
-        const x = zone.x + Math.cos(a) * rg.r, z = zone.z + Math.sin(a) * rg.r;
-        if (Math.hypot(x - zone.spawnX, z - zone.spawnZ) < 5) continue;
-        const desk = new THREE.Group();
-        desk.position.set(x, 0, z);
-        desk.rotation.y = -a + Math.PI / 2;
-        const top = new THREE.Mesh(topGeo, wood); top.position.y = 1.18; top.castShadow = true; desk.add(top);
-        for (const lx of [-1.45, 1.45]) for (const lz of [-0.65, 0.65]) {
-          const leg = new THREE.Mesh(legGeo, metal); leg.position.set(lx, 0.58, lz); desk.add(leg);
-        }
-        const ch = new THREE.Mesh(chairGeo, wood); ch.position.set(0, 0.52, 1.35); desk.add(ch);
-        const bk = new THREE.Mesh(backGeo, wood); bk.position.set(0, 0.98, 1.82); desk.add(bk);
-        g.add(desk);
-        const dx = Math.cos(desk.rotation.y) * 1.7, dz = -Math.sin(desk.rotation.y) * 1.7;
-        world.obsItems.push({ type: 'deskhall', ax: x - dx, az: z - dz, bx: x + dx, bz: z + dz, r: 0.62, h: 1.35 });
-      }
+    // 桌面上巨大的课本 / 直尺 / 铅笔，作为掩体挡弹与挡射线
+    const addBox = (x, z, w, h, d, mat, ang) => {
+      const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      b.position.set(x, h * 0.5, z);
+      b.rotation.y = ang || 0;
+      b.castShadow = true; b.receiveShadow = true;
+      g.add(b);
+      const ca = Math.cos(b.rotation.y), sa = Math.sin(b.rotation.y);
+      const hx = (Math.abs(ca) * w + Math.abs(sa) * d) * 0.5;
+      const hz = (Math.abs(sa) * w + Math.abs(ca) * d) * 0.5;
+      world.obsItems.push({ type: 'deskhall', ax: x - hx, az: z - hz, bx: x + hx, bz: z + hz, r: 0.45, h: h + 0.2 });
+    };
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 + 0.22;
+      const r = i % 2 ? 16 : 27;
+      const x = zone.x + Math.cos(a) * r, z = zone.z + Math.sin(a) * r;
+      if (Math.hypot(x - zone.spawnX, z - zone.spawnZ) < 6) continue;
+      addBox(x, z, 5.5, 1.5, 3.6, i % 3 === 0 ? paper : wood, -a + 0.6);
     }
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + 0.5;
+      const x = zone.x + Math.cos(a) * 34, z = zone.z + Math.sin(a) * 34;
+      addBox(x, z, 12, 0.5, 1.1, metal, -a);
+    }
+    // 桌沿外围的巨型立柱与黑板，标出外场边界
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
-      const x = zone.x + Math.cos(a) * (zone.r - 1.2), z = zone.z + Math.sin(a) * (zone.r - 1.2);
+      const x = zone.x + Math.cos(a) * (zone.r - 1.5), z = zone.z + Math.sin(a) * (zone.r - 1.5);
       const pillar = new THREE.Mesh(new THREE.BoxGeometry(1.2, 7, 1.2), metal);
       pillar.position.set(x, 3.5, z); g.add(pillar);
-      const bd = new THREE.Mesh(new THREE.BoxGeometry(6.5, 3.2, 0.25), board);
-      bd.position.set(x, 3.4, z); bd.rotation.y = -a + Math.PI / 2; g.add(bd);
     }
     world.deskHall = g;
+    world.deskHalf = half;
   }
 
   async _loadZone(zoneId) {
@@ -3152,17 +3198,26 @@ export class LostMode {
     if (cover && idx > 0) this.P.shield = Math.min(120, (this.P.shield || 0) + 45 * cover);   // 课桌掩护
     if (w.boss) {
       const n = Math.max(1, w.bossCount | 0 || 1);
+      let firstBoss = null;
       for (let k = 0; k < n; k++) {
         const pt = MONSTERS.boss.stationary
           ? { x: this.world.zone.x + (k ? Math.cos(k * 2.1) * 7 : 0), z: this.world.zone.z + (k ? Math.sin(k * 2.1) * 7 : 0) }
           : this._pickSpawnPoint(12, 15);
         const boss = this._spawnEnemy('boss', pt.x, pt.z, { spawnT: 1.25 });
+        if (!firstBoss) firstBoss = boss;
         if (boss && this.world) {
           this.world.vfx.shockwave(boss.x, 0.6, boss.z, 14, 0xe45cff, 0.9, 1);
           this.world.vfx.puff(boss.x, 2.0, boss.z, [0.14, 0.08, 0.2], 14, 3.2, 1.4);
         }
       }
-      if (MONSTERS.boss.stationary && !silent) this._toast('巨大广播器：普通伤害刮痧 · 打金色共鸣核心 / 站反相共鸣圈', 2800);
+      if (firstBoss && (this.world.zone.bossArena || this._mode().bossDuel)) this._setupBossArena(firstBoss);
+      if (firstBoss && this.arena) {
+        ui.waveLabel.textContent = '直面 · 巨大广播器';
+        if (this.ui.bossRowName) this.ui.bossRowName.textContent = '巨大广播器';
+        if (this.ui.bossRowSub) this.ui.bossRowSub.textContent = '躲激光/切割 · 浓雾拆装置 · 音波拆电线';
+      } else if (MONSTERS.boss.stationary && !silent) {
+        this._toast('巨大广播器：普通伤害刮痧 · 打金色共鸣核心 / 站反相共鸣圈', 2800);
+      }
       if (this.G.boss) {
         ui.bossWrap.style.display = 'block';
         ui.bossWrap.classList.remove('is-enraged');
@@ -3361,6 +3416,382 @@ export class LostMode {
     this._inReson = false;
   }
 
+  // ---------------------------------------------------------------------------
+  // 课桌大厅 Boss 战：锁定激光 / 10m 浓雾与黑暗装置 / 切割场地 /
+  // 20s 持久音波与外露电线 / 1% 血吞入腹中打最终核心
+  // ---------------------------------------------------------------------------
+  _clearBossArena() {
+    const a = this.arena;
+    if (!a) return;
+    if (this.world && this.world.scene) {
+      if (a.fogBase) this.world.scene.fog = a.fogBase;
+      if (a.group && a.group.parent) a.group.parent.remove(a.group);
+      if (this.world.deskHall) this.world.deskHall.visible = true;
+    }
+    if (a.veil && a.veil.parent) a.veil.parent.remove(a.veil);
+    this.arena = null;
+  }
+
+  _setupBossArena(boss) {
+    this._clearBossArena();
+    const w = this.world;
+    if (!w) return;
+    const g = new THREE.Group();
+    g.name = 'lost-boss-arena';
+    w.scene.add(g);
+    this.arena = {
+      group: g, fogBase: w.scene.fog, boss, phase: 'outer',
+      fogT: 0, fogCd: 15, laserCd: 5, cutCd: 13, cutT: 0, cuts: [],
+      sonicCd: 22, sonicT: 0, pushX: 0, pushZ: 0,
+      devices: [], wires: [], core: null,
+      swallowT: 0, bellySpawnT: 1.5, orbCd: 4.2, summonCd: 8,
+      veil: null, bellyGroup: null,
+    };
+    this._toast('巨大广播器 · 外壳刮痧，注意锁定激光与场地切割', 2600);
+  }
+
+  _arenaTargets() {
+    const a = this.arena;
+    if (!a) return [];
+    if (a.phase === 'belly') return a.core && !a.core.dead ? [a.core] : [];
+    if (a.phase !== 'outer') return [];
+    return a.devices.filter((d) => !d.dead).concat(a.wires.filter((w) => !w.dead));
+  }
+
+  _applyArenaFog(a) {
+    if (!a || a.phase !== 'outer' || !this.world) return;
+    const left = a.devices.filter((d) => !d.dead).length;
+    if (a.fogT > 0) {
+      const far = Math.min(30, 10 + (4 - left) * 5.5);
+      this.world.scene.fog = new THREE.Fog(0x05060c, 1.2, far);
+    } else {
+      this.world.scene.fog = a.fogBase;
+    }
+  }
+
+  _clearDevices(a) {
+    for (const d of a.devices) if (d.mesh && d.mesh.parent) d.mesh.parent.remove(d.mesh);
+    a.devices = [];
+    this._applyArenaFog(a);
+  }
+  _clearWires(a) {
+    for (const w of a.wires) if (w.mesh && w.mesh.parent) w.mesh.parent.remove(w.mesh);
+    a.wires = [];
+  }
+  _clearCuts(a) {
+    for (const c of a.cuts) if (c.mesh && c.mesh.parent) c.mesh.parent.remove(c.mesh);
+    a.cuts = [];
+    a.cutT = 0;
+  }
+
+  _startDarkFog(a) {
+    const w = this.world, z = w.zone;
+    a.fogT = 22;
+    this._clearDevices(a);
+    for (let i = 0; i < 4; i++) {
+      const ang = (i / 4) * Math.PI * 2 + 0.62;
+      const dist = 18 + (i % 2) * 8;
+      const x = z.x + Math.cos(ang) * dist, zz = z.z + Math.sin(ang) * dist;
+      const mesh = new THREE.Group();
+      const ob = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 1.05, 3.4, 8),
+        new THREE.MeshStandardMaterial({ color: 0x1a1428, emissive: 0x4b1c7a, emissiveIntensity: 0.8, roughness: 0.5 }));
+      ob.position.y = 1.7;
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(1.25, 0.09, 8, 24),
+        new THREE.MeshBasicMaterial({ color: 0xc06bff, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending }));
+      ring.rotation.x = Math.PI / 2; ring.position.y = 0.55;
+      mesh.add(ob, ring);
+      mesh.position.set(x, 0, zz);
+      a.group.add(mesh);
+      a.devices.push({ x, z: zz, y: 1.7, r: 1.2, hp: 110, maxHp: 110, mesh, ring, dead: false });
+    }
+    this._applyArenaFog(a);
+    this._toast('噬光浓雾 · 可见度 10m，前往桌面四角击碎黑暗装置', 3000);
+    sfx('warn');
+  }
+
+  _makeCutRect(a, x, z, w, d) {
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, d),
+      new THREE.MeshBasicMaterial({ color: 0xff3f7a, transparent: true, opacity: 0.08, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false }));
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set(x, 0.04, z);
+    a.group.add(mesh);
+    return { x, z, w, d, mesh, warn: 1.2 };
+  }
+
+  _startCut(a) {
+    const z = this.world.zone, half = this.world.deskHalf || Math.max(20, z.r - 8);
+    this._clearCuts(a);
+    a.cutT = 10.5;
+    const len = half - 7;
+    for (const s of [-16, 16]) {
+      for (const side of [-1, 1]) {
+        a.cuts.push(this._makeCutRect(a, z.x + side * (len * 0.5 + 4), z.z + s, len, 2.4));
+        a.cuts.push(this._makeCutRect(a, z.x + s, z.z + side * (len * 0.5 + 4), 2.4, len));
+      }
+    }
+    this._toast('场地切割 · 避开赤红声刃裂隙（可从中央桥口穿过）', 2400);
+    sfx('warn');
+  }
+
+  _inCut(a, x, z) {
+    if (!a || a.cutT <= 0) return false;
+    for (const c of a.cuts) {
+      if (c.warn > 0) continue;
+      if (Math.abs(x - c.x) <= c.w * 0.5 && Math.abs(z - c.z) <= c.d * 0.5) return true;
+    }
+    return false;
+  }
+
+  _startLaserLock(a) {
+    const P = this.P, w = this.world;
+    const tx = P.pos.x, tz = P.pos.z;
+    w.vfx.spawnMark(tx, tz, 1.5, 2.9, 0x56ffc8);
+    const glow = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 32, 10),
+      new THREE.MeshBasicMaterial({ color: 0x56ffc8, transparent: true, opacity: 0.32, blending: THREE.AdditiveBlending, depthWrite: false }));
+    glow.position.set(tx, 16, tz);
+    a.group.add(glow);
+    this._delayed.push({ kind: 'bossLaser', t: 1.5, x: tx, z: tz, r: 2.9, dmg: 22, glow });
+    sfx('warn');
+  }
+
+  _startSonic(a, boss) {
+    a.sonicT = 20;
+    this._clearWires(a);
+    for (let i = 0; i < 3; i++) {
+      const ang = (i / 3) * Math.PI * 2 + 0.45;
+      const x = boss.x + Math.cos(ang) * (boss.radius + 2.6);
+      const zz = boss.z + Math.sin(ang) * (boss.radius + 2.6);
+      const mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 3.6, 8),
+        new THREE.MeshBasicMaterial({ color: 0xffd34a, transparent: true, opacity: 0.95 }));
+      mesh.position.set(x, 2.4, zz);
+      mesh.rotation.z = Math.cos(ang) * 0.35;
+      a.group.add(mesh);
+      a.wires.push({ x, z: zz, y: 2.4, r: 1.1, hp: 130, maxHp: 130, mesh, dead: false });
+    }
+    this._toast('持久音波 20s · 持续推离！打碎三根外露电线令其瘫痪', 3200);
+    sfx('boss');
+  }
+
+  _paralyzeBoss(a, boss) {
+    a.sonicT = 0; a.pushX = 0; a.pushZ = 0;
+    this._clearWires(a);
+    boss.paralyzeT = 4.2;
+    const cut = boss.maxHp * 0.20;
+    boss.hp = Math.max(boss.maxHp * 0.01, boss.hp - cut);
+    this.G.dmgDealt += cut;
+    this._updateBossBar();
+    G.shake = Math.max(G.shake, 0.85);
+    this._toast('电线全断 · 广播器瘫痪！扣除 20% 生命', 2600);
+    sfx('crit');
+  }
+
+  _hitArenaTarget(a, t, dmg, crit, hx, hy, hz) {
+    const w = this.world, G = this.G;
+    t.hp -= dmg;
+    this._spawnDamageNumber(hx, hy, hz, Math.round(dmg), crit ? 'crit' : '');
+    if (w) w.vfx.burst(hx, hy, hz, t === a.core ? [1, 0.35, 0.5] : [0.8, 0.55, 1], crit ? 9 : 4, 4, 0.36, 0.28);
+    sfx(crit ? 'crit' : 'hit');
+    if (t.hp > 0) return;
+    t.dead = true;
+    if (t.mesh && t.mesh.parent) t.mesh.parent.remove(t.mesh);
+    if (a.core === t) { this._breakBellyCore(a); return; }
+    if (a.devices.includes(t)) {
+      this._applyArenaFog(a);
+      if (w) w.vfx.shockwave(t.x, 0.4, t.z, 5, 0xc06bff, 0.5, 0.4);
+      if (a.devices.every((d) => d.dead)) {
+        a.fogT = 0;
+        this._applyArenaFog(a);
+        this._toast('黑暗装置全破 · 浓雾散去，广播器受创', 2400);
+        if (a.boss && !a.boss.dead) {
+          const hit = a.boss.maxHp * 0.06;
+          a.boss.hp = Math.max(a.boss.maxHp * 0.01, a.boss.hp - hit);
+          G.dmgDealt += hit;
+          this._updateBossBar();
+        }
+      } else {
+        this._toast('黑暗装置破除 · 视野恢复一截', 1400);
+      }
+      return;
+    }
+    if (a.wires.includes(t)) {
+      if (w) w.vfx.shockwave(t.x, 1.0, t.z, 4, 0xffd34a, 0.45, 0.35);
+      if (a.wires.every((x) => x.dead)) this._paralyzeBoss(a, a.boss);
+      else this._toast('电线断裂 ' + a.wires.filter((x) => x.dead).length + '/3', 1200);
+    }
+  }
+
+  _startSwallow(a, boss) {
+    a.phase = 'swallow';
+    a.swallowT = 3.2;
+    a.sonicT = 0; a.fogT = 0;
+    a.pushX = a.pushZ = 0;
+    this._clearDevices(a); this._clearWires(a); this._clearCuts(a);
+    this._applyArenaFog(a);
+    a.veil = h('div', '', 'position:absolute;inset:0;background:radial-gradient(circle,rgba(32,4,20,.12),rgba(5,2,8,.94));opacity:0;pointer-events:none;');
+    this.ui.hud.appendChild(a.veil);
+    this._toast('广播器张开巨口，将你吸进了腹中……', 2800);
+    sfx('boss');
+  }
+
+  _enterBelly(a, boss) {
+    const w = this.world, z = w.zone, P = this.P;
+    a.phase = 'belly';
+    if (w.deskHall) w.deskHall.visible = false;
+    boss.root.visible = false;
+    if (boss.coreMesh) boss.coreMesh.visible = false;
+    w.scene.fog = new THREE.Fog(0x16040c, 2, 34);
+    const belly = new THREE.Group();
+    const wall = new THREE.Mesh(new THREE.SphereGeometry(34, 24, 16),
+      new THREE.MeshBasicMaterial({ color: 0x2d0818, side: THREE.BackSide }));
+    const floorM = new THREE.Mesh(new THREE.CircleGeometry(34, 40),
+      new THREE.MeshStandardMaterial({ color: 0x3a0d1c, roughness: 0.9 }));
+    floorM.rotation.x = -Math.PI / 2;
+    const coreMesh = new THREE.Group();
+    const orb = new THREE.Mesh(new THREE.IcosahedronGeometry(2.5, 1),
+      new THREE.MeshBasicMaterial({ color: 0xff4a7a }));
+    const halo = new THREE.Mesh(new THREE.TorusGeometry(3.5, 0.18, 10, 32),
+      new THREE.MeshBasicMaterial({ color: 0xffc93c }));
+    coreMesh.add(orb, halo);
+    coreMesh.position.set(z.x, 3.0, z.z);
+    belly.add(wall, floorM, coreMesh);
+    a.group.add(belly);
+    a.bellyGroup = belly;
+    const hp = Math.round(4800 * this._mode().bossHp * this._dynHp());
+    a.core = { x: z.x, z: z.z, y: 3.0, r: 2.8, hp, maxHp: hp, mesh: coreMesh, orb, halo, dead: false };
+    P.pos.x = z.x + 20; P.pos.z = z.z; P.pos.y = 1.3;
+    if (this.ui.bossRowName) this.ui.bossRowName.textContent = '广播器腹中核心';
+    if (this.ui.bossRowSub) this.ui.bossRowSub.textContent = '拆核心 · 四周持续刷怪';
+    this._toast('腹中核心暴露 · 四周刷怪，拆除核心即胜', 3000);
+    sfx('boss');
+  }
+
+  _breakBellyCore(a) {
+    const c = a.core, w = this.world;
+    if (c && c.mesh && c.mesh.parent) c.mesh.parent.remove(c.mesh);
+    if (w) {
+      w.vfx.shockwave(c.x, 1.2, c.z, 24, 0xff4a7a, 1.1, 1);
+      w.vfx.burst(c.x, 3, c.z, [1, 0.35, 0.5], 40, 10, 1.1, 0.9);
+    }
+    this.G.shake = 0.9;
+    if (a.veil && a.veil.parent) a.veil.parent.remove(a.veil);
+    this.ui.bossWrap.style.display = 'none';
+    this._toast('腹中核心已拆除 · 广播器停止', 2600);
+    musicMode('calm');
+    this.state = STATE.ENDING;
+    this.G.endTimer = 1.2;
+    this.mouseFire = false; this.touchFire = false;
+  }
+
+  _updateBossArena(dt, e) {
+    const a = this.arena, G = this.G, P = this.P, w = this.world;
+    if (!a || a.boss !== e || !w) return;
+    e.coreA += dt * 0.55;
+    if (e.coreMesh) {
+      const cx = e.x + Math.cos(e.coreA) * (e.radius * 0.92);
+      const cz = e.z + Math.sin(e.coreA) * (e.radius * 0.92);
+      e.coreMesh.position.set(cx, 2.6, cz);
+    }
+    if (a.phase === 'swallow') {
+      a.swallowT -= dt;
+      const dx = e.x - P.pos.x, dz = e.z - P.pos.z;
+      const k = Math.min(1, dt * 2.2);
+      P.pos.x += dx * k; P.pos.z += dz * k;
+      if (a.veil) a.veil.style.opacity = String(Math.min(0.95, Math.max(0, (3.2 - a.swallowT) / 2.6)));
+      G.shake = Math.max(G.shake, 0.35);
+      if (a.swallowT <= 0) this._enterBelly(a, e);
+      return;
+    }
+    if (a.phase === 'belly') {
+      const c = a.core;
+      if (!c || c.dead) return;
+      this.ui.bossFill.style.width = (100 * Math.max(0, c.hp) / c.maxHp).toFixed(2) + '%';
+      c.mesh.rotation.y += dt * 0.9;
+      c.halo.rotation.z += dt * 1.6;
+      c.orb.scale.setScalar(1 + Math.sin(G.time * 6) * 0.12);
+      a.bellySpawnT -= dt;
+      if (a.bellySpawnT <= 0 && this.enemies.length < 14) {
+        a.bellySpawnT = 3.2;
+        const z = w.zone;
+        for (let k = 0; k < 3; k++) {
+          const ang = Math.random() * Math.PI * 2, d = rand(13, 22);
+          const [sx, sz] = this._clampToZone(z.x + Math.cos(ang) * d, z.z + Math.sin(ang) * d, 2.5);
+          this._spawnEnemy(['wisp', 'broom', 'eraser', 'bomber'][(Math.random() * 4) | 0], sx, sz, { spawnT: 0.7 });
+        }
+      }
+      return;
+    }
+    // 1% 血阈值：转入吞噬动画，不再直接击杀
+    if (e.hp <= e.maxHp * 0.01) {
+      e.hp = e.maxHp * 0.01;
+      this._updateBossBar();
+      this._startSwallow(a, e);
+      return;
+    }
+    const enraged = e.hp < e.maxHp * 0.70;
+    if (enraged && !e.enraged) {
+      e.enraged = true;
+      this.ui.bossWrap.classList.add('is-enraged');
+      this._toast('巨大广播器进入过载暴走', 1800);
+      G.shake = Math.max(G.shake, 0.5);
+    }
+    for (const d of a.devices) if (!d.dead && d.ring) d.ring.rotation.z += dt * 1.5;
+    if (a.fogT > 0) {
+      a.fogT -= dt;
+      if (a.fogT <= 0) { this._clearDevices(a); this._applyArenaFog(a); }
+    }
+    if (a.cutT > 0) {
+      a.cutT -= dt;
+      for (const c of a.cuts) {
+        if (c.warn > 0) { c.warn -= dt; c.mesh.material.opacity = 0.08 + 0.22 * Math.sin(G.time * 18); }
+        else c.mesh.material.opacity = 0.42 + 0.16 * Math.sin(G.time * 9 + c.x);
+      }
+      if (a.cutT <= 0) this._clearCuts(a);
+    }
+    if (a.sonicT > 0) {
+      a.sonicT -= dt;
+      const dx = P.pos.x - e.x, dz = P.pos.z - e.z, dl = Math.hypot(dx, dz) || 1;
+      a.pushX = (dx / dl) * 5.2;
+      a.pushZ = (dz / dl) * 5.2;
+      if (a.sonicT <= 0) { a.sonicT = 0; a.pushX = a.pushZ = 0; this._clearWires(a); }
+    }
+    if (e.paralyzeT > 0) { e.paralyzeT -= dt; return; }
+    // 锁定天降激光
+    a.laserCd -= dt;
+    if (a.laserCd <= 0) { this._startLaserLock(a); a.laserCd = enraged ? 5.2 : 7.2; }
+    // 噬光浓雾 + 黑暗装置
+    a.fogCd -= dt;
+    if (a.fogCd <= 0 && a.fogT <= 0) { this._startDarkFog(a); a.fogCd = enraged ? 22 : 26; }
+    // 切割场地
+    a.cutCd -= dt;
+    if (a.cutCd <= 0 && a.cutT <= 0) { this._startCut(a); a.cutCd = enraged ? 15 : 18; }
+    // 20s 持久音波 + 外露电线
+    a.sonicCd -= dt;
+    if (a.sonicCd <= 0 && a.sonicT <= 0) { this._startSonic(a, e); a.sonicCd = enraged ? 26 : 32; }
+    // 低频环形音波弹
+    a.orbCd -= dt;
+    if (a.orbCd <= 0) {
+      const n = enraged ? 14 : 10, spd = enraged ? 10 : 8.5, baseA = Math.random() * Math.PI * 2;
+      for (let k = 0; k < n; k++) {
+        const ang = baseA + (k / n) * Math.PI * 2;
+        this._fireEnemyProj(e.x, 1.2, e.z, Math.cos(ang) * spd, 0, Math.sin(ang) * spd, 0xe45cff, enraged ? 10 : 8);
+      }
+      w.vfx.shockwave(e.x, 1.0, e.z, 5.5, 0xe45cff, 0.45, 0.9);
+      a.orbCd = enraged ? 3.6 : 4.8;
+    }
+    // 外圈怪群：从课桌外场涌上桌面
+    a.summonCd -= dt;
+    if (a.summonCd <= 0) {
+      const z = w.zone, n = enraged ? 4 : 3;
+      for (let k = 0; k < n; k++) {
+        const ang = Math.random() * Math.PI * 2, d = rand(z.r - 8, z.r - 2.5);
+        const [sx, sz] = this._clampToZone(z.x + Math.cos(ang) * d, z.z + Math.sin(ang) * d, 2.5);
+        this._spawnEnemy(['desk', 'broom', 'eraser', 'bomber'][(Math.random() * 4) | 0], sx, sz, { spawnT: 0.8 });
+        w.vfx.puff(sx, 0.5, sz, [0.16, 0.22, 0.3], 3, 1.0, 0.6);
+      }
+      a.summonCd = enraged ? 8.5 : 11;
+    }
+  }
+
   _spawnEnemy(type, x, z, opts = {}) {
     const def0 = MONSTERS[type];
     if (!def0 || !this.world) return null;
@@ -3485,6 +3916,7 @@ export class LostMode {
     const hits = [];
     for (const e of this.enemies) {
       if (e.dead) continue;
+      if (this.arena && this.arena.phase !== 'outer' && e === this.arena.boss) continue;
       const ey = e.def.boss ? 4.1 : (e.def.hover > 0 ? e.def.hover : 1.0);
       const vx = e.x - origin.x, vy = ey - origin.y, vz = e.z - origin.z;
       const t = vx * dir.x + vy * dir.y + vz * dir.z;
@@ -3498,6 +3930,24 @@ export class LostMode {
     const used = new Set();
     let lastT = -1;
     let lastCrit = false;
+    // Boss 机制目标（黑暗装置 / 外露电线 / 腹中核心）：按射线优先命中
+    let nearAt = null, nearAtT = Infinity;
+    for (const t of this._arenaTargets()) {
+      const vx = t.x - origin.x, vy = t.y - origin.y, vz = t.z - origin.z;
+      const ct = vx * dir.x + vy * dir.y + vz * dir.z;
+      if (ct < 0.3 || ct > PLAYER_DEF.range || ct >= obsT) continue;
+      const d2 = vx * vx + vy * vy + vz * vz - ct * ct;
+      if (d2 <= (t.r + 0.35) * (t.r + 0.35) && ct < nearAtT) { nearAt = t; nearAtT = ct; }
+    }
+    if (nearAt && (!hits.length || nearAtT < hits[0].t)) {
+      const crit = Math.random() < P.critChance;
+      let dmg = PLAYER_DEF.damage * P.damageMul * extraMul * (crit ? P.critMult : 1);
+      if (this.arena && nearAt === this.arena.core) dmg *= 2.2;
+      const hx = origin.x + dir.x * nearAtT, hy = origin.y + dir.y * nearAtT, hz = origin.z + dir.z * nearAtT;
+      this._hitArenaTarget(this.arena, nearAt, dmg, crit, hx, hy, hz);
+      lastT = nearAtT; lastCrit = crit;
+      hits.length = 0;
+    }
     for (const h of hits) {
       if (used.size >= maxHits) break;
       if (used.has(h.e)) continue;
@@ -5369,6 +5819,25 @@ export class LostMode {
             this._applyDamage(e, d.dmg * (e.def.boss ? 0.75 : 1), false, e.x, e.def.hover > 0 ? e.def.hover : 1.0, e.z);
           }
         }
+      } else if (d.kind === 'bossLaser') {
+        // 锁定后的天降声光激光：预警结束落柱，走出锁定点即可躲开
+        if (d.glow && d.glow.parent) d.glow.parent.remove(d.glow);
+        const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.4, 32, 14),
+          new THREE.MeshBasicMaterial({ color: 0x7dffe0, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false }));
+        beam.position.set(d.x, 16, d.z);
+        w.scene.add(beam);
+        this._delayed.push({ kind: 'bossLaserEnd', t: 0.35, beam });
+        w.vfx.shockwave(d.x, 0.3, d.z, d.r * 1.4, 0x56ffc8, 0.5, 0.35);
+        w.vfx.burst(d.x, 1.0, d.z, [0.45, 1, 0.85], 20, 8, 0.55, 0.45);
+        G.shake = Math.max(G.shake, 0.45);
+        sfx('boss');
+        const pd = Math.hypot(P.pos.x - d.x, P.pos.z - d.z);
+        if (pd <= d.r) {
+          const inv = 1 / (pd || 1);
+          this._hurtPlayer(d.dmg, (P.pos.x - d.x) * inv, (P.pos.z - d.z) * inv);
+        }
+      } else if (d.kind === 'bossLaserEnd') {
+        if (d.beam && d.beam.parent) d.beam.parent.remove(d.beam);
       } else if (d.kind === 'bossCross') {
         // Boss 十字声波：以预警点为中心的横竖两条宽光带，横向/纵向走位躲开
         const dx = Math.abs(P.pos.x - d.x), dz = Math.abs(P.pos.z - d.z);
@@ -5628,6 +6097,9 @@ export class LostMode {
         moving = false;
       } else if (def.boss) {
         if (!spawning) {
+          if (this.arena && this.arena.boss === e) {
+            this._updateBossArena(dt, e);
+          } else {
           // 巨大广播器：固定在场地中央不动，玩家绕塔走位打旋转核心
           if (def.stationary) {
             const minD = e.radius + 1.5;
@@ -5840,6 +6312,7 @@ export class LostMode {
                 this._fireEnemyProj(e.x, 1.75, e.z, Math.cos(a) * 15, 0, Math.sin(a) * 15, 0x56ffc8, e.enraged ? 11 : 8);
               }
             }
+          }
           }
         }
       } else if (def.ranged) {
@@ -6292,13 +6765,22 @@ export class LostMode {
     const len = Math.hypot(f, st);
     if (len > 1) { f /= len; st /= len; }
     const sprint = keys.has(K.sprint) || (K.sprint !== 'ShiftRight' && keys.has('ShiftRight'));
-    const sp = P.speed * (sprint ? PLAYER_DEF.sprint : 1);
+    const inCut = this.arena && this.arena.cutT > 0 && this._inCut(this.arena, P.pos.x, P.pos.z);
+    const sp = P.speed * (sprint ? PLAYER_DEF.sprint : 1) * (inCut ? 0.65 : 1);
     const sinY = Math.sin(P.yaw), cosY = Math.cos(P.yaw);
     const dvx = (f * -sinY + st * cosY) * sp;
     const dvz = (f * -cosY + st * -sinY) * sp;
     const acc = 1 - Math.exp(-(P.grounded ? 15 : 4.5) * dt);
     P.pos.vx += (dvx - P.pos.vx) * acc;
     P.pos.vz += (dvz - P.pos.vz) * acc;
+    if (this.arena && this.arena.pushX) {
+      P.pos.vx += this.arena.pushX * dt;
+      P.pos.vz += this.arena.pushZ * dt;
+    }
+    if (inCut) {
+      P._cutTick = (P._cutTick || 0) + dt;
+      if (P._cutTick >= 0.55) { P._cutTick = 0; this._hurtPlayer(6, 0, 0); }
+    } else P._cutTick = 0;
     if (this.wantJump) {
       this.wantJump = false;
       if (P.grounded) { P.pos.vy = PLAYER_DEF.jumpV; P.grounded = false; }
@@ -7302,6 +7784,7 @@ export class LostMode {
   }
 
   _clearEntities() {
+    this._clearBossArena();
     while (this.enemies.length) {
       const e = this.enemies.pop();
       e.root.visible = false;
@@ -7442,7 +7925,10 @@ export class LostMode {
       cam.rotation.set(0, 0, 0);
       cam.updateMatrixWorld();
     }
-    this._startWave(0, !!silent);
+    // Boss 直入模式 / 课桌大厅：跳过全部普通波次，开局直面巨大广播器
+    const directBoss = !!(this._mode().bossDuel || (this.world && this.world.zone.bossArena));
+    if (directBoss && !silent) this._toast('直面巨大广播器 · 无需清波', 2200);
+    this._startWave(directBoss ? WAVES.length - 1 : 0, !!silent);
   }
 
   // ---------------------------------------------------------------------------
