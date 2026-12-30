@@ -119,6 +119,7 @@ const TOUCH_SLOTS = [
 ];
 // 触屏控件尺寸倍率范围（浮点，滑块步进 0.05）
 const SIZE_MIN = 0.7, SIZE_MAX = 1.6, SIZE_STEP = 0.05;
+const OPENING_PICKS = 15; // 开局连续三选一构筑次数
 const KEY_LABEL = (code) => {
   if (!code) return '未设置';
   if (code.startsWith('Key')) return code.slice(3);
@@ -2568,9 +2569,11 @@ export class LostMode {
     const metal = new THREE.MeshStandardMaterial({ color: 0x414856, roughness: 0.65, metalness: 0.5 });
     const paper = new THREE.MeshStandardMaterial({ color: 0xd9d2bd, roughness: 0.95 });
     const glow = new THREE.MeshBasicMaterial({ color: 0xffc93c, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false });
+    // 拉开各层高度，避免与全局地面(y=0)或桌面顶面(y=0)共面 z-fighting 闪烁
+    if (world.ground) world.ground.position.y = -0.32;
     // 外场地面（怪群在外围环带聚集）
     const outer = new THREE.Mesh(new THREE.CircleGeometry(zone.r + 3, 64), floorMat);
-    outer.rotation.x = -Math.PI / 2; outer.position.set(zone.x, -0.12, zone.z);
+    outer.rotation.x = -Math.PI / 2; outer.position.set(zone.x, -0.20, zone.z);
     outer.receiveShadow = true;
     g.add(outer);
     // 超巨型课桌桌面：88×88 平面，桌沿包金属边
@@ -2594,11 +2597,11 @@ export class LostMode {
       const t2 = new THREE.Mesh(new THREE.BoxGeometry(len, 0.01, 0.1), tickMat);
       t2.position.set(zone.x - half + 1.6, 0.01, zone.z + i * 2); g.add(t2);
     }
-    // 中央广播器基座
+    // 中央广播器基座：底面嵌进桌面 0.04，避免与桌面顶面 y=0 共面闪烁
     const base = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 5.8, 0.4, 32), metal);
-    base.position.set(zone.x, 0.2, zone.z); g.add(base);
+    base.position.set(zone.x, 0.16, zone.z); g.add(base);
     const ring = new THREE.Mesh(new THREE.RingGeometry(5.3, 5.8, 40), glow);
-    ring.rotation.x = -Math.PI / 2; ring.position.set(zone.x, 0.42, zone.z); g.add(ring);
+    ring.rotation.x = -Math.PI / 2; ring.position.set(zone.x, 0.38, zone.z); g.add(ring);
     // 桌面上巨大的课本 / 直尺 / 铅笔，作为掩体挡弹与挡射线
     const addBox = (x, z, w, h, d, mat, ang) => {
       const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
@@ -2659,7 +2662,7 @@ export class LostMode {
         zone, scene, camera, design, lights: null, timeSky: null, fogWall: null, vfx: null,
         colliders: [], weapon: null, sunOffset: new THREE.Vector3(),
         shadowDirty: true, lastShadowX: NaN, lastShadowZ: NaN,
-        obstacles: null, obsItems: [], holo: null,
+        obstacles: null, obsItems: [], holo: null, ground: null,
       };
       this.world = world;
       world.timeSky = createTimeSky(scene, renderer, {
@@ -2669,6 +2672,7 @@ export class LostMode {
 
       this._setProgress(0.06, '正在铺开迷雾…');
       const roots = buildScenery(scene);
+      world.ground = roots[0] || null;
       enableDynamicLighting(scene);
       const lights = createLights();
       world.lights = lights;
@@ -3058,7 +3062,13 @@ export class LostMode {
     initMusic(audioBus());
     musicStart('calm');
     if (this.world.weapon && this.world.weapon.play) this.world.weapon.play('Equip', 0.04);
-    if (!skipReset) this._writeSave('auto', true);
+    if (!skipReset) {
+      // 开局先连续 15 轮三选一构筑，选满再正式开打（Boss 直入模式同样生效）
+      this._openingLeft = OPENING_PICKS;
+      this._openLevelUp();
+      this._writeSave('auto', true);
+      return;
+    }
     if (!this.isCoarse) this._lockPointer();
   }
 
@@ -7250,7 +7260,9 @@ export class LostMode {
     this.mouseFire = false; this.touchFire = false;
     this.keys.clear();
     if (document.pointerLockElement) document.exitPointerLock();
-    this.ui.luTitle.textContent = '升级 · Lv.' + P.level;
+    this.ui.luTitle.textContent = (this._openingLeft > 0)
+      ? ('开局构筑 · ' + (OPENING_PICKS - this._openingLeft + 1) + ' / ' + OPENING_PICKS)
+      : ('升级 · Lv.' + P.level);
     this._rollLevelUp();
     this._showLayer('levelup');
     sfx('levelup');
@@ -7395,6 +7407,12 @@ export class LostMode {
     this._luChoices = [];
     this._updateHpHud();
     this._updateXpHud();
+    if (this._openingLeft > 0) {
+      this._openingLeft--;
+      if (this._openingLeft > 0) { this._openLevelUp(); return; }
+      this._writeSave('auto', true);
+      this._toast('开局构筑完成 · 进入失落地带', 1800);
+    }
     if (P.xp >= P.xpNeed) {
       P.xp -= P.xpNeed;
       P.level++;
@@ -7868,6 +7886,7 @@ export class LostMode {
 
   _resetRun(silent) {
     const G = this.G, P = this.P, ui = this.ui, c = this.hudCache;
+    this._openingLeft = 0;
     this._inReson = false; P.shotCounter = 0;
     this._clearEntities();
     if (this.world && this.world.vfx) this.world.vfx.flush();
