@@ -2203,13 +2203,13 @@ export class LostMode {
     rp.weapon = m.w || 'chalk';
     rp.lastT = performance.now();
     if (rp.model) {
-      rp.model.position.set(rp.x, rp.y - PLAYER_DEF.eye, rp.z);
+      rp.model.position.set(rp.x, rp.y - PLAYER_DEF.radius, rp.z);
       rp.model.rotation.y = rp.yaw;
     }
     // 开火：按客机视角在主机权威世界里做 hitscan
     if (m.f && (m.seq || 0) > rp.seq && this.world) {
       rp.seq = m.seq || 0;
-      const eye = this._v1.set(rp.x, rp.y, rp.z);
+      const eye = this._v1.set(rp.x, rp.y + PLAYER_DEF.eye, rp.z);
       const sy = Math.sin(rp.yaw), cy = Math.cos(rp.yaw), sp = Math.sin(rp.pitch), cp = Math.cos(rp.pitch);
       const dir = this._v2.set(-sy * cp, sp, -cy * cp).normalize();
       const hit = this._castHitscan(eye, dir, null, { dmgMul: rp.dmgMul, source: cid, silent: true });
@@ -2429,7 +2429,7 @@ export class LostMode {
       if (rp && rp.model) {
         rp.x = a[1]; rp.y = a[2]; rp.z = a[3]; rp.yaw = a[4]; rp.pitch = a[5];
         rp.hp = a[6]; rp.maxHp = a[7];
-        rp.model.position.set(rp.x, rp.y - PLAYER_DEF.eye, rp.z);
+        rp.model.position.set(rp.x, rp.y - PLAYER_DEF.radius, rp.z);
         rp.model.rotation.y = rp.yaw;
       }
     }
