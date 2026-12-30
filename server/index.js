@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { initAuth } from './auth.js';
+import { initLostSave } from './lostsave.js';
 
 const PORT = 9000; // 服务监听端口
 const SNAPSHOT_INTERVAL = 50; // 快照广播间隔（毫秒），对应 20Hz
@@ -58,6 +59,8 @@ const httpServer = http.createServer(async (req, res) => {
 
   // 账号相关接口（注册/登录/资料/登出）：已处理则返回
   if (await auth.handleRequest(req, res, url)) return;
+  // 落失肉鸽按账号云端存档（/api/lostsave）
+  if (await lostSave.handleRequest(req, res, url)) return;
 
   // 静态资源：/assets/<file> 从 data/assets 返回（含上传的 GLB 模型）
   if (req.method === 'GET' && url.pathname.startsWith('/assets/')) {
@@ -216,6 +219,7 @@ function broadcast(msg) {
 const AUTH_DB = path.join(DATA_DIR, 'accounts.db');
 // 账号系统（SQLite，schema 由 auth.js 启动时自建），不碰地图/素材文件
 const auth = initAuth(AUTH_DB);
+const lostSave = initLostSave(AUTH_DB);
 
 // 体型倍率白名单钳制：只接受 0.3~2.5 的有限数值，其它一律按 1（正常）处理，避免脏值影响其他客户端渲染
 function clampSize(v) {

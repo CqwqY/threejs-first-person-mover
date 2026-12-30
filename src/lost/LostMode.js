@@ -1662,19 +1662,97 @@ export class LostMode {
   }
 
   // ---------------------------------------------------------------------------
-  // 记录（localStorage）
+  // 记录（按账号云端存档 /本地缓存）
   // ---------------------------------------------------------------------------
-  // ---- 本地进度存档：自动槽 + 两个手动槽，可随时从该波次继续玩 ----
+  // ---- 账号进度存档：自动槽 + 两个手动槽，按 user_id 同步到云端，本地仅作缓存 ----
   _profileId() {
     const p = this.game && this.game._profile;
     return (p && (p.username || p.nickname)) || 'guest';
   }
-  _saveKey(slot) { return 'fp_lost_save__' + this._profileId() + '__' + slot; }
+  _saveKey(slot) {
+    const p = this.game && this.game._profile;
+    const id = p && p.userId ? ('u' + p.userId) : this._profileId();
+    return 'fp_lost_save__' + id + '__' + slot;
+  }
+  _legacySaveKey(slot) { return 'fp_lost_save__' + this._profileId() + '__' + slot; }
+  _cloudSaveReady() { return !!(API_BASE && this.game && this.game._token && this.game._profile && this.game._profile.userId); }
+  _validSave(d) { return !!(d && d.v === 1 && d.zoneId && Number.isFinite(d.waveIdx)); }
   _readSave(slot) {
     try {
       const d = JSON.parse(localStorage.getItem(this._saveKey(slot)) || 'null');
-      return d && d.v === 1 && d.zoneId && Number.isFinite(d.waveIdx) ? d : null;
+      if (this._validSave(d)) return d;
+      // 老版本按昵称存的本地档：首次读取时迁移到按账号 id 的键
+      const old = JSON.parse(localStorage.getItem(this._legacySaveKey(slot)) || 'null');
+      if (this._validSave(old)) {
+        localStorage.setItem(this._saveKey(slot), JSON.stringify(old));
+        return old;
+      }
+      return null;
     } catch (e) { return null; }
+  }
+  _applyCloudSlots(slots) {
+    const hasCloud = !!(slots && Object.keys(slots).length);
+    for (const s of ['auto', '1', '2']) {
+      const d = slots && slots[s];
+      try {
+        localStorage.removeItem(this._legacySaveKey(s));
+        if (hasCloud) {
+          if (this._validSave(d)) localStorage.setItem(this._saveKey(s), JSON.stringify(d));
+          else localStorage.removeItem(this._saveKey(s));
+        }
+      } catch (e) { /* 存储不可用 */ }
+    }
+  }
+  // 拉取该账号的云端存档，按修订号同步到本地缓存
+  async _pullCloudSave(force) {
+    if (!this._cloudSaveReady()) return null;
+    if (!force && this._cloudPulled) return null;
+    this._cloudPulled = true;
+    const base = String(API_BASE || '').replace(/\/+$/, '');
+    try {
+      const r = await fetch(base + '/api/lostsave', {
+        headers: { Authorization: 'Bearer ' + this.game._token },
+      });
+      if (!r.ok) return null;
+      const j = await r.json();
+      if (!j || !j.ok) return null;
+      const cloudEmpty = !j.slots || !Object.keys(j.slots).length;
+      // 云端还没有记录时，先把老版本按昵称存的本地档迁到按账号的键，再上云
+      let hasLocal = false;
+      if (cloudEmpty) for (const s of ['auto', '1', '2']) if (this._readSave(s)) hasLocal = true;
+      this._cloudRev = j.rev || 0;
+      this._applyCloudSlots(j.slots);
+      if (hasLocal) this._pushCloudSave();
+      if (this.state === STATE.MENU) this._refreshMenu();
+      return j.slots || {};
+    } catch (e) { return null; }
+  }
+  // 整包上传三槽；多端冲突时以服务端为准（stale）
+  _pushCloudSave() {
+    if (!this._cloudSaveReady()) return;
+    const base = String(API_BASE || '').replace(/\/+$/, '');
+    const token = this.game._token;
+    this._saveChain = (this._saveChain || Promise.resolve()).then(async () => {
+      // 出队时再读本地，保证连续写入合并成最新一份、不会拿旧快照覆盖新档
+      const slots = {};
+      for (const s of ['auto', '1', '2']) { const d = this._readSave(s); if (d) slots[s] = d; }
+      try {
+        const r = await fetch(base + '/api/lostsave', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+          body: JSON.stringify({ slots, rev: this._cloudRev || 0 }),
+        });
+        if (!r.ok) return;
+        const j = await r.json();
+        if (!j) return;
+        if (j.ok) this._cloudRev = j.rev || this._cloudRev || 0;
+        else if (j.error === 'stale') {
+          this._cloudRev = j.rev || 0;
+          this._applyCloudSlots(j.slots);
+          if (this.state === STATE.MENU) this._refreshMenu();
+        }
+      } catch (e) { /* 离线时保留本地缓存，下次写入再试 */ }
+    });
   }
   _writeSave(slot, silent) {
     const w = this.world, P = this.P, G = this.G;
@@ -1692,9 +1770,10 @@ export class LostMode {
     };
     try {
       localStorage.setItem(this._saveKey(slot), JSON.stringify(data));
-      if (!silent) this._toast('已存到本地' + (slot === 'auto' ? '自动存档' : ('存档 ' + slot)) + ' · 第 ' + (G.waveIdx + 1) + ' 波', 1500);
+      this._pushCloudSave();
+      if (!silent) this._toast('已存到账号云端' + (slot === 'auto' ? '自动存档' : ('存档 ' + slot)) + ' · 第 ' + (G.waveIdx + 1) + ' 波', 1500);
       return true;
-    } catch (e) { this._toast('本地存档失败（存储不可用）', 1800); return false; }
+    } catch (e) { this._toast('存档失败（存储不可用）', 1800); return false; }
   }
   _restoreSave(d) {
     const P = this.P, G = this.G;
@@ -1729,8 +1808,9 @@ export class LostMode {
     this._updateHpHud(); this._updateXpHud();
   }
   async _loadSave(slot) {
+    await this._pullCloudSave(true);
     const d = this._readSave(slot);
-    if (!d) { this._toast('没有找到本地存档', 1200); return; }
+    if (!d) { this._toast('没有找到账号云端存档', 1200); return; }
     this.modeId = MODES_BY_ID[d.modeId] ? d.modeId : 'standard';
     if (!this.world || this.world.zone.id !== d.zoneId) {
       await this._loadZone(d.zoneId);
@@ -1743,7 +1823,7 @@ export class LostMode {
     this.G.dynHpK = Number(d.dynHpK) || this._mode().dynStart;
     this.G.dynDmgK = Number(d.dynDmgK) || (1 + (this.G.dynHpK - 1) * 0.40);
     this._updateHud(0);
-    this._toast('已从本地' + (slot === 'auto' ? '自动存档' : ('存档 ' + slot)) + '继续 · 第 ' + (d.waveIdx + 1) + ' 波', 2000);
+    this._toast('已从账号云端' + (slot === 'auto' ? '自动存档' : ('存档 ' + slot)) + '继续 · 第 ' + (d.waveIdx + 1) + ' 波', 2000);
   }
 
   _bestKey(zoneId) {
@@ -1761,6 +1841,7 @@ export class LostMode {
   _saveBest(win) {
     // 本局已结束：清掉自动存档，手动存档 1/2 仍保留供回读继续
     try { localStorage.removeItem(this._saveKey('auto')); } catch (e) { /* 忽略 */ }
+    this._pushCloudSave();
     if (!this.world) return;
     try {
       const key = this._bestKey(this.world.zone.id);
@@ -1912,6 +1993,7 @@ export class LostMode {
       }
     }
     this._loadCloud(false);
+    this._pullCloudSave(false);
   }
 
   _refreshReady() {
@@ -3235,10 +3317,14 @@ export class LostMode {
     musicStart('calm');
     if (this.world.weapon && this.world.weapon.play) this.world.weapon.play('Equip', 0.04);
     if (!skipReset) {
-      // 开局先连续 15 轮三选一构筑，选满再正式开打（Boss 直入模式同样生效）
-      this._openingLeft = OPENING_PICKS;
-      this._openLevelUp();
-      this._writeSave('auto', true);
+      // 仅 Boss 战（广播器直面 / 广播连战）开局连续 15 轮三选一构筑，普通模式直接开打
+      const mode = this._mode();
+      if (mode.bossDuel || mode.bossRush) {
+        this._openingLeft = OPENING_PICKS;
+        this._openLevelUp();
+      } else {
+        this._writeSave('auto', true);
+      }
       return;
     }
     if (!this.isCoarse) this._lockPointer();
