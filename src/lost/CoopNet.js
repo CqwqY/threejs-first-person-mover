@@ -282,7 +282,8 @@ export class LostCoop {
   }
 
   _handleRtc(peerId, d) {
-    const p = this._ensurePeer(peerId, !this.isHost);
+    // 统一由房主发 offer，客机只创建 pc 等待远端 offer 并回 answer，避免双方同时 offer 触发 glare
+    const p = this._ensurePeer(peerId, false);
     if (!p) return;
     this._enqueue(p, async () => {
       const pc = p.pc;
@@ -290,7 +291,7 @@ export class LostCoop {
       try {
         if (d.sdp) {
           if (d.sdp.type === 'offer') {
-            if (pc.signalingState !== 'stable') return;
+            if (this.isHost || pc.signalingState !== 'stable') return;
             await pc.setRemoteDescription(d.sdp);
             if (!this._pcUsable(p)) return;
             p.remoteDesc = true;
