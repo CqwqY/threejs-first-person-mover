@@ -3982,7 +3982,7 @@ export class LostMode {
     // 低频环形音波弹：整场仅一轮
     a.orbCd -= dt;
     if (a.orbCd <= 0) {
-      const n = enraged ? 14 : 10, spd = enraged ? 10 : 8.5, baseA = Math.random() * Math.PI * 2;
+      const n = enraged ? 18 : 13, spd = enraged ? 10 : 8.5, baseA = Math.random() * Math.PI * 2;
       for (let k = 0; k < n; k++) {
         const ang = baseA + (k / n) * Math.PI * 2;
         this._fireEnemyProj(e.x, 1.2, e.z, Math.cos(ang) * spd, 0, Math.sin(ang) * spd, 0xe45cff, enraged ? 10 : 8);
@@ -3993,14 +3993,14 @@ export class LostMode {
     // 外圈怪群：从课桌外场涌上桌面
     a.summonCd -= dt;
     if (a.summonCd <= 0) {
-      const z = w.zone, n = enraged ? 4 : 3;
+      const z = w.zone, n = enraged ? 5 : 4;
       for (let k = 0; k < n; k++) {
         const ang = Math.random() * Math.PI * 2, d = rand(z.r - 8, z.r - 2.5);
         const [sx, sz] = this._clampToZone(z.x + Math.cos(ang) * d, z.z + Math.sin(ang) * d, 2.5);
         this._spawnEnemy(['desk', 'broom', 'eraser', 'bomber'][(Math.random() * 4) | 0], sx, sz, { spawnT: 0.8 });
         w.vfx.puff(sx, 0.5, sz, [0.16, 0.22, 0.3], 3, 1.0, 0.6);
       }
-      a.summonCd = enraged ? 8.5 : 11;
+      a.summonCd = enraged ? 7.2 : 9.5;
     }
   }
 
@@ -4057,8 +4057,8 @@ export class LostMode {
       const chance = Math.min(0.60, (wdef.elite || 0) * m.elite * (early ? 1 : dyn));
       if (chance > 0 && Math.random() < chance) elite = ELITES[ELITE_IDS[(Math.random() * ELITE_IDS.length) | 0]];
     }
-    // 怪速上限 7.44 < 玩家疾跑 8.28，保证可风筝；冲刺/冲锋仍是短时爆发
-    const monSpeed = def.boss ? 0 : Math.min(PLAYER_DEF.speed * 1.24, def.speed * spdMul * (elite ? elite.speed : 1));
+    // 怪速上限 7.92 < 玩家疾跑 8.28，保证可风筝；冲刺/冲锋仍是短时爆发
+    const monSpeed = def.boss ? 0 : Math.min(PLAYER_DEF.speed * 1.32, def.speed * spdMul * (elite ? elite.speed : 1));
     const st0 = opts.spawnT != null ? opts.spawnT : (def.boss ? 1.25 : 0.85);
     // 出生前地面预警圈（半径随怪体积 / Boss 放大；时长 = 出生无敌时长）
     let mark = null;
@@ -4554,12 +4554,12 @@ export class LostMode {
     const pl = P.passives || {};
     const earlyWave = G.waveIdx < 4 && !this._mode().bossRush;
     const lateDmg = earlyWave ? 1 : 1 + Math.min(0.15, 0.01 * Math.max(0, G.waveIdx - 5));
-    dmg *= (earlyWave ? 1 : Math.min(1.45, this._dynDmg())) * lateDmg * this._mode().dmg;
-    if (G.waveIdx < 10 && !this._mode().bossRush) dmg *= 0.72;   // 前 10 波温和曲线，避免一碰就死
+    dmg *= (earlyWave ? 1 : Math.min(1.60, this._dynDmg())) * lateDmg * this._mode().dmg;
+    if (G.waveIdx < 10 && !this._mode().bossRush) dmg *= 0.88;   // 前 10 波保留少量缓冲，但恢复受击压力
     if (pl.deangaze) dmg *= 1.10;        // 教导主任的凝视：自身受伤 +10%
     if (this._inReson) dmg *= 0.55;      // 反相共鸣圈内减伤
     dmg *= Math.pow(0.90, (P.stacks && P.stacks.dodge) || 0);   // 侧身躲闪
-    P.hurtIframe = earlyWave ? 0.34 : 0.28;
+    P.hurtIframe = earlyWave ? 0.26 : 0.20;
     P.lastHurtT = G.time;          // 脱战回血计时：每次受击都重置（需连续 5 秒未受伤）
     P.stealthT = 0; P.stillT = 0;  // 受击破隐身
     // 反手举报：受击后 2s 内下一发增伤（5s 内最多触发 1 次）

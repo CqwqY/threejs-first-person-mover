@@ -62,27 +62,27 @@ export const DEFAULT_ZONE = ZONES[0];
 export const MODES = [
   { id: 'standard', name: '失落地带', sub: '标准十波', tag: '常规', rarity: 1,
     blurb: '标准十波 + 广播怪，通关后可进无尽。',
-    hp: 1, dmg: 1, speed: 1, elite: 1, bossHp: 1, regen: 1, xp: 1, dynStart: 1.12 },
+    hp: 1, dmg: 1, speed: 1, elite: 1, bossHp: 1, regen: 1, xp: 1, dynStart: 1.25 },
   { id: 'hard', name: '黄昏警戒', sub: '困难 I', tag: '困难', rarity: 2,
     blurb: '怪物生命 ×1.3、伤害 ×1.2、精英 ×1.3，回血词条效果 -20%。',
-    hp: 1.3, dmg: 1.2, speed: 1.05, elite: 1.3, bossHp: 1.25, regen: 0.8, xp: 1.15, dynStart: 1.30 },
+    hp: 1.3, dmg: 1.2, speed: 1.05, elite: 1.3, bossHp: 1.25, regen: 0.8, xp: 1.15, dynStart: 1.45 },
   { id: 'nightmare', name: '深夜封校', sub: '困难 II', tag: '噩梦', rarity: 3,
     blurb: '怪物生命 ×1.8、伤害 ×1.5、精英 ×1.6，回血词条减半，Boss ×1.7。',
-    hp: 1.8, dmg: 1.5, speed: 1.10, elite: 1.6, bossHp: 1.7, regen: 0.5, xp: 1.3, dynStart: 1.55 },
+    hp: 1.8, dmg: 1.5, speed: 1.10, elite: 1.6, bossHp: 1.7, regen: 0.5, xp: 1.3, dynStart: 1.70 },
   { id: 'hell', name: '零号警报', sub: '困难 III', tag: '炼狱', rarity: 3,
     blurb: '怪物生命 ×2.5、伤害 ×2.0、精英 ×2.0、Boss ×2.4，回血词条归零。',
-    hp: 2.5, dmg: 2.0, speed: 1.15, elite: 2.0, bossHp: 2.4, regen: 0, xp: 1.5, dynStart: 1.90 },
+    hp: 2.5, dmg: 2.0, speed: 1.15, elite: 2.0, bossHp: 2.4, regen: 0, xp: 1.5, dynStart: 2.05 },
   { id: 'blitz', name: '限时突围', sub: '创新 · 180 秒', tag: '竞速', rarity: 2,
     blurb: '180 秒内撑到撤离即胜；怪物更快、经验 ×1.65、射速 +20%，波次节奏压缩。',
-    hp: 0.85, dmg: 1.05, speed: 1.15, elite: 1.15, bossHp: 0.85, regen: 1, xp: 1.65, dynStart: 1.25,
+    hp: 0.85, dmg: 1.05, speed: 1.15, elite: 1.15, bossHp: 0.85, regen: 1, xp: 1.65, dynStart: 1.40,
     timeLimit: 180, rateBonus: 1.2 },
   { id: 'bossrush', name: '广播连战', sub: '创新 · 四连 Boss', tag: '连战', rarity: 3,
     blurb: '取消普通十波：8 波里 4 只广播怪轮番登场，每只带小怪护卫；经验 ×1.5，回血 +20%。',
-    hp: 0.95, dmg: 1.05, speed: 1.05, elite: 1.15, bossHp: 0.55, regen: 1.2, xp: 1.5, dynStart: 1.45,
+    hp: 0.95, dmg: 1.05, speed: 1.05, elite: 1.15, bossHp: 0.55, regen: 1.2, xp: 1.5, dynStart: 1.55,
     bossRush: true },
   { id: 'bossduel', name: '广播器 · 直面', sub: '创新 · Boss 直入', tag: 'Boss', rarity: 3,
     blurb: '跳过全部普通波次，直接进巨大广播器机制战：锁定激光、10m 浓雾拆装置、切割场地、20s 音波拆电线、1% 血吞入腹中拆核心。',
-    hp: 1, dmg: 1, speed: 1.05, elite: 1, bossHp: 0.65, regen: 1.2, xp: 1.6, dynStart: 1.15,
+    hp: 1, dmg: 1, speed: 1.05, elite: 1, bossHp: 0.65, regen: 1.2, xp: 1.6, dynStart: 1.30,
     bossDuel: true },
 ];
 export const MODES_BY_ID = Object.fromEntries(MODES.map((m) => [m.id, m]));
@@ -264,44 +264,44 @@ export const SKILLS_BY_ID = Object.fromEntries(SKILLS.map((sk) => [sk.id, sk]));
 // ⚠ 开局难度：第一波只放慢速近战雾尘；远程/冲刺/坦克随波次逐步登场
 export const MONSTERS = {
   wisp: {
-    name: '雾尘', hp: 48, speed: 4.2, dmg: 7, radius: 0.55, xp: 3,
+    name: '雾尘', hp: 48, speed: 4.5, dmg: 8, radius: 0.55, xp: 3,
     meleeRange: 1.25, attackCd: 0.98, scale: 1.0, hover: 1.15,
   },
   paper: {
-    name: '试卷怪', hp: 72, speed: 3.4, dmg: 10, radius: 0.62, xp: 6,
-    ranged: true, keep: 11, fireCd: 2.5, projSpeed: 10.5, projDmg: 10, scale: 1.0, hover: 1.45,
+    name: '试卷怪', hp: 72, speed: 3.4, dmg: 11, radius: 0.62, xp: 6,
+    ranged: true, keep: 11, fireCd: 2.5, projSpeed: 10.5, projDmg: 11, scale: 1.0, hover: 1.45,
   },
   broom: {
-    name: '扫帚怪', hp: 62, speed: 5.0, dmg: 11, radius: 0.5, xp: 4,
+    name: '扫帚怪', hp: 62, speed: 5.4, dmg: 13, radius: 0.5, xp: 4,
     lunge: true, lungeRange: 8.2, lungeCd: 2.8, lungeSpeed: 12.0, lungeTime: 0.4,
     meleeRange: 1.3, attackCd: 0.85, scale: 1.0, hover: 0.95,
   },
   eraser: {
-    name: '橡皮怪', hp: 90, speed: 3.1, dmg: 10, radius: 0.6, xp: 8,
-    ranged: true, keep: 9.5, fireCd: 2.4, burst: 3, burstArc: 0.24, projSpeed: 10, projDmg: 10, scale: 1.0, hover: 1.15,
+    name: '橡皮怪', hp: 90, speed: 3.1, dmg: 11, radius: 0.6, xp: 8,
+    ranged: true, keep: 9.5, fireCd: 2.4, burst: 3, burstArc: 0.24, projSpeed: 10, projDmg: 11, scale: 1.0, hover: 1.15,
   },
   desk: {
-    name: '课桌怪', hp: 190, speed: 2.7, dmg: 18, radius: 1.0, xp: 14,
+    name: '课桌怪', hp: 190, speed: 2.7, dmg: 21, radius: 1.0, xp: 14,
     charge: true, chargeRange: 13.5, chargeCd: 4.5, chargeSpeed: 10.5, chargeTime: 0.92, attackCd: 1.25,
     scale: 1.0, hover: 0,
   },
   bucket: {
-    name: '废纸篓怪', hp: 300, speed: 1.9, dmg: 20, radius: 0.95, xp: 18,
+    name: '废纸篓怪', hp: 300, speed: 1.9, dmg: 23, radius: 0.95, xp: 18,
     meleeRange: 1.7, attackCd: 1.4, split: 2, scale: 1.0, hover: 0,
   },
   // ---- 高威胁怪种（第 5 波起逐步登场）----
   summoner: {
-    name: '抄作业怪', hp: 165, speed: 2.5, dmg: 12, radius: 0.7, xp: 20,
-    ranged: true, keep: 14, fireCd: 3.1, projSpeed: 8.5, projDmg: 11, scale: 1.0, hover: 1.3,
+    name: '抄作业怪', hp: 165, speed: 2.5, dmg: 13, radius: 0.7, xp: 20,
+    ranged: true, keep: 14, fireCd: 3.1, projSpeed: 8.5, projDmg: 12, scale: 1.0, hover: 1.3,
     summon: { cd: 6.2, count: 3, type: 'wisp' },
   },
   bomber: {
-    name: '爆竹粉笔', hp: 95, speed: 5.4, dmg: 10, radius: 0.5, xp: 11,
-    bomber: true, bombDmg: 32, bombRadius: 3.8, fuse: 1.0, scale: 1.0, hover: 1.0,
+    name: '爆竹粉笔', hp: 95, speed: 5.4, dmg: 11, radius: 0.5, xp: 11,
+    bomber: true, bombDmg: 36, bombRadius: 3.8, fuse: 1.0, scale: 1.0, hover: 1.0,
   },
   warden: {
-    name: '监考老师', hp: 260, speed: 2.3, dmg: 15, radius: 0.85, xp: 26,
-    ranged: true, keep: 12, fireCd: 2.0, burst: 5, burstArc: 0.16, projSpeed: 11.5, projDmg: 12,
+    name: '监考老师', hp: 260, speed: 2.3, dmg: 17, radius: 0.85, xp: 26,
+    ranged: true, keep: 12, fireCd: 2.0, burst: 5, burstArc: 0.16, projSpeed: 11.5, projDmg: 14,
     shieldHp: 200, shieldRegen: 14, scale: 1.0, hover: 1.2,
   },
   boss: {
@@ -336,18 +336,18 @@ export const WAVES = [
   { n: 2, dur: 22, count: 16, types: ['wisp', 'wisp', 'paper'] },
   { n: 3, dur: 24, count: 22, types: ['wisp', 'wisp', 'paper', 'broom'] },
   { n: 4, dur: 26, count: 28, types: ['wisp', 'paper', 'broom', 'eraser'], elite: 0.06 },
-  { n: 5, dur: 26, count: 33, types: ['wisp', 'wisp', 'paper', 'broom', 'desk', 'bomber'], elite: 0.07 },
-  { n: 6, dur: 28, count: 40, types: ['wisp', 'paper', 'paper', 'eraser', 'desk', 'bucket', 'bomber'], elite: 0.09 },
-  { n: 7, dur: 30, count: 48, types: ['wisp', 'broom', 'broom', 'eraser', 'desk', 'bucket', 'summoner'], elite: 0.11 },
-  { n: 8, dur: 30, count: 56, types: ['wisp', 'broom', 'eraser', 'desk', 'bucket', 'summoner', 'warden'], elite: 0.14 },
-  { n: 9, dur: 32, count: 64, types: ['wisp', 'paper', 'broom', 'eraser', 'desk', 'bucket', 'bucket', 'summoner', 'warden'], elite: 0.17 },
+  { n: 5, dur: 26, count: 38, types: ['wisp', 'wisp', 'paper', 'broom', 'desk', 'bomber'], elite: 0.07 },
+  { n: 6, dur: 28, count: 48, types: ['wisp', 'paper', 'paper', 'eraser', 'desk', 'bucket', 'bomber'], elite: 0.09 },
+  { n: 7, dur: 30, count: 58, types: ['wisp', 'broom', 'broom', 'eraser', 'desk', 'bucket', 'summoner'], elite: 0.11 },
+  { n: 8, dur: 30, count: 68, types: ['wisp', 'broom', 'eraser', 'desk', 'bucket', 'summoner', 'warden'], elite: 0.14 },
+  { n: 9, dur: 32, count: 78, types: ['wisp', 'paper', 'broom', 'eraser', 'desk', 'bucket', 'bucket', 'summoner', 'warden'], elite: 0.17 },
   { n: 10, dur: 999, boss: true },
 ];
 export const MAX_ALIVE = 80;
 
 // 精英修饰词：spawn 时按波次 elite 概率随机套一种到普通怪上（Boss 不套）；xp=经验倍率
 export const ELITES = {
-  swift:   { name: '迅捷', hp: 1.4, speed: 1.35, dmg: 1.05, scale: 1.0, xp: 3, color: 0x8ef6ff },
+  swift:   { name: '迅捷', hp: 1.4, speed: 1.60, dmg: 1.05, scale: 1.0, xp: 3, color: 0x8ef6ff },
   tanky:   { name: '坦克', hp: 2.5, speed: 1.0, dmg: 1.35, scale: 1.3, xp: 3, color: 0xff8c3a },
   split:   { name: '分裂', hp: 1.45, speed: 1.0, dmg: 1.0, scale: 1.05, xp: 3, color: 0x8dff5a },
   vamp:    { name: '吸血', hp: 1.8, speed: 1.0, dmg: 1.05, scale: 1.1, xp: 3, color: 0xff4a6a },
