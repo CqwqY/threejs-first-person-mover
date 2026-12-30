@@ -3654,10 +3654,10 @@ export class LostMode {
       group: g, fogBase: w.scene.fog, boss, phase: 'outer',
       fogT: 0, cutT: 0, cuts: [],
       sonicT: 0, pushX: 0, pushZ: 0,
-      // 大招顺序队列：整场每个技能只实战一次，且同一时刻只存在一个
-      skillQueue: ['sonic', 'laser', 'cut', 'fog'], skillIdx: 0, skillGap: 0.5, laserLockT: 0,
+      // 大招顺序队列：循环释放，同一时刻只存在一个，上一个放完或被破解前不放下一位
+      skillQueue: ['sonic', 'laser', 'cut', 'fog', 'orb'], skillIdx: 0, skillGap: 0.5, laserLockT: 0,
       devices: [], wires: [], core: null,
-      swallowT: 0, bellySpawnT: 1.5, orbCd: 4.2, summonCd: 8,
+      swallowT: 0, bellySpawnT: 1.5, summonCd: 8,
       veil: null, bellyGroup: null,
     };
     this._toast('巨大广播器 · 外壳刮痧，注意锁定激光与场地切割', 2600);
@@ -3963,32 +3963,30 @@ export class LostMode {
       if (a.sonicT <= 0) { a.sonicT = 0; a.pushX = a.pushZ = 0; this._clearWires(a); }
     }
     if (e.paralyzeT > 0) { e.paralyzeT -= dt; return; }
-    // Boss 主动技能：逐个排队释放，整场每个只实战一次，同一时刻只存在一个
+    // Boss 主动技能：循环排队释放，当前技能放完或被破解前不放下一位，招间留 2.6s 空档
     if (a.laserLockT > 0) a.laserLockT -= dt;
     const skillBusy = a.fogT > 0 || a.cutT > 0 || a.sonicT > 0 || a.laserLockT > 0;
     if (skillBusy) {
       a.skillGap = 2.6;
     } else {
       a.skillGap -= dt;
-      if (a.skillGap <= 0 && a.skillIdx < a.skillQueue.length) {
-        const sk = a.skillQueue[a.skillIdx++];
+      if (a.skillGap <= 0) {
+        const sk = a.skillQueue[a.skillIdx];
+        a.skillIdx = (a.skillIdx + 1) % a.skillQueue.length;
         if (sk === 'sonic') this._startSonic(a, e);
         else if (sk === 'laser') this._startLaserLock(a);
         else if (sk === 'cut') this._startCut(a);
         else if (sk === 'fog') this._startDarkFog(a);
+        else if (sk === 'orb') {
+          const n = enraged ? 18 : 13, spd = enraged ? 10 : 8.5, baseA = Math.random() * Math.PI * 2;
+          for (let k = 0; k < n; k++) {
+            const ang = baseA + (k / n) * Math.PI * 2;
+            this._fireEnemyProj(e.x, 1.2, e.z, Math.cos(ang) * spd, 0, Math.sin(ang) * spd, 0xe45cff, enraged ? 10 : 8);
+          }
+          w.vfx.shockwave(e.x, 1.0, e.z, 5.5, 0xe45cff, 0.45, 0.9);
+        }
         a.skillGap = 2.6;
       }
-    }
-    // 低频环形音波弹：整场仅一轮
-    a.orbCd -= dt;
-    if (a.orbCd <= 0) {
-      const n = enraged ? 18 : 13, spd = enraged ? 10 : 8.5, baseA = Math.random() * Math.PI * 2;
-      for (let k = 0; k < n; k++) {
-        const ang = baseA + (k / n) * Math.PI * 2;
-        this._fireEnemyProj(e.x, 1.2, e.z, Math.cos(ang) * spd, 0, Math.sin(ang) * spd, 0xe45cff, enraged ? 10 : 8);
-      }
-      w.vfx.shockwave(e.x, 1.0, e.z, 5.5, 0xe45cff, 0.45, 0.9);
-      a.orbCd = Infinity;
     }
     // 外圈怪群：从课桌外场涌上桌面
     a.summonCd -= dt;
