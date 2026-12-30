@@ -271,22 +271,38 @@ export class LostCoop {
     }
   }
 
+  // 每 peer 串行执行 SDP/ICE，杜绝并发 setLocalDescription 引发的状态冲突
+  _enqueue(p, fn) {
+    p.q = (p.q || Promise.resolve()).then(fn, fn);
+    return p.q;
+  }
+
+  _pcUsable(p) {
+    return !!(p && !p.relay && p.pc && p.pc.signalingState !== 'closed' && p.pc.connectionState !== 'closed');
+  }
+
   _handleRtc(peerId, d) {
     const p = this._ensurePeer(peerId, !this.isHost);
-    if (!p || !p.pc) return;
-    const pc = p.pc;
-    const run = async () => {
+    if (!p) return;
+    this._enqueue(p, async () => {
+      const pc = p.pc;
+      if (!this._pcUsable(p)) return;
       try {
         if (d.sdp) {
           if (d.sdp.type === 'offer') {
+            if (pc.signalingState !== 'stable') return;
             await pc.setRemoteDescription(d.sdp);
+            if (!this._pcUsable(p)) return;
             p.remoteDesc = true;
             this._flushIce(p);
             const ans = await pc.createAnswer();
+            if (!this._pcUsable(p)) return;
             await pc.setLocalDescription(ans);
             this._sendSignal(peerId, { k: 'rtc', to: peerId, sdp: pc.localDescription });
-          } else if (d.sdp.type === 'answer' && !p.remoteDesc) {
+          } else if (d.sdp.type === 'answer') {
+            if (p.remoteDesc || pc.signalingState !== 'have-local-offer') return;
             await pc.setRemoteDescription(d.sdp);
+            if (!this._pcUsable(p)) return;
             p.remoteDesc = true;
             this._flushIce(p);
           }
@@ -296,12 +312,13 @@ export class LostCoop {
         }
       } catch (e) {
         console.warn('[lost-coop] 信令处理失败:', e && e.message);
+        this._enableRelay(peerId, p, 'SDP 协商失败');
       }
-    };
-    run();
+    });
   }
 
   _flushIce(p) {
+    if (!this._pcUsable(p)) { p.earlyIce.length = 0; return; }
     for (const c of p.earlyIce) p.pc.addIceCandidate(c).catch(() => {});
     p.earlyIce.length = 0;
   }
@@ -319,13 +336,14 @@ export class LostCoop {
     p = {
       id: peerId, pc: null, fast: null, ctl: null, relay: false,
       state: 'connecting', sentOffer: !!offer, remoteDesc: false,
-      earlyIce: [], gathered: [], timer: null,
+      earlyIce: [], gathered: [], timer: null, q: Promise.resolve(),
     };
     this.peers.set(peerId, p);
     const pc = new RTCPeerConnection({ iceServers: [{ urls: STUN }] });
     p.pc = pc;
 
     pc.onicecandidate = (e) => {
+      if (p.relay || pc.signalingState === 'closed') return;
       if (!e.candidate || !e.candidate.candidate) return;
       const cand = e.candidate.toJSON ? e.candidate.toJSON() : e.candidate;
       p.gathered.push(cand);
@@ -373,9 +391,19 @@ export class LostCoop {
     }, OPEN_TIMEOUT);
 
     if (offer) {
-      pc.createOffer().then((ld) => pc.setLocalDescription(ld)).then(() => {
-        this._sendSignal(peerId, { k: 'rtc', to: peerId, sdp: pc.localDescription });
-      }).catch((e) => console.warn('[lost-coop] offer 失败:', e && e.message));
+      this._enqueue(p, async () => {
+        if (!this._pcUsable(p) || pc.signalingState !== 'stable') return;
+        try {
+          const ld = await pc.createOffer();
+          if (!this._pcUsable(p) || pc.signalingState !== 'stable') return;
+          await pc.setLocalDescription(ld);
+          if (!this._pcUsable(p)) return;
+          this._sendSignal(peerId, { k: 'rtc', to: peerId, sdp: pc.localDescription });
+        } catch (e) {
+          console.warn('[lost-coop] offer 失败:', e && e.message);
+          this._enableRelay(peerId, p, 'SDP 协商失败');
+        }
+      });
     }
     return p;
   }
