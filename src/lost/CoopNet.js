@@ -512,16 +512,22 @@ export class LostCoop {
     for (const id of this.isHost ? this.guestIds : [this.host]) this._sendCtl(id, m);
   }
 
+  // fast 通道未就绪时经 signal 兜底；节流避免 60Hz 输入刷爆服务器
+  _sendFastViaSignal(p, to, m) {
+    const now = performance.now();
+    if (p.lastSigFast && now - p.lastSigFast < 70) return true;
+    p.lastSigFast = now;
+    this._sendSignal(to, { k: 'fast', to: String(to), msg: m });
+    return true;
+  }
+
   sendFast(to, m) {
     const p = this.peers.get(String(to));
-    if (p && !p.relay && p.fast && p.fast.readyState === 'open') {
+    if (!p) return false;
+    if (!p.relay && p.fast && p.fast.readyState === 'open') {
       try { p.fast.send(JSON.stringify(m)); return true; } catch { /* fall through */ }
     }
-    if (p && p.relay) {
-      this._sendSignal(to, { k: 'fast', to: String(to), msg: m });
-      return true;
-    }
-    return false;
+    return this._sendFastViaSignal(p, String(to), m);
   }
 
   broadcastFast(m) {
@@ -530,10 +536,11 @@ export class LostCoop {
     for (const id of targets) {
       const p = this.peers.get(String(id));
       if (!p) continue;
-      if (p.relay) this._sendSignal(id, { k: 'fast', to: String(id), msg: m });
-      else if (p.fast && p.fast.readyState === 'open') {
-        try { p.fast.send(s); } catch { /* ignore dropped frame */ }
+      let ok = false;
+      if (!p.relay && p.fast && p.fast.readyState === 'open') {
+        try { p.fast.send(s); ok = true; } catch { /* fall through to signal */ }
       }
+      if (!ok) this._sendFastViaSignal(p, String(id), m);
     }
   }
 }

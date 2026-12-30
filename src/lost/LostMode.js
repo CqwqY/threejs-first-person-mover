@@ -2169,7 +2169,8 @@ export class LostMode {
       this.modeId = m.modeId || this.modeId;
       this._refreshMenu();
       this._toast('房友已选择：' + (ZONES.find((z) => z.id === this.zoneId) || ZONES[0]).name + ' · ' + this._mode().name, 1500);
-    } else if (m.k === 'evt') this._coopEvent(m.e);
+    } else if (m.k === 'snap') this._coopApplySnapshot(m);
+    else if (m.k === 'evt') this._coopEvent(m.e);
     else if (m.k === 'end') {
       if (this.state === STATE.PLAYING || this.state === STATE.ENDING) this._openEnd(!!m.win);
     } else if (m.k === 'wave') {
@@ -2315,8 +2316,9 @@ export class LostMode {
     }
   }
 
-  // 主机：15Hz 广播压缩快照（怪物 / 敌弹 / 经验球 / 玩家 / 波次），全部走 WebRTC 直连
-  _coopSendSnapshot() {
+  // 主机：20Hz 广播压缩快照（怪物 / 敌弹 / 经验球 / 玩家 / 波次）
+  // light=true：可靠通道低频兜底，只带实体与波次，防 fast 通道未就绪时客机全黑
+  _coopSendSnapshot(light) {
     const c = this.coop;
     if (!c || !c.isHost || this.state !== STATE.PLAYING) return;
     const G = this.G, P = this.P, m = this._mode();
@@ -2329,13 +2331,6 @@ export class LostMode {
         Math.round(e.shieldHp || 0), e.shieldOn ? 1 : 0, e.enraged ? 1 : 0,
         Math.round((e.coreA || 0) * 100) / 100, Math.round((e.overloadT || 0) * 10) / 10]);
     }
-    const prs = [];
-    for (const p of this.projectiles) {
-      prs.push([Math.round(p.x * 10) / 10, Math.round(p.y * 10) / 10, Math.round(p.z * 10) / 10,
-        Math.round(p.vx * 10) / 10, Math.round(p.vy * 10) / 10, Math.round(p.vz * 10) / 10, p.color, Math.round(p.dmg), p.homing || 0]);
-    }
-    const orbs = [];
-    for (const o of this.orbs) orbs.push([Math.round(o.x * 10) / 10, Math.round(o.z * 10) / 10, Math.round(o.val)]);
     const pls = [[this._coopCid || 1, Math.round(P.pos.x * 100) / 100, Math.round(P.pos.y * 100) / 100,
       Math.round(P.pos.z * 100) / 100, Math.round(P.yaw * 100) / 100, Math.round(P.pitch * 100) / 100,
       Math.round(P.hp), Math.round(P.maxHp), P.level, P.weapon, P.ammo]];
@@ -2345,12 +2340,26 @@ export class LostMode {
         (cidMap && cidMap[rp.netId]) || rp.cid, rp.weapon, 0]);
     }
     const boss = G.boss && !G.boss.dead ? [Math.round(G.boss.hp), Math.round(G.boss.maxHp), G.boss.enraged ? 1 : 0] : null;
-    c.broadcastFast({
+    const snap = {
       k: 'snap', w: G.waveIdx, t: Math.round(G.time * 10) / 10, kk: G.kills,
       tl: m.timeLimit ? Math.max(0, Math.round((m.timeLimit - G.time) * 10) / 10) : 0,
       dyn: Math.round((G.dynHpK || 1) * 100) / 100, boss,
-      e: ens, p: prs, o: orbs, pl: pls,
-    });
+      e: ens, pl: pls,
+    };
+    if (!light) {
+      const prs = [];
+      for (const p of this.projectiles) {
+        prs.push([Math.round(p.x * 10) / 10, Math.round(p.y * 10) / 10, Math.round(p.z * 10) / 10,
+          Math.round(p.vx * 10) / 10, Math.round(p.vy * 10) / 10, Math.round(p.vz * 10) / 10, p.color, Math.round(p.dmg), p.homing || 0]);
+      }
+      const orbs = [];
+      for (const o of this.orbs) orbs.push([Math.round(o.x * 10) / 10, Math.round(o.z * 10) / 10, Math.round(o.val)]);
+      snap.p = prs;
+      snap.o = orbs;
+      c.broadcastFast(snap);
+    } else {
+      c.broadcastCtl(snap);
+    }
   }
 
   _coopReleaseEnemy(e) {
@@ -2412,12 +2421,16 @@ export class LostMode {
     } else {
       this.ui.bossWrap.style.display = 'none';
     }
-    // 敌弹：复用现有网格池，按快照重建位置
-    while (this.projectiles.length) this._releaseProj(this.projectiles.length - 1);
-    for (const p of (s.p || [])) this._fireEnemyProj(p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]);
+    // 敌弹：复用现有网格池，按快照重建位置（可靠通道兜底快照不带弹幕时保留现有）
+    if (s.p) {
+      while (this.projectiles.length) this._releaseProj(this.projectiles.length - 1);
+      for (const p of s.p) this._fireEnemyProj(p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]);
+    }
     // 经验球：只作视觉，经验由主机的 xp 事件直发
-    while (this.orbs.length) this._releaseOrb(this.orbs.length - 1);
-    for (const o of (s.o || [])) this._spawnOrb(o[0], o[1], o[2]);
+    if (s.o) {
+      while (this.orbs.length) this._releaseOrb(this.orbs.length - 1);
+      for (const o of s.o) this._spawnOrb(o[0], o[1], o[2]);
+    }
     // 队友模型（主机快照里的 pl 包含全部人，跳过自己）
     const plSeen = new Set();
     for (const a of (s.pl || [])) {
@@ -2498,6 +2511,11 @@ export class LostMode {
     if (this._coopSnapT >= 0.05) {
       this._coopSnapT = 0;
       this._coopSendSnapshot();
+    }
+    this._coopSnapCtlT = (this._coopSnapCtlT || 0) + dt;
+    if (this._coopSnapCtlT >= 0.8) {
+      this._coopSnapCtlT = 0;
+      this._coopSendSnapshot(true);
     }
   }
 
