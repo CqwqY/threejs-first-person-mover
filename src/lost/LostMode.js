@@ -2346,7 +2346,7 @@ export class LostMode {
     }
     const boss = G.boss && !G.boss.dead ? [Math.round(G.boss.hp), Math.round(G.boss.maxHp), G.boss.enraged ? 1 : 0] : null;
     c.broadcastFast({
-      k: 'snap', w: G.waveIdx, t: Math.round(G.time * 10) / 10, k: G.kills,
+      k: 'snap', w: G.waveIdx, t: Math.round(G.time * 10) / 10, kk: G.kills,
       tl: m.timeLimit ? Math.max(0, Math.round((m.timeLimit - G.time) * 10) / 10) : 0,
       dyn: Math.round((G.dynHpK || 1) * 100) / 100, boss,
       e: ens, p: prs, o: orbs, pl: pls,
@@ -2370,7 +2370,7 @@ export class LostMode {
   _coopApplySnapshot(s) {
     if (!s || this.coopMode !== 'guest' || this.state !== STATE.PLAYING) return;
     const G = this.G;
-    G.waveIdx = s.w; G.time = s.t; G.kills = s.k; G.dynHpK = s.dyn || 1;
+    G.waveIdx = s.w; G.time = s.t; G.kills = s.kk !== undefined ? s.kk : (s.k || 0); G.dynHpK = s.dyn || 1;
     this._coopTimeLimit = s.tl || 0;
     const seen = new Set();
     const map = this._coopMonMap || (this._coopMonMap = new Map());
