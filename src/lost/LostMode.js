@@ -28,6 +28,7 @@ import { createVFX, createFogWall } from './vfx.js';
 import { initAudio, sfx, toggleMute, isMuted, audioBus } from './audio.js';
 import { initMusic, musicStart, musicMode, musicIntensity, musicStop, musicMute } from './music.js';
 import { buildObstacles, obsResolve, obsRay, obsLineBlocked, steerAvoid, obsPointBlocked } from './obstacles.js';
+import { createPlayerModel, tickPlayerModels, setHealthBar, setHeldItem, setNameTagsVisible, setHealthBarsVisible, updateNameTag } from '../player/PlayerModel.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -36,7 +37,7 @@ const wrapPi = (a) => { while (a > Math.PI) a -= Math.PI * 2; while (a < -Math.P
 
 const STATE = {
   OFF: 'off', MENU: 'menu', READY: 'ready', LOADING: 'loading',
-  PLAYING: 'playing', LEVELUP: 'levelup', PAUSED: 'paused',
+  PLAYING: 'playing', LEVELUP: 'levelup', PAUSED: 'paused', WAITCARD: 'waitcard',
   ENDING: 'ending', OVER: 'over',
 };
 
@@ -580,7 +581,10 @@ export class LostMode {
     this._coopSeq = 0;
     this._cidSeq = 1;
     this._coopEvtQueue = [];
+    this._coopFxQueue = [];   // 主机：待广播的特效事件（每帧批量下发）
+    this._coopCards = new Map(); // 主机：cid -> { on, open }，卡牌选择门控
     this._coopLowTick = 0;
+    this._coopCardVeil = null;
 
     // 输入状态
     this.keys = new Set();
@@ -2116,6 +2120,9 @@ export class LostMode {
     });
     this.coopMode = 'host';
     this._coopCid = cidMap[c.selfId] || 1;
+    this._coopFxQueue = [];
+    this._coopCards = new Map();
+    for (let cid = 1; cid <= Math.max(1, c.members.length); cid++) this._coopCards.set(cid, { on: true, open: true });
     this._clearRemotePlayers();
     this._startRun();
     this._toast('联机已开始 · 房主权威', 2000);
@@ -2129,6 +2136,8 @@ export class LostMode {
     this.cfg.quality = cfg.quality || this.cfg.quality;
     this._saveCfg();
     this._applyQuality();
+    this._coopFxQueue = [];
+    this._coopCardVeil = false;
     this._clearRemotePlayers();
     if (!this.world || !this.worldReady || this.world.zone.id !== cfg.zoneId) {
       const ok = await this._loadZone(cfg.zoneId);
@@ -2152,6 +2161,11 @@ export class LostMode {
       this._backToMenu();
       this._toast('房主已解散房间', 2000);
     }
+    if (this.coopMode === 'host') {
+      const total = Math.max(1, this.coop.members.length);
+      for (const cid of [...this._coopCards.keys()]) if (cid > total) this._coopCards.delete(cid);
+      this._coopCardGate();
+    }
     this._refreshCoop();
   }
 
@@ -2159,6 +2173,9 @@ export class LostMode {
     this.coopMode = '';
     this._coopAutoSelect = false;
     this._coopEntering = false;
+    this._coopCardVeil = false;
+    this._coopCards.clear();
+    this._coopFxQueue = [];
     this._clearRemotePlayers();
     if (this.coop && this.coop.inRoom) this.coop.leaveRoom();
   }
@@ -2172,7 +2189,45 @@ export class LostMode {
       this._toast('房友已选择：' + (ZONES.find((z) => z.id === this.zoneId) || ZONES[0]).name + ' · ' + this._mode().name, 1500);
     } else if (m.k === 'snap') this._coopApplySnapshot(m);
     else if (m.k === 'evt') this._coopEvent(m.e);
-    else if (m.k === 'end') {
+    else if (m.k === 'fx' && Array.isArray(m.a)) {
+      if (this.coopMode === 'guest') for (const a of m.a) this._coopApplyFx(a);
+    } else if (m.k === 'pause') {
+      if (this.coopMode === 'guest') {
+        if (m.on) { if (this.state === STATE.PLAYING) this._pause(true); }
+        else { if (this.state === STATE.PAUSED && !this._coopCardVeil) this._resume(false, true); }
+      }
+    } else if (m.k === 'pauseReq') {
+      if (this.coopMode === 'host') {
+        if (m.on) { if (this.state === STATE.PLAYING) this._pause(true); }
+        else { if (this.state === STATE.PAUSED && !this._coopCardVeil) this._resume(false, true); }
+      }
+    } else if (m.k === 'card') {
+      if (this.coopMode === 'host') {
+        const cid = Number(m.c) || 0;
+        if (cid) {
+          this._coopCards.set(cid, { on: !!m.on, open: !!m.open });
+          this._coopCardGate();
+        }
+      }
+    } else if (m.k === 'waitcard') {
+      if (this.coopMode === 'guest') {
+        if (m.on) {
+          if (this.state === STATE.PLAYING) {
+            this._pause(true);
+            this.state = STATE.WAITCARD;
+            this._coopCardVeil = true;
+            this._showLayer('pause');
+            this.ui.pauseSub.textContent = '联机 · 等待队友完成卡牌选择（' + (m.d || 0) + '/' + (m.t || 2) + ' 已就绪）';
+          }
+        } else if (this.state === STATE.WAITCARD) {
+          this._coopCardVeil = false;
+          this._showLayer('');
+          this.state = STATE.PLAYING;
+          this._lastFrame = performance.now();
+          if (!this.isCoarse) this._lockPointer();
+        }
+      }
+    } else if (m.k === 'end') {
       if (this.state === STATE.PLAYING || this.state === STATE.ENDING) this._openEnd(!!m.win);
     } else if (m.k === 'wave') {
       if (this.state === STATE.PLAYING) this._toast(m.text || ('第 ' + (m.idx + 1) + ' 波'), 1800);
@@ -2184,6 +2239,114 @@ export class LostMode {
     if (m.k === 'input') this._coopGuestInput(m);
     else if (m.k === 'snap') this._coopApplySnapshot(m);
     else if (m.k === 'evt') this._coopEvent(m.e);
+    else if (m.k === 'fx' && Array.isArray(m.a)) {
+      if (this.coopMode === 'guest') for (const a of m.a) this._coopApplyFx(a);
+    }
+  }
+
+  // ---- 主机特效广播：包装 VFX，把关键特效批量压缩后经可靠通道同步给客机 ----
+  _coopWrapVfx(vfx) {
+    if (!vfx) return vfx;
+    const hexOf = (c) => {
+      if (typeof c === 'number') return c;
+      if (Array.isArray(c)) {
+        const f = (v) => Math.max(0, Math.min(255, Math.round((v || 0) * 255)));
+        return (f(c[0]) << 16) | (f(c[1]) << 8) | f(c[2]);
+      }
+      return 0xffffff;
+    };
+    const rgbOf = (c) => {
+      if (Array.isArray(c)) return [r2(c[0]), r2(c[1]), r2(c[2])];
+      const h = typeof c === 'number' ? c : 0xffffff;
+      return [r2(((h >> 16) & 255) / 255), r2(((h >> 8) & 255) / 255), r2((h & 255) / 255)];
+    };
+    const r1 = (v) => Math.round((v || 0) * 10) / 10;
+    const r2 = (v) => Math.round((v || 0) * 100) / 100;
+    const wrap = (name, build) => {
+      const orig = vfx[name] && vfx[name].bind(vfx);
+      if (!orig) return;
+      vfx[name] = (...args) => { this._coopFxPush(build(args)); return orig(...args); };
+    };
+    wrap('burst', (a) => ['b', r1(a[0]), r1(a[1]), r1(a[2]), rgbOf(a[3]), a[4] | 0, r1(a[5]), r2(a[6]), r2(a[7])]);
+    wrap('puff', (a) => ['p', r1(a[0]), r1(a[1]), r1(a[2]), rgbOf(a[3]), a[4] | 0, r2(a[5]), r2(a[6])]);
+    wrap('shockwave', (a) => ['s', r1(a[0]), r1(a[1]), r1(a[2]), r1(a[3]), hexOf(a[4]), r2(a[5]), r2(a[6])]);
+    wrap('spawnMark', (a) => ['m', r1(a[0]), r1(a[1]), r2(a[2]), r2(a[3]), hexOf(a[4])]);
+    return vfx;
+  }
+
+  _coopFxPush(e) {
+    if (!e || this.coopMode !== 'host' || !this.coop || !this.coop.isHost || !this.coop.guestIds.length) return;
+    if (this.state !== STATE.PLAYING && this.state !== STATE.ENDING) return;
+    if (this._coopFxQueue.length < 48) this._coopFxQueue.push(e);
+  }
+
+  _coopFlushFx() {
+    const q = this._coopFxQueue;
+    if (!q || !q.length) return;
+    this._coopFxQueue = [];
+    if (this.coop && this.coop.isHost && this.coop.guestIds.length) this.coop.broadcastCtl({ k: 'fx', a: q });
+  }
+
+  _coopApplyFx(a) {
+    const w = this.world;
+    if (!w || !w.vfx || !a || !a.length) return;
+    const t = a[0];
+    if (t === 'b') w.vfx.burst(a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
+    else if (t === 'p') w.vfx.puff(a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+    else if (t === 's') w.vfx.shockwave(a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+    else if (t === 'm') w.vfx.spawnMark(a[1], a[2], a[3], a[4], a[5]);
+    else if (t === 'n') this._spawnDamageNumber(a[1], a[2], a[3], String(a[4]), a[5] || '');
+  }
+
+  // ---- 联机卡牌门控：任意人正在选卡（含开局 15 张）时全员冻结，全部选完才继续 ----
+  _coopCardState(on, open) {
+    if (!this.coopMode || !this.coop || !this.coop.inRoom) return;
+    if (this.coopMode === 'host') {
+      this._coopCards.set(1, { on: !!on, open: !!open });
+      this._coopCardGate();
+    } else {
+      this.coop.broadcastCtl({ k: 'card', c: this._coopCid || 2, on: !!on, open: !!open });
+    }
+  }
+
+  _coopCardGate() {
+    if (this.coopMode !== 'host' || !this.coop) return;
+    const total = Math.max(1, this.coop.members.length);
+    let waiting = 0;
+    for (let cid = 1; cid <= total; cid++) {
+      const st = this._coopCards.get(cid);
+      if (!st || st.on || st.open) waiting++;
+    }
+    const txt = '联机 · 等待队友完成卡牌选择（' + (total - waiting) + '/' + total + ' 已就绪）';
+    if (waiting > 0) {
+      if (this.state === STATE.PLAYING) {
+        this._pause(true);
+        this.state = STATE.WAITCARD;
+        this._coopCardVeil = true;
+        this._showLayer('pause');
+        this.ui.pauseSub.textContent = txt;
+        this.coop.broadcastCtl({ k: 'waitcard', on: true, d: total - waiting, t: total });
+      } else if (this.state === STATE.WAITCARD || (this.state === STATE.PAUSED && this._coopCardVeil)) {
+        this.state = STATE.WAITCARD;
+        this.ui.pauseSub.textContent = txt;
+        this.coop.broadcastCtl({ k: 'waitcard', on: true, d: total - waiting, t: total });
+      }
+    } else if (this.state === STATE.WAITCARD || (this.state === STATE.PAUSED && this._coopCardVeil)) {
+      this._coopCardVeil = false;
+      this._showLayer('');
+      this.state = STATE.PLAYING;
+      this._lastFrame = performance.now();
+      if (!this.isCoarse) this._lockPointer();
+      this.coop.broadcastCtl({ k: 'waitcard', on: false });
+    }
+  }
+
+  _coopGrantXp(v) {
+    if (!v) return;
+    this._addXp(v);
+    if (this.coopMode === 'host' && this.coop && this.coop.isHost && this.coop.guestIds.length) {
+      this.coop.broadcastCtl({ k: 'evt', e: { k: 'xp', v } });
+    }
   }
 
   // 主机：接收客机输入并驱动远端玩家火力
@@ -2203,13 +2366,11 @@ export class LostMode {
     rp.hp = m.hp; rp.maxHp = m.maxHp;
     rp.dmgMul = m.dm || 1;
     rp.weapon = m.w || 'chalk';
+    rp.reloading = !!m.rl; rp.ammo = m.am; rp.magSize = m.ms;
     rp.lastT = performance.now();
-    if (rp.model) {
-      rp.model.position.set(rp.x, rp.y - PLAYER_DEF.radius, rp.z);
-      rp.model.rotation.y = rp.yaw;
-    }
-    // 开火：按客机视角在主机权威世界里做 hitscan
-    if (m.f && (m.seq || 0) > rp.seq && this.world) {
+    this._syncRemoteModel(rp);
+    // 开火：按客机视角在主机权威世界里做 hitscan（换弹中不开火）
+    if (m.f && !m.rl && (m.seq || 0) > rp.seq && this.world) {
       rp.seq = m.seq || 0;
       const eye = this._v1.set(rp.x, rp.y + PLAYER_DEF.eye, rp.z);
       const sy = Math.sin(rp.yaw), cy = Math.cos(rp.yaw), sp = Math.sin(rp.pitch), cp = Math.cos(rp.pitch);
@@ -2268,31 +2429,36 @@ export class LostMode {
     }
   }
 
-  // 远端队友模型（程序化胶囊 + 头 + 粉笔枪，按 cid 配色）
+  // 远端队友：直接用主站真实玩家模型（骨骼动画 / 名牌 / 血条 / 皮肤），不再用占位胶囊
   _makeRemotePlayer(cid, netId) {
     const w = this.world;
     if (!w) return null;
     const hue = ((cid * 71) % 360) / 360;
     const col = new THREE.Color().setHSL(hue, 0.72, 0.62);
-    const g = new THREE.Group();
-    const bodyMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.55, metalness: 0.15, emissive: col, emissiveIntensity: 0.22 });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x1a2230, roughness: 0.7 });
-    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.34, 0.85, 6, 10), bodyMat);
-    body.position.y = 0.92;
-    g.add(body);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10), dark);
-    head.position.y = 1.72;
-    g.add(head);
-    const gun = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.14, 0.72), dark);
-    gun.position.set(0.26, 1.25, -0.38);
-    g.add(gun);
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.52, 0.62, 20), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.7, side: THREE.DoubleSide }));
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.04;
-    g.add(ring);
+    const nick = (this.coop && netId) ? this.coop.peerName(netId, '玩家' + cid) : ('玩家' + cid);
+    const gender = cid % 2 === 0 ? 'girl' : 'boy';
+    const g = createPlayerModel(nick, gender, '#' + col.getHexString());
+    setNameTagsVisible(true);
+    setHealthBarsVisible(true);
     w.scene.add(g);
     return { cid, netId, x: 0, y: 1.3, z: 0, yaw: 0, pitch: 0, hp: 100, maxHp: 100, dmgMul: 1,
-      weapon: 'chalk', seq: 0, sseq: 0, lastT: performance.now(), model: g };
+      weapon: 'chalk', seq: 0, sseq: 0, lastT: performance.now(), model: g, name: nick };
+  }
+
+  _syncRemoteModel(rp) {
+    if (!rp || !rp.model) return;
+    if (rp.netId && this.coop) {
+      const nick = this.coop.peerName(rp.netId, '');
+      if (nick && nick !== rp.name) {
+        rp.name = nick;
+        const col = new THREE.Color().setHSL((((rp.cid * 71) % 360) / 360), 0.72, 0.62);
+        updateNameTag(rp.model, nick, '#' + col.getHexString());
+      }
+    }
+    rp.model.position.set(rp.x, rp.y - PLAYER_DEF.radius, rp.z);
+    rp.model.rotation.y = rp.yaw;
+    setHealthBar(rp.model, rp.hp, rp.maxHp);
+    setHeldItem(rp.model, '', rp.weapon === 'grenade' ? '雾榴弹' : '粉笔');
   }
 
   _removeRemotePlayer(cid) {
@@ -2311,8 +2477,11 @@ export class LostMode {
   }
 
   _removeDeadRemotes() {
+    if (this.state !== STATE.PLAYING) return;
     const now = performance.now();
     for (const [cid, rp] of this._coopGuests) {
+      const cs = this._coopCards.get(cid);
+      if (cs && (cs.on || cs.open)) continue;
       if (now - rp.lastT > 6000) this._removeRemotePlayer(cid);
     }
   }
@@ -2439,12 +2608,12 @@ export class LostMode {
       if (cid === (this._coopCid || 2)) continue;
       plSeen.add(cid);
       let rp = this._coopGuests.get(cid);
-      if (!rp) { rp = this._makeRemotePlayer(cid, ''); if (rp) this._coopGuests.set(cid, rp); }
+      if (!rp) { rp = this._makeRemotePlayer(cid, cid === 1 ? this.coop.host : ''); if (rp) this._coopGuests.set(cid, rp); }
       if (rp && rp.model) {
         rp.x = a[1]; rp.y = a[2]; rp.z = a[3]; rp.yaw = a[4]; rp.pitch = a[5];
         rp.hp = a[6]; rp.maxHp = a[7];
-        rp.model.position.set(rp.x, rp.y - PLAYER_DEF.radius, rp.z);
-        rp.model.rotation.y = rp.yaw;
+        rp.weapon = a[9] || rp.weapon;
+        this._syncRemoteModel(rp);
       }
     }
     for (const cid of [...this._coopGuests.keys()]) if (!plSeen.has(cid)) this._removeRemotePlayer(cid);
@@ -2475,6 +2644,7 @@ export class LostMode {
       x: Math.round(P.pos.x * 100) / 100, y: Math.round(P.pos.y * 100) / 100, z: Math.round(P.pos.z * 100) / 100,
       yw: Math.round(P.yaw * 100) / 100, pt: Math.round(P.pitch * 100) / 100,
       hp: Math.round(P.hp), maxHp: Math.round(P.maxHp), dm: P.damageMul, w: P.weapon,
+      rl: P.reloading ? 1 : 0, am: P.ammo, ms: P.magSize,
       f: fire, seq: this._coopFireSeq || 0, sk, sseq: this._coopSkillSeq || 0,
     });
     this._coopHazardCheck(dt);
@@ -2508,6 +2678,7 @@ export class LostMode {
 
   _coopHostTick(dt) {
     if (!this.coop || !this.coop.isHost || this.state !== STATE.PLAYING) return;
+    this._coopFlushFx();
     this._coopSnapT += dt;
     if (this._coopSnapT >= 0.05) {
       this._coopSnapT = 0;
@@ -2725,7 +2896,7 @@ export class LostMode {
       world.fogWall = createFogWall(scene, { radius: zone.r + 2.5, height: 34, color: zone.fogColor2 || 0x1c3e52 });
       if (this._quality) world.fogWall.visible = this._quality.fogWall;
       world.holo = this._makeHolo(scene, zone);
-      world.vfx = createVFX(scene);
+      world.vfx = this._coopWrapVfx(createVFX(scene));
       if (!this._orbGeo) {
         this._orbGeo = new THREE.OctahedronGeometry(0.14, 0);
         this._orbMat = new THREE.MeshBasicMaterial({ color: 0xffd84a });   // 经验晶球：暖黄，雾里最醒目
@@ -3072,8 +3243,12 @@ export class LostMode {
     if (!this.isCoarse) this._lockPointer();
   }
 
-  _pause() {
+  _pause(remote) {
     if (this.state !== STATE.PLAYING) return;
+    if (!remote && this.coopMode && this.coop && this.coop.inRoom) {
+      if (this.coopMode === 'host') this.coop.broadcastCtl({ k: 'pause', on: true });
+      else this.coop.broadcastCtl({ k: 'pauseReq', on: true });
+    }
     this.state = STATE.PAUSED;
     this.mouseFire = false; this.touchFire = false;
     this.mouseAim = false; this.touchAim = false;
@@ -3088,9 +3263,13 @@ export class LostMode {
     // 触屏丢焦点也能暂停；桌面指针锁被 Esc 解除时走到这里
   }
 
-  _resume(alreadyLocked) {
+  _resume(alreadyLocked, remote) {
     if (this.state !== STATE.PAUSED) return;
     if (this.ui.layers.endlessAsk && this.ui.layers.endlessAsk.classList.contains('lv-show')) return;
+    if (!remote && this.coopMode && this.coop && this.coop.inRoom) {
+      if (this.coopMode === 'host') this.coop.broadcastCtl({ k: 'pause', on: false });
+      else this.coop.broadcastCtl({ k: 'pauseReq', on: false });
+    }
     this._blurAll();
     this._showLayer('');
     this.state = STATE.PLAYING;
@@ -3421,7 +3600,7 @@ export class LostMode {
 
   // 玩家等级越高，怪物血量与伤害略微上调（每级 +2% 血 / +1.5% 伤）
   _dynHp() { return ((this.G && this.G.dynHpK) || 1.25) * (1 + 0.02 * Math.max(0, ((this.P && this.P.level) || 1) - 1)); }
-  _dynDmg() { return ((this.G && this.G.dynDmgK) || 1.10) * (1 + 0.015 * Math.max(0, ((this.P && this.P.level) || 1) - 1)); }
+  _dynDmg() { return ((this.G && this.G.dynDmgK) || 1.10) * (1 + 0.01 * Math.max(0, ((this.P && this.P.level) || 1) - 1)); }
 
   // 巨大广播器的发光共鸣核心：绕塔旋转，过载时变金色放大，只有打中它才吃满伤害
   _makeBossCore(scene, e) {
@@ -3473,7 +3652,7 @@ export class LostMode {
     this.arena = {
       group: g, fogBase: w.scene.fog, boss, phase: 'outer',
       fogT: 0, fogCd: 15, laserCd: 5, cutCd: 13, cutT: 0, cuts: [],
-      sonicCd: 22, sonicT: 0, pushX: 0, pushZ: 0,
+      sonicCd: 0.5, sonicT: 0, pushX: 0, pushZ: 0,
       devices: [], wires: [], core: null,
       swallowT: 0, bellySpawnT: 1.5, orbCd: 4.2, summonCd: 8,
       veil: null, bellyGroup: null,
@@ -3867,8 +4046,8 @@ export class LostMode {
     const dyn = early ? 1 : this._dynHp();
     const modeHp = def.boss ? m.bossHp : m.hp;
     const hpMul = early ? (1 + 0.06 * wv) * modeHp
-      : (def.boss ? (1 + 0.28 * over) : (1 + 0.05 * wv) * (1 + 0.20 * over)) * dyn * modeHp;
-    const spdMul = early ? m.speed : (1 + (wv < 7 ? 0.03 : 0.04) * wv) * (1 + Math.min(0.6, 0.02 * over)) * m.speed;
+      : (def.boss ? (1 + 0.28 * over) : (1 + 0.035 * Math.min(10, wv)) * (1 + 0.16 * over)) * dyn * modeHp;
+    const spdMul = early ? m.speed : (1 + (wv < 7 ? 0.015 : 0.02) * Math.min(10, wv)) * (1 + Math.min(0.18, 0.012 * over)) * m.speed;
     // 精英修饰词：按本波 elite 概率随机套一种（Boss / 分裂出来的小怪不套）
     let elite = null;
     if (!def.boss && !opts.noElite) {
@@ -3876,6 +4055,8 @@ export class LostMode {
       const chance = Math.min(0.60, (wdef.elite || 0) * m.elite * (early ? 1 : dyn));
       if (chance > 0 && Math.random() < chance) elite = ELITES[ELITE_IDS[(Math.random() * ELITE_IDS.length) | 0]];
     }
+    // 怪速上限 7.44 < 玩家疾跑 8.28，保证可风筝；冲刺/冲锋仍是短时爆发
+    const monSpeed = def.boss ? 0 : Math.min(PLAYER_DEF.speed * 1.24, def.speed * spdMul * (elite ? elite.speed : 1));
     const st0 = opts.spawnT != null ? opts.spawnT : (def.boss ? 1.25 : 0.85);
     // 出生前地面预警圈（半径随怪体积 / Boss 放大；时长 = 出生无敌时长）
     let mark = null;
@@ -3892,8 +4073,8 @@ export class LostMode {
       x, z, elite,
       hp: def.hp * hpMul * (elite ? elite.hp : 1), maxHp: def.hp * hpMul * (elite ? elite.hp : 1),
       scale: def.scale * (elite ? elite.scale : 1), radius: def.radius * (elite ? elite.scale : 1),
-      speed: def.speed * spdMul * (elite ? elite.speed : 1),
-      baseSpeed: def.speed * spdMul * (elite ? elite.speed : 1),
+      speed: monSpeed,
+      baseSpeed: monSpeed,
       shieldHp: def.shieldHp || 0, shieldMax: def.shieldHp || 0,
       freezeT: 0, freezeSlow: 0.06, wasFrozen: false,
       spawnT: st0, spawnDur: st0, mark,
@@ -4316,7 +4497,6 @@ export class LostMode {
     if ((plk.studentcard || 0) >= 5 && (isBoss || e.type === 'desk' || e.type === 'bucket')) { orbVal *= 2; orbN += 1; }
     for (let i = 0; i < orbN; i++) this._spawnOrb(e.x, e.z, orbVal / orbN);
     if (this.coopMode === 'host' && this.coop && this.coop.isHost) {
-      this.coop.broadcastCtl({ k: 'evt', e: { k: 'xp', v: orbVal } });
       this.coop.broadcastCtl({ k: 'evt', e: { k: 'kill', x: e.x, z: e.z } });
     }
     if (this._lockTarget === e) this._lockTarget = null;
@@ -4351,6 +4531,7 @@ export class LostMode {
   _spawnDamageNumber(wx, wy, wz, text, cls) {
     const w = this.world;
     if (!w) return;
+    this._coopFxPush(['n', Math.round(wx * 10) / 10, Math.round(wy * 10) / 10, Math.round(wz * 10) / 10, String(text), cls || '']);
     this._v3.set(wx, wy, wz).project(w.camera);
     if (this._v3.z > 1) return;
     const box = this.ui.nums;
@@ -4370,12 +4551,13 @@ export class LostMode {
     if (G.time < (P.godT || 0) || G.time < (P.rushInvulnT || 0)) return;
     const pl = P.passives || {};
     const earlyWave = G.waveIdx < 4 && !this._mode().bossRush;
-    const lateDmg = earlyWave ? 1 : 1 + Math.min(0.30, 0.02 * Math.max(0, G.waveIdx - 5));
-    dmg *= (earlyWave ? 1 : this._dynDmg()) * lateDmg * this._mode().dmg;   // 前 4 波原版伤害，之后动态难度 + 温和波次压力 + 模式倍率
+    const lateDmg = earlyWave ? 1 : 1 + Math.min(0.15, 0.01 * Math.max(0, G.waveIdx - 5));
+    dmg *= (earlyWave ? 1 : Math.min(1.45, this._dynDmg())) * lateDmg * this._mode().dmg;
+    if (G.waveIdx < 10 && !this._mode().bossRush) dmg *= 0.72;   // 前 10 波温和曲线，避免一碰就死
     if (pl.deangaze) dmg *= 1.10;        // 教导主任的凝视：自身受伤 +10%
     if (this._inReson) dmg *= 0.55;      // 反相共鸣圈内减伤
     dmg *= Math.pow(0.90, (P.stacks && P.stacks.dodge) || 0);   // 侧身躲闪
-    P.hurtIframe = earlyWave ? 0.14 : 0.12;
+    P.hurtIframe = earlyWave ? 0.34 : 0.28;
     P.lastHurtT = G.time;          // 脱战回血计时：每次受击都重置（需连续 5 秒未受伤）
     P.stealthT = 0; P.stillT = 0;  // 受击破隐身
     // 反手举报：受击后 2s 内下一发增伤（5s 内最多触发 1 次）
@@ -6664,14 +6846,23 @@ export class LostMode {
     this.orbs.splice(idx, 1);
   }
 
-  _updateOrbs(dt) {
+  _updateOrbs(dt, visualOnly) {
     const G = this.G, P = this.P;
-    const tx = P.pos.x, ty = P.pos.y + 0.55, tz = P.pos.z;
+    // 主机权威：任一队员靠近晶球都能吸收，经验共享给全部人
+    const targets = [{ x: P.pos.x, y: P.pos.y + 0.55, z: P.pos.z }];
+    if (!visualOnly && this.coopMode === 'host' && this.coop && this.coop.isHost) {
+      for (const rp of this._coopGuests.values()) targets.push({ x: rp.x, y: rp.y + 0.55, z: rp.z });
+    }
     for (let i = this.orbs.length - 1; i >= 0; i--) {
       const o = this.orbs[i];
       o.age += dt;
       if (o.age > 0.28) {
-        const dx = tx - o.x, dy = ty - o.y, dz = tz - o.z;
+        let t0 = targets[0], best = Infinity;
+        for (const t of targets) {
+          const dd = Math.hypot(t.x - o.x, t.z - o.z);
+          if (dd < best) { best = dd; t0 = t; }
+        }
+        const dx = t0.x - o.x, dy = t0.y - o.y, dz = t0.z - o.z;
         const d = Math.hypot(dx, dz) || 1e-4;
         if (o.pull || d < P.magnet || ((P.passives && P.passives.magnetp) || 0) >= 5) {
           o.pull = true;
@@ -6684,7 +6875,17 @@ export class LostMode {
           o.x += o.vx * dt; o.y += o.vy * dt; o.z += o.vz * dt;
           if (Math.hypot(dx, dy, dz) < 1.05 || d < 0.85) {
             P.pickupBuffT = G.time + 1;       // 磁吸体质：拾取后 1s 移速加成
-            this._addXp(o.val);
+            if (visualOnly) {
+              // 客机只做本地视觉与音效；经验由主机权威共享下发
+              if (G.time - G.lastPickupSfx > 0.06) {
+                G.lastPickupSfx = G.time;
+                sfx('pickup');
+                if (this.world) this.world.vfx.burst(o.x, o.y, o.z, [1, 0.84, 0.36], 4, 2, 0.26, 0.24);
+              }
+              this._releaseOrb(i);
+              continue;
+            }
+            this._coopGrantXp(o.val);
             if (G.time - G.lastPickupSfx > 0.06) {
               G.lastPickupSfx = G.time;
               sfx('pickup');
@@ -7046,6 +7247,11 @@ export class LostMode {
     const w = this.world, G = this.G, P = this.P;
     const weapon = w && w.weapon;
     if (!weapon) return;
+    if (this.coopMode === 'guest' && P.reloading && G.time >= P.reloadEnd) {
+      P.reloading = false;
+      P.ammo = P.magSize;
+      this._updateHud(0);
+    }
     if (weapon.update) weapon.update(dt);
     if (weapon.mixer) weapon.mixer.update(dt);
     // 开镜（右键 / 触屏开镜键按住）：aimK 0..1 平滑过渡 → FOV 收窄、武器居中贴近、准星收束
@@ -7263,6 +7469,7 @@ export class LostMode {
     this.ui.luTitle.textContent = (this._openingLeft > 0)
       ? ('开局构筑 · ' + (OPENING_PICKS - this._openingLeft + 1) + ' / ' + OPENING_PICKS)
       : ('升级 · Lv.' + P.level);
+    this._coopCardState(true, this._openingLeft > 0);
     this._rollLevelUp();
     this._showLayer('levelup');
     sfx('levelup');
@@ -7425,6 +7632,7 @@ export class LostMode {
     this.state = STATE.PLAYING;
     this._lastFrame = performance.now();
     this._blurAll();
+    this._coopCardState(false, false);
     if (!this.isCoarse) this._lockPointer();
   }
 
@@ -7976,6 +8184,7 @@ export class LostMode {
   // ---------------------------------------------------------------------------
   frame(dt) {
     if (!this.active) return;
+    if (this.coopMode === 'host') this._coopFlushFx();
     // 落失校园接管主循环后 Game 不再上报 state；这里低频续报，保证联机大厅能扫到本人与真实昵称
     this._coopStateT = (this._coopStateT || 0) - dt;
     if (this._coopStateT <= 0) {
@@ -8003,9 +8212,11 @@ export class LostMode {
       if (this.state === STATE.PLAYING) this._updateOrbit(dt);
       if (this.state === STATE.PLAYING) this._updateSkills(dt);
       if (this.state === STATE.PLAYING) this._updatePassiveTimers(dt);
+      if (this.state === STATE.PLAYING) this._updateOrbs(dt, true);
       this._updateDying(dt);
       this._updateFx(dt);
       if (this.state === STATE.PLAYING) { this._updateAmbient(dt); this._updateHud(dt); }
+      if (this._coopGuests.size) tickPlayerModels(dt);
       if (w.obstacles) w.obstacles.update(this.G.time);
       if (w.fogWall) w.fogWall.update(dt);
       w.timeSky.update(w.zone.time, w.camera);
@@ -8036,6 +8247,7 @@ export class LostMode {
       this._updateDying(dt);
       this._updateFx(dt);
       if (this.state === STATE.PLAYING) { this._updateAmbient(dt); this._updateHud(dt); }
+      if (this._coopGuests.size) tickPlayerModels(dt);
       if (w.obstacles) w.obstacles.update(this.G.time);
       if (w.fogWall) w.fogWall.update(dt);
       w.timeSky.update(w.zone.time, w.camera);
