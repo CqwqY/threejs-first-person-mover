@@ -3651,8 +3651,10 @@ export class LostMode {
     w.scene.add(g);
     this.arena = {
       group: g, fogBase: w.scene.fog, boss, phase: 'outer',
-      fogT: 0, fogCd: 15, laserCd: 5, cutCd: 13, cutT: 0, cuts: [],
-      sonicCd: 0.5, sonicT: 0, pushX: 0, pushZ: 0,
+      fogT: 0, cutT: 0, cuts: [],
+      sonicT: 0, pushX: 0, pushZ: 0,
+      // 大招顺序队列：整场每个技能只实战一次，且同一时刻只存在一个
+      skillQueue: ['sonic', 'laser', 'cut', 'fog'], skillIdx: 0, skillGap: 0.5, laserLockT: 0,
       devices: [], wires: [], core: null,
       swallowT: 0, bellySpawnT: 1.5, orbCd: 4.2, summonCd: 8,
       veil: null, bellyGroup: null,
@@ -3760,6 +3762,7 @@ export class LostMode {
       new THREE.MeshBasicMaterial({ color: 0x56ffc8, transparent: true, opacity: 0.32, blending: THREE.AdditiveBlending, depthWrite: false }));
     glow.position.set(tx, 16, tz);
     a.group.add(glow);
+    a.laserLockT = 1.5;
     this._delayed.push({ kind: 'bossLaser', t: 1.5, x: tx, z: tz, r: 2.9, dmg: 22, glow });
     sfx('warn');
   }
@@ -3965,19 +3968,23 @@ export class LostMode {
       if (a.sonicT <= 0) { a.sonicT = 0; a.pushX = a.pushZ = 0; this._clearWires(a); }
     }
     if (e.paralyzeT > 0) { e.paralyzeT -= dt; return; }
-    // 锁定天降激光
-    a.laserCd -= dt;
-    if (a.laserCd <= 0) { this._startLaserLock(a); a.laserCd = enraged ? 5.2 : 7.2; }
-    // 噬光浓雾 + 黑暗装置
-    a.fogCd -= dt;
-    if (a.fogCd <= 0 && a.fogT <= 0) { this._startDarkFog(a); a.fogCd = enraged ? 22 : 26; }
-    // 切割场地
-    a.cutCd -= dt;
-    if (a.cutCd <= 0 && a.cutT <= 0) { this._startCut(a); a.cutCd = enraged ? 15 : 18; }
-    // 20s 持久音波 + 外露电线
-    a.sonicCd -= dt;
-    if (a.sonicCd <= 0 && a.sonicT <= 0) { this._startSonic(a, e); a.sonicCd = enraged ? 26 : 32; }
-    // 低频环形音波弹
+    // Boss 主动技能：逐个排队释放，整场每个只实战一次，同一时刻只存在一个
+    if (a.laserLockT > 0) a.laserLockT -= dt;
+    const skillBusy = a.fogT > 0 || a.cutT > 0 || a.sonicT > 0 || a.laserLockT > 0;
+    if (skillBusy) {
+      a.skillGap = 2.6;
+    } else {
+      a.skillGap -= dt;
+      if (a.skillGap <= 0 && a.skillIdx < a.skillQueue.length) {
+        const sk = a.skillQueue[a.skillIdx++];
+        if (sk === 'sonic') this._startSonic(a, e);
+        else if (sk === 'laser') this._startLaserLock(a);
+        else if (sk === 'cut') this._startCut(a);
+        else if (sk === 'fog') this._startDarkFog(a);
+        a.skillGap = 2.6;
+      }
+    }
+    // 低频环形音波弹：整场仅一轮
     a.orbCd -= dt;
     if (a.orbCd <= 0) {
       const n = enraged ? 14 : 10, spd = enraged ? 10 : 8.5, baseA = Math.random() * Math.PI * 2;
@@ -3986,7 +3993,7 @@ export class LostMode {
         this._fireEnemyProj(e.x, 1.2, e.z, Math.cos(ang) * spd, 0, Math.sin(ang) * spd, 0xe45cff, enraged ? 10 : 8);
       }
       w.vfx.shockwave(e.x, 1.0, e.z, 5.5, 0xe45cff, 0.45, 0.9);
-      a.orbCd = enraged ? 3.6 : 4.8;
+      a.orbCd = Infinity;
     }
     // 外圈怪群：从课桌外场涌上桌面
     a.summonCd -= dt;
@@ -6970,7 +6977,8 @@ export class LostMode {
     if (pl('fogcrit') && fogEdge) dmgMul *= 1 + 0.10 * pl('fogcrit');
     P.damageMul = dmgMul;
     P.critChance = P.baseCritChance + (pl('fogcrit') >= 5 && fogEdge ? 0.15 : 0);
-    P.fireRate = P.baseFireRate * (G.time < (P.nightReadT || 0) ? 1 + 0.05 * pl('nightread') : 1);
+    const wpnRateMul = P.weapon === 'grenade' ? GRENADE_DEF.fireRate / PLAYER_DEF.fireRate : 1;
+    P.fireRate = P.baseFireRate * wpnRateMul * (G.time < (P.nightReadT || 0) ? 1 + 0.05 * pl('nightread') : 1);
     // 考前突击满层：低血时获得 2s 无敌（45s CD）
     if (pl('rush') >= 5 && lowHp && G.time >= (P.rushInvulnCd || 0)) {
       P.rushInvulnCd = G.time + 45;

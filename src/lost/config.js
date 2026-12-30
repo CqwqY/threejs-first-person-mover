@@ -200,7 +200,7 @@ export const GRENADE_DEF = {
   name: '雾榴弹',
   magSize: 6,        // 弹巢容量（弹匣扩容每层 +2）
   reloadTime: 1.65,  // 换弹时长（弹匣扩容每层 ×0.9）
-  fireRate: 1.15,    // 发/秒
+  fireRate: 0.62,    // 发/秒（约 1.6s 一发，明显慢于粉笔枪）
   damage: 105,       // 中心伤害（× 玩家伤害倍率）
   splash: 5.0,       // 爆炸半径(m)
   projSpeed: 25,     // 出膛初速
