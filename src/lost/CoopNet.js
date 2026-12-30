@@ -144,6 +144,7 @@ export class LostCoop {
     this._sendSignal(this.host, { k: 'accept', room: this.room, guest: this.selfId });
     this._emitRoom();
     this._status('已接受邀请，等待房主直连…');
+    if (this.hooks.onInviteResolved) this.hooks.onInviteResolved(inv);
   }
 
   declineInvite(inv) {
@@ -151,6 +152,7 @@ export class LostCoop {
     this.invites = this.invites.filter((x) => x !== inv);
     this._sendSignal(inv.host, { k: 'decline', host: this.selfId });
     this._emitRoom();
+    if (this.hooks.onInviteResolved) this.hooks.onInviteResolved(inv);
   }
 
   startGame(cfg) {

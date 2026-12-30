@@ -1930,6 +1930,9 @@ export class LostMode {
         this._refreshCoop();
         this._toast('收到联机邀请', 2200);
       },
+      onInviteResolved: () => {
+        if (this.game && this.game._coopInviteConfirm) this.game._coopInviteConfirm.dismiss();
+      },
       onRoom: () => this._refreshCoop(),
       onStatus: (s) => { this.ui.coopStatus.textContent = s; },
       onStart: (cfg) => {

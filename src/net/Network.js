@@ -91,6 +91,7 @@ export class Network {
     this._lastPingSent = 0;
     this._selfId = '';
     this._meshHandlers = {};
+    this._signalHandlers = []; // 多个模块可同时监听 signal（主站全局邀请 + 落失联机）
     this._mesh = null;
     // ICE 服务器：STUN 列表 + 可选 TURN（URL 参数 ?turn=turn:host:port&turnuser=..&turnpass=..）
     const iceServers = STUN_SERVERS.map((u) => ({ urls: u }));
@@ -294,7 +295,7 @@ export class Network {
     }
     if (msg.t === 'signal') {
       if (this._mesh) this._mesh.handleSignal(msg);
-      else if (this._meshHandlers && this._meshHandlers.onSignal) this._meshHandlers.onSignal(msg);
+      else for (const h of this._signalHandlers.slice()) { try { h(msg); } catch (e) { console.warn('[net] signal 处理异常：', e); } }
       return;
     }
     if (msg.t === 'rtc_answer') { this._onRtcAnswer(msg); return; }
@@ -334,8 +335,13 @@ export class Network {
     return 'wss';
   }
 
-  // 注册玩家网格回调：onOpen(id) / onClose(id) / onState(id, state)
+  // 注册玩家网格回调：onOpen(id) / onClose(id) / onState(id, state)；onSignal 支持多监听
   setMeshHandlers(h) {
+    if (h && h.onSignal) {
+      if (!this._signalHandlers.includes(h.onSignal)) this._signalHandlers.push(h.onSignal);
+      h = Object.assign({}, h);
+      delete h.onSignal;
+    }
     this._meshHandlers = Object.assign(this._meshHandlers || {}, h || {});
   }
 

@@ -722,6 +722,7 @@ export class Game {
       onOpen: (id) => this._directIds.add(id),
       onClose: (id) => this._directIds.delete(id),
       onState: (id, st) => this.playerManager.applyPeerState(id, st),
+      onSignal: (msg) => this._onCoopSignalGlobal(msg),
     });
     // 连接状态 UI：重连中显示角标，5 次失败显示「网络错误」面板
     this._netBadge = null;   // 顶部「正在重连 (n/5)…」角标
@@ -1216,6 +1217,7 @@ export class Game {
     this._hidePanel = this._createHidePanel();
     this._invitePanel = this._createInvitePanel(); // 邀请传送：挑一个在线玩家发邀请
     this._tpConfirm = this._createTpConfirm();     // 邀请传送：收到邀请时的确认框
+    this._coopInviteConfirm = this._createCoopInviteConfirm(); // 联机肉鸽邀请：全局同级别确认框
     this._tpCdUntil = 0;                           // 邀请传送：自己加的冷却（技能槽只有 800ms 防连点）
     this._hideArrow = this._createHideArrow();
     this._hideTxtCache = '';
@@ -5061,6 +5063,51 @@ export class Game {
     };
   }
 
+  // 联机肉鸽邀请：与「收到传送邀请」同层级（z-index 9760），在未进落失校园/匹配时也能收到并加入
+  _createCoopInviteConfirm() {
+    const ov = document.createElement('div');
+    ov.style.cssText =
+      'position:fixed;inset:0;z-index:9760;display:none;background:rgba(15,20,30,.45);' +
+      'align-items:center;justify-content:center;font:14px/1.5 system-ui,"Microsoft YaHei",sans-serif;';
+    const card = document.createElement('div');
+    card.className = 'kui-panel';
+    card.style.cssText = 'width:min(380px,88vw);box-sizing:border-box;';
+    card.innerHTML =
+      '<div class="kui-panel__body">' +
+      '<h3 class="kui-title" style="margin:0 0 10px;font-size:16px;">收到联机肉鸽邀请</h3>' +
+      '<div class="coop-text" style="margin-bottom:14px;"></div>' +
+      '<div style="display:flex;gap:10px;justify-content:flex-end;">' +
+      '<button class="coop-no kui-btn kui-btn--ghost" type="button">拒绝</button>' +
+      '<button class="coop-yes kui-btn kui-btn--primary" type="button">同意并加入</button></div>' +
+      '</div>';
+    ov.appendChild(card);
+    document.body.appendChild(ov);
+    const text = card.querySelector('.coop-text');
+    let onYes = null, onNo = null, timer = 0;
+    const finish = (ok, fire) => {
+      const yes = onYes, no = onNo;
+      onYes = null; onNo = null;
+      clearTimeout(timer); timer = 0;
+      ov.style.display = 'none';
+      if (fire) { if (ok) { if (yes) yes(); } else if (no) no(); }
+    };
+    card.querySelector('.coop-yes').addEventListener('click', () => finish(true, true));
+    card.querySelector('.coop-no').addEventListener('click', () => finish(false, true));
+    return {
+      ov,
+      show: (who, room, yes, no) => {
+        text.textContent = '「' + who + '」邀请你一起打联机肉鸽（房间 ' + (room || '—') + '），是否加入？';
+        onYes = yes; onNo = no;
+        ov.style.display = 'flex';
+        clearTimeout(timer);
+        timer = setTimeout(() => finish(false, true), 20000);
+      },
+      isOpen: () => ov.style.display !== 'none',
+      hide: () => finish(false, true),
+      dismiss: () => finish(false, false),
+    };
+  }
+
   // 用道具：开面板挑人（冷却由这里控）
   _useInviteTp() {
     const now = performance.now();
@@ -5087,6 +5134,7 @@ export class Game {
   // 收到邀请：弹确认；同意 → 回报 + 立刻传送到他的坐标
   _onTpInvite(msg) {
     if (!msg || !msg.from) return;
+    if (this._coopInviteConfirm && this._coopInviteConfirm.isOpen()) this._coopInviteConfirm.dismiss();
     const from = String(msg.from);
     const x = Number(msg.x), y = Number(msg.y), z = Number(msg.z);
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return; // 坐标非法：别把人传到 NaN
@@ -5098,6 +5146,34 @@ export class Game {
       this._toast('已传送到「' + who + '」身边');
     }, () => {
       this.network.sendTpReply(from, false);
+    });
+  }
+
+  // 联机肉鸽邀请：全局监听 signal，没进落失校园/匹配也会弹与「收到传送邀请」同级的确认框
+  _onCoopSignalGlobal(msg) {
+    const d = msg && msg.data;
+    if (!d || d.app !== 'lost' || d.k !== 'invite') return;
+    const selfId = (this.network && this.network.selfId) || '';
+    const host = String(d.host || msg.from || d.from || '');
+    if (!host || host === selfId) return;
+    const rp = this.playerManager && this.playerManager.players.get(host);
+    const who = (rp && rp.name) || String(d.nick || '') || ('玩家 ' + host.slice(-4));
+    const inv = { host, hostName: String(d.nick || ''), room: String(d.room || ''), zoneId: d.zoneId, modeId: d.modeId };
+    if (this._tpConfirm && this._tpConfirm.isOpen()) this._tpConfirm.hide();
+    this._coopInviteConfirm.show(who, inv.room, () => {
+      if (this._combat) { this._toast('对战中不能进入联机肉鸽'); return; }
+      this._enterLost();
+      const coop = this._lost && this._lost.coop;
+      if (!coop) { this._toast('联机组件未就绪，请重试'); return; }
+      coop.setPeerName(host, who);
+      coop.acceptInvite(inv);
+    }, () => {
+      const coop = this._lost && this._lost.coop;
+      if (coop) coop.declineInvite(inv);
+      else if (this.network) this.network.send({
+        t: 'signal', to: host, from: selfId,
+        data: { app: 'lost', k: 'decline', host: selfId, from: selfId, src: selfId, room: inv.room },
+      });
     });
   }
 
