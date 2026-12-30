@@ -1,7 +1,29 @@
-// 落失校园 · 特效：粒子池 / 弹道拖尾 / 冲击波环 / 雾墙（全部程序化贴图，零外部资源）
+// 落失校园 · 特效：全部改用 CC0 贴图精灵 / 贴图粒子（Kenney Particle Pack，public/assets/vfx，LICENSE.txt）
+// 不再用 RingGeometry / CircleGeometry / CylinderGeometry / Line 拼几何模型特效；
+// 贴图未加载完成时先用程序化 Canvas 纹理占位，避免首帧空白。
 import * as THREE from 'three';
 
-// 白色径向渐变（粒子/光晕通用），颜色由材质或顶点色决定
+const VFX_BASE = (import.meta.env?.BASE_URL || './') + 'assets/vfx/';
+const loader = new THREE.TextureLoader();
+
+// 返回一张可原地重绘的 CanvasTexture：贴图下载完成后画进同一张 canvas，
+// 所有引用它的材质自动生效，且统一缩放到较小尺寸以节省显存
+function loadVfxTex(name, fallback, wrap = false) {
+  const tex = fallback();
+  const c = tex.image;
+  const ctx = c.getContext('2d');
+  if (wrap) {
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  }
+  loader.load(VFX_BASE + name + '.png', (img) => {
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    tex.needsUpdate = true;
+  }, undefined, () => { /* 离线/404 时保留 fallback */ });
+  return tex;
+}
+
+// 白色径向渐变（贴图加载前的占位）
 export function makeGlowTexture(size = 64) {
   const c = document.createElement('canvas');
   c.width = c.height = size;
@@ -18,7 +40,7 @@ export function makeGlowTexture(size = 64) {
   return t;
 }
 
-// 雾团噪声（雾墙用）：多层软斑叠出流动的云翳
+// 占位雾团噪声（贴图加载前使用）
 export function makeCloudTexture(w = 256, h = 128) {
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
@@ -47,7 +69,7 @@ export function makeCloudTexture(w = 256, h = 128) {
   return t;
 }
 
-// 单池粒子：position + 自定义 aColor(4) + aSize(1)，一次 draw call
+// 单池贴图粒子：position + aColor(4) + aSize(1)，一次 draw call
 class ParticlePool {
   constructor(scene, max, tex, blending) {
     this.max = max;
@@ -56,7 +78,6 @@ class ParticlePool {
     this.pos = new Float32Array(max * 3);
     this.col = new Float32Array(max * 4);
     this.siz = new Float32Array(max);
-    // 模拟数据
     this.vx = new Float32Array(max);
     this.vy = new Float32Array(max);
     this.vz = new Float32Array(max);
@@ -150,74 +171,75 @@ class ParticlePool {
   setScale(s) { this.mat.uniforms.uScale.value = s; }
 }
 
-// 粒子总成：发光池（加色）+ 烟雾池（普通混合）
-export function createVFX(scene) {
-  const glowTex = makeGlowTexture(64);
-  const glow = new ParticlePool(scene, 560, glowTex, THREE.AdditiveBlending);
-  const smoke = new ParticlePool(scene, 260, glowTex, THREE.NormalBlending);
-  // 拖尾句柄池
-  const tracerPool = [];
-  for (let i = 0; i < 18; i++) {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
-    const mat = new THREE.LineBasicMaterial({
-      color: 0x8ef6ff, transparent: true, opacity: 0,
-      blending: THREE.AdditiveBlending, depthWrite: false,
-    });
-    const line = new THREE.Line(geo, mat);
-    line.frustumCulled = false;
-    line.visible = false;
-    scene.add(line);
-    tracerPool.push({ line, life: 0, maxLife: 0.08 });
-  }
-  let tracerCur = 0;
+const ADD = THREE.AdditiveBlending;
+const NORM = THREE.NormalBlending;
+function texMaterial(tex, color, opacity = 0, extra = {}) {
+  return new THREE.MeshBasicMaterial({
+    map: tex, color, transparent: true, opacity, side: THREE.DoubleSide,
+    blending: ADD, depthWrite: false, ...extra,
+  });
+}
 
-  // 冲击波环池
-  const ringGeo = new THREE.RingGeometry(0.86, 1, 56);
+export function createVFX(scene) {
+  const texGlow = loadVfxTex('glow', () => makeGlowTexture(128));
+  const texRing = loadVfxTex('ring', () => makeGlowTexture(128));
+  const texSmoke = loadVfxTex('smoke', () => makeGlowTexture(128));
+  const texMist = loadVfxTex('mist', () => makeGlowTexture(128));
+  const texSpark = loadVfxTex('spark', () => makeGlowTexture(128));
+  const texMuzzle = loadVfxTex('muzzle', () => makeGlowTexture(128));
+  const texFlare = loadVfxTex('flare', () => makeGlowTexture(128));
+  const texVortex = loadVfxTex('vortex', () => makeGlowTexture(128));
+  const texBurst = loadVfxTex('burst', () => makeGlowTexture(128));
+  const texTrace = loadVfxTex('trace', () => makeGlowTexture(128));
+
+  const glow = new ParticlePool(scene, 560, texGlow, ADD);
+  const smoke = new ParticlePool(scene, 260, texSmoke, NORM);
+  const spark = new ParticlePool(scene, 320, texSpark, ADD);
+
+  const quad = new THREE.PlaneGeometry(1, 1);
+  let camera = null;
+
+  // 枪口火光：muzzle 焰形 + flare 星芒双层精灵
+  const flashMat = new THREE.SpriteMaterial({ map: texMuzzle, color: 0xa9f7ff, transparent: true, opacity: 0, blending: ADD, depthWrite: false });
+  const flash = new THREE.Sprite(flashMat);
+  flash.visible = false;
+  scene.add(flash);
+  const starMat = new THREE.SpriteMaterial({ map: texFlare, color: 0xe4ffff, transparent: true, opacity: 0, blending: ADD, depthWrite: false });
+  const flashStar = new THREE.Sprite(starMat);
+  flashStar.visible = false;
+  scene.add(flashStar);
+  let flashLife = 0;
+
+  // 冲击波环：柔光环贴图 + 放射爆裂贴图双层平铺
   const rings = [];
-  for (let i = 0; i < 6; i++) {
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0x7df9ff, transparent: true, opacity: 0, side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending, depthWrite: false,
-    });
-    const m = new THREE.Mesh(ringGeo, mat);
-    m.rotation.x = -Math.PI / 2;
-    m.visible = false;
-    scene.add(m);
-    rings.push({ mesh: m, life: 0, dur: 0.5, r0: 0.5, r1: 5 });
+  for (let i = 0; i < 8; i++) {
+    const g = new THREE.Group();
+    const ringMat = texMaterial(texRing, 0x7df9ff);
+    const ring = new THREE.Mesh(quad, ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    const burstMat = texMaterial(texBurst, 0xffffff);
+    const burstMesh = new THREE.Mesh(quad, burstMat);
+    burstMesh.rotation.x = -Math.PI / 2;
+    burstMesh.position.y = 0.01;
+    g.add(ring, burstMesh);
+    g.visible = false;
+    scene.add(g);
+    rings.push({ group: g, ringMat, burstMat, life: 0, dur: 0.5, r0: 0.5, r1: 5 });
   }
   let ringCur = 0;
 
-  // 生成一张小光斑 Sprite（枪口火光）
-  const spriteMat = new THREE.SpriteMaterial({
-    map: glowTex, color: 0xa9f7ff, transparent: true, opacity: 0,
-    blending: THREE.AdditiveBlending, depthWrite: false,
-  });
-  const flash = new THREE.Sprite(spriteMat);
-  flash.scale.setScalar(0.55);
-  flash.visible = false;
-  scene.add(flash);
-  let flashLife = 0;
-
-  // ---- 出生预警圈池（怪出生前地面提示：外圈脉冲 + 内圈填充随倒计时涨满）----
-  const markRingGeo = new THREE.RingGeometry(0.82, 1.0, 48);
-  const markFillGeo = new THREE.CircleGeometry(0.98, 36);
+  // 地面出生预警圈：外圈柔光环脉冲 + 内圈放射填充随倒计时涨满
   const marks = [];
   for (let i = 0; i < 20; i++) {
     const g = new THREE.Group();
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0x8ef6ff, transparent: true, opacity: 0, side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending, depthWrite: false,
-    });
-    const ring = new THREE.Mesh(markRingGeo, ringMat);
+    const ringMat = texMaterial(texRing, 0x8ef6ff);
+    const ring = new THREE.Mesh(quad, ringMat);
     ring.rotation.x = -Math.PI / 2;
-    const fillMat = new THREE.MeshBasicMaterial({
-      color: 0x8ef6ff, transparent: true, opacity: 0, side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending, depthWrite: false,
-    });
-    const fill = new THREE.Mesh(markFillGeo, fillMat);
+    const fillMat = texMaterial(texBurst, 0x8ef6ff);
+    const fill = new THREE.Mesh(quad, fillMat);
     fill.rotation.x = -Math.PI / 2;
-    g.add(ring); g.add(fill);
+    fill.position.y = 0.005;
+    g.add(ring, fill);
     g.position.y = 0.06;
     g.visible = false;
     scene.add(g);
@@ -225,27 +247,110 @@ export function createVFX(scene) {
   }
   let markCur = 0;
 
-  // ---- 折线电弧池（连锁电弧 / 落雷折线）----
+  // 弹道拖尾：面向相机的贴图光带（替代 1px Line）
+  const tracers = [];
+  for (let i = 0; i < 20; i++) {
+    const mat = texMaterial(texMist, 0x8ef6ff);
+    const mesh = new THREE.Mesh(quad, mat);
+    mesh.frustumCulled = false;
+    mesh.visible = false;
+    mesh.renderOrder = 6;
+    scene.add(mesh);
+    tracers.push({ mesh, mat, from: new THREE.Vector3(), to: new THREE.Vector3(), life: 0, maxLife: 0.08, opacity: 0.9 });
+  }
+  let tracerCur = 0;
+
+  // 折线电弧：面向相机的贴图光带 ribbon（替代硬折线 Line）
   const ARC_N = 9;
   const arcs = [];
   for (let i = 0; i < 10; i++) {
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array((ARC_N + 1) * 3), 3));
-    const mat = new THREE.LineBasicMaterial({
-      color: 0x9fe8ff, transparent: true, opacity: 0,
-      blending: THREE.AdditiveBlending, depthWrite: false,
-    });
-    const line = new THREE.Line(geo, mat);
-    line.frustumCulled = false;
-    line.visible = false;
-    scene.add(line);
-    arcs.push({ line, mat, geo, life: 0, maxLife: 0.2, opacity: 1 });
+    const pos = new Float32Array((ARC_N + 1) * 2 * 3);
+    const uv = new Float32Array((ARC_N + 1) * 2 * 2);
+    const idx = [];
+    for (let k = 0; k <= ARC_N; k++) {
+      uv[k * 4] = 0; uv[k * 4 + 1] = k / ARC_N;
+      uv[k * 4 + 2] = 1; uv[k * 4 + 3] = k / ARC_N;
+      if (k < ARC_N) {
+        const a = k * 2;
+        idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      }
+    }
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    geo.setIndex(idx);
+    const mat = texMaterial(texTrace, 0x9fe8ff);
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.frustumCulled = false;
+    mesh.visible = false;
+    mesh.renderOrder = 6;
+    scene.add(mesh);
+    arcs.push({ mesh, mat, geo, pos, pts: new Float32Array((ARC_N + 1) * 3), life: 0, maxLife: 0.2, opacity: 1 });
   }
   let arcCur = 0;
 
+  const tmpA = new THREE.Vector3();
+  const tmpB = new THREE.Vector3();
+  const tmpC = new THREE.Vector3();
+  const tmpQ = new THREE.Quaternion();
+
+  function orientRibbon(a) {
+    if (!camera) return;
+    const { pos, pts } = a;
+    for (let i = 0; i <= ARC_N; i++) {
+      const i3 = i * 3;
+      tmpA.set(pts[i3], pts[i3 + 1], pts[i3 + 2]);
+      const p0 = Math.max(0, i - 1) * 3;
+      const p1 = Math.min(ARC_N, i + 1) * 3;
+      tmpB.set(pts[p1] - pts[p0], pts[p1 + 1] - pts[p0 + 1], pts[p1 + 2] - pts[p0 + 2]);
+      if (tmpB.lengthSq() < 1e-6) tmpB.set(0, 1, 0);
+      tmpB.normalize();
+      tmpC.copy(camera.position).sub(tmpA).normalize();
+      tmpC.crossVectors(tmpB, tmpC);
+      if (tmpC.lengthSq() < 1e-6) tmpC.set(1, 0, 0);
+      tmpC.normalize().multiplyScalar(0.13);
+      const o = i * 6;
+      pos[o] = tmpA.x + tmpC.x; pos[o + 1] = tmpA.y + tmpC.y; pos[o + 2] = tmpA.z + tmpC.z;
+      pos[o + 3] = tmpA.x - tmpC.x; pos[o + 4] = tmpA.y - tmpC.y; pos[o + 5] = tmpA.z - tmpC.z;
+    }
+    a.geo.attributes.position.needsUpdate = true;
+  }
+
   return {
-    glow, smoke,
-    // 地面出生预警圈：返回池对象（调用方不用管回收，到时自动消失）
+    glow, smoke, spark,
+    setCamera(c) { camera = c; },
+    // 贴图书面光柱：Boss 锁定激光用，交叉贴图片替代圆柱模型
+    createBeam(x, y, z, radius, height, color = 0x56ffc8) {
+      const g = new THREE.Group();
+      for (let k = 0; k < 3; k++) {
+        const m = new THREE.Mesh(quad, texMaterial(k === 2 ? texTrace : texGlow, color, k === 2 ? 0.7 : 0.42));
+        m.scale.set(radius * (k === 2 ? 1.1 : 2.1), height, 1);
+        m.rotation.y = k * Math.PI / 3;
+        m.position.y = height / 2;
+        g.add(m);
+      }
+      g.position.set(x, y, z);
+      scene.add(g);
+      return g;
+    },
+    // 贴图能量裂隙：Boss 场地切割用，替代纯色几何平面
+    createRift(x, z, w, d, color = 0xff3f7a) {
+      const m = new THREE.Mesh(quad, texMaterial(texSpark, color, 0.08));
+      m.rotation.x = -Math.PI / 2;
+      m.position.set(x, 0.04, z);
+      m.scale.set(w, d, 1);
+      scene.add(m);
+      return m;
+    },
+    // 贴图装置光环：黑暗装置/电线光效
+    createHalo(x, y, z, r, color = 0xc06bff) {
+      const m = new THREE.Mesh(quad, texMaterial(texVortex, color, 0.85));
+      m.rotation.x = -Math.PI / 2;
+      m.position.set(x, y, z);
+      m.scale.set(r * 2, r * 2, 1);
+      scene.add(m);
+      return m;
+    },
     spawnMark(x, z, dur, radius, color = 0x8ef6ff) {
       const m = marks[markCur];
       markCur = (markCur + 1) % marks.length;
@@ -256,11 +361,10 @@ export function createVFX(scene) {
       m.fillMat.color.setHex(color);
       return m;
     },
-    // 折线电弧（两点之间随机抖动的闪电）
     arc(ax, ay, az, bx, by, bz, color = 0x9fe8ff, life = 0.22, jag = 0.45, opacity = 1) {
       const a = arcs[arcCur];
       arcCur = (arcCur + 1) % arcs.length;
-      const arr = a.geo.attributes.position.array;
+      const { pts } = a;
       const dx = bx - ax, dy = by - ay, dz = bz - az;
       const len = Math.hypot(dx, dy, dz) || 1;
       const ux = dx / len, uy = dy / len, uz = dz / len;
@@ -273,53 +377,57 @@ export function createVFX(scene) {
         const k = Math.sin(t * Math.PI);
         const j1 = (Math.random() - 0.5) * jag * k;
         const j2 = (Math.random() - 0.5) * jag * k;
-        arr[i * 3] = ax + dx * t + px * j1 + qx * j2;
-        arr[i * 3 + 1] = ay + dy * t + qy * j2;
-        arr[i * 3 + 2] = az + dz * t + pz * j1 + qz * j2;
+        const i3 = i * 3;
+        pts[i3] = ax + dx * t + px * j1 + qx * j2;
+        pts[i3 + 1] = ay + dy * t + qy * j2;
+        pts[i3 + 2] = az + dz * t + pz * j1 + qz * j2;
       }
-      a.geo.attributes.position.needsUpdate = true;
+      orientRibbon(a);
       a.life = life; a.maxLife = life; a.opacity = opacity;
       a.mat.color.setHex(color);
       a.mat.opacity = opacity;
-      a.line.visible = true;
+      a.mesh.visible = true;
     },
     tracer(from, to, color = 0x8ef6ff, life = 0.075, opacity = 0.9) {
-      const t = tracerPool[tracerCur];
-      tracerCur = (tracerCur + 1) % tracerPool.length;
-      const arr = t.line.geometry.attributes.position.array;
-      arr[0] = from.x; arr[1] = from.y; arr[2] = from.z;
-      arr[3] = to.x; arr[4] = to.y; arr[5] = to.z;
-      t.line.geometry.attributes.position.needsUpdate = true;
-      t.line.material.color.setHex(color);
-      t.line.material.opacity = opacity;
-      // 到期时间必须写在池对象 t 上：update() 递减的是 t.life（以前写成 t.line.life，导致白线永不消失）
+      const t = tracers[tracerCur];
+      tracerCur = (tracerCur + 1) % tracers.length;
+      t.from.set(from.x, from.y, from.z);
+      t.to.set(to.x, to.y, to.z);
       t.life = life; t.maxLife = life; t.opacity = opacity;
-      t.line.visible = true;
+      t.mat.color.setHex(color);
+      t.mat.opacity = opacity;
+      t.mesh.visible = true;
     },
     shockwave(x, y, z, r1, color = 0x7df9ff, dur = 0.5, r0 = 0.5) {
       const r = rings[ringCur];
       ringCur = (ringCur + 1) % rings.length;
       r.life = dur; r.dur = dur; r.r0 = r0; r.r1 = r1;
-      r.mesh.position.set(x, y, z);
-      r.mesh.material.color.setHex(color);
-      r.mesh.visible = true;
+      r.group.position.set(x, y, z);
+      r.ringMat.color.setHex(color);
+      r.burstMat.color.setHex(color);
+      r.group.visible = true;
     },
     muzzle(pos, scale = 0.55) {
       flash.position.copy(pos);
-      flash.visible = true;
-      flash.material.opacity = 1;
-      flash.scale.setScalar(scale);
+      flashStar.position.copy(pos);
+      flash.visible = true; flashStar.visible = true;
+      flash.material.opacity = 1; flashStar.material.opacity = 0.9;
+      flash.scale.setScalar(scale * 1.8);
+      flashStar.scale.setScalar(scale * 2.4);
+      starMat.rotation = Math.random() * Math.PI;
       flashLife = 0.055;
     },
     burst(x, y, z, color, count = 8, speed = 4, size = 0.45, life = 0.45) {
+      const sparkCount = Math.max(1, Math.round(count * 0.42));
       for (let i = 0; i < count; i++) {
         const a = Math.random() * Math.PI * 2;
         const up = (Math.random() - 0.2) * 0.9;
         const sp = speed * (0.35 + Math.random() * 0.8);
-        glow.emit({
+        const isSpark = i < sparkCount;
+        (isSpark ? spark : glow).emit({
           x, y, z, vx: Math.cos(a) * sp, vy: up * speed, vz: Math.sin(a) * sp,
-          life: life * (0.6 + Math.random() * 0.7), size0: size * (0.7 + Math.random() * 0.6),
-          size1: size * 0.1, color, alpha: 1, gravity: -6, drag: 1.2,
+          life: life * (0.6 + Math.random() * 0.7), size0: size * (isSpark ? 0.55 : 0.9) * (0.7 + Math.random() * 0.6),
+          size1: size * 0.06, color, alpha: 1, gravity: -6, drag: isSpark ? 2.0 : 1.2,
         });
       }
     },
@@ -331,73 +439,86 @@ export function createVFX(scene) {
         smoke.emit({
           x: x + (Math.random() - 0.5) * 0.7, y: y + (Math.random() - 0.5) * 0.5, z: z + (Math.random() - 0.5) * 0.7,
           vx: Math.cos(a) * sp, vy: 0.4 + Math.random() * 0.7, vz: Math.sin(a) * sp,
-          life: life * (0.7 + Math.random() * 0.6), size0: size * 0.6, size1: size * 1.7,
-          color: rgb, alpha: 0.42, drag: 1.6,
+          life: life * (0.7 + Math.random() * 0.6), size0: size * 0.65, size1: size * 1.7,
+          color: rgb, alpha: 0.45, drag: 1.6,
         });
       }
     },
     update(dt, uScale) {
-      glow.setScale(uScale);
-      smoke.setScale(uScale);
-      glow.update(dt);
-      smoke.update(dt);
-      for (const t of tracerPool) {
-        if (t.life > 0) {
-          t.life -= dt;
-          t.line.material.opacity = Math.max(0, t.life / t.maxLife) * (t.opacity || 0.9);
-          if (t.life <= 0) { t.life = 0; t.line.visible = false; }
+      glow.setScale(uScale); smoke.setScale(uScale); spark.setScale(uScale);
+      glow.update(dt); smoke.update(dt); spark.update(dt);
+      for (const t of tracers) {
+        if (t.life <= 0) continue;
+        t.life -= dt;
+        if (t.life <= 0) { t.life = 0; t.mesh.visible = false; continue; }
+        t.mat.opacity = Math.max(0, t.life / t.maxLife) * t.opacity;
+        if (camera) {
+          tmpA.copy(t.from).add(t.to).multiplyScalar(0.5);
+          tmpB.copy(t.to).sub(t.from);
+          const len = tmpB.length() || 0.01;
+          t.mesh.position.copy(tmpA);
+          tmpQ.copy(camera.quaternion).invert();
+          tmpB.applyQuaternion(tmpQ);
+          t.mesh.quaternion.copy(camera.quaternion);
+          t.mesh.rotateZ(Math.atan2(tmpB.y, tmpB.x));
+          t.mesh.scale.set(len, 0.18, 1);
         }
       }
       for (const r of rings) {
-        if (r.life > 0) {
-          r.life -= dt;
-          const k = 1 - Math.max(0, r.life) / r.dur;
-          const rad = r.r0 + (r.r1 - r.r0) * (1 - (1 - k) * (1 - k));
-          r.mesh.scale.setScalar(rad);
-          r.mesh.material.opacity = Math.max(0, (1 - k) * 0.95);
-          if (r.life <= 0) r.mesh.visible = false;
-        }
+        if (r.life <= 0) continue;
+        r.life -= dt;
+        const k = 1 - Math.max(0, r.life) / r.dur;
+        const rad = r.r0 + (r.r1 - r.r0) * (1 - (1 - k) * (1 - k));
+        r.group.scale.setScalar(rad * 2);
+        r.ringMat.opacity = Math.max(0, (1 - k) * 0.95);
+        r.burstMat.opacity = Math.max(0, 1 - k * 2.2) * 0.55;
+        r.group.rotation.y += dt * 0.9;
+        if (r.life <= 0) r.group.visible = false;
       }
       if (flashLife > 0) {
         flashLife -= dt;
-        if (flashLife <= 0) flash.visible = false;
-        else flash.material.opacity = flashLife / 0.055;
+        if (flashLife <= 0) { flash.visible = false; flashStar.visible = false; }
+        else {
+          const k = flashLife / 0.055;
+          flash.material.opacity = k;
+          flashStar.material.opacity = k * 0.9;
+        }
       }
       for (const m of marks) {
         if (!m.active) continue;
         m.t -= dt;
         if (m.t <= 0) { m.active = false; m.group.visible = false; continue; }
         const k = 1 - m.t / m.dur;
-        m.ring.scale.setScalar(m.radius * (1.18 - 0.16 * k + 0.04 * Math.sin(m.t * 22)));
+        m.ring.scale.setScalar(m.radius * (1.18 - 0.16 * k + 0.04 * Math.sin(m.t * 22)) * 2);
         m.ringMat.opacity = 0.55 + 0.35 * Math.sin(m.t * 18);
-        m.fill.scale.setScalar(m.radius * (0.16 + 0.84 * k));
+        m.fill.scale.setScalar(m.radius * (0.16 + 0.84 * k) * 2);
         m.fillMat.opacity = 0.08 + 0.2 * k;
         m.group.rotation.y += dt * 1.2;
       }
       for (const a of arcs) {
         if (a.life <= 0) continue;
         a.life -= dt;
-        if (a.life <= 0) { a.life = 0; a.line.visible = false; }
-        else a.mat.opacity = (a.life / a.maxLife) * a.opacity;
+        if (a.life <= 0) { a.life = 0; a.mesh.visible = false; }
+        else { a.mat.opacity = (a.life / a.maxLife) * a.opacity; orientRibbon(a); }
       }
     },
     flush() {
-      // 重开一局：清空所有活跃粒子/环/拖尾/预警圈/电弧
-      for (const t of tracerPool) { t.life = 0; t.line.visible = false; }
-      for (const r of rings) { r.life = 0; r.mesh.visible = false; }
+      for (const t of tracers) { t.life = 0; t.mesh.visible = false; }
+      for (const r of rings) { r.life = 0; r.group.visible = false; }
       for (const m of marks) { m.active = false; m.t = 0; m.group.visible = false; }
-      for (const a of arcs) { a.life = 0; a.line.visible = false; a.mat.opacity = 0; }
-      flash.visible = false; flashLife = 0;
-      glow.life.fill(0); smoke.life.fill(0);
-      glow.update(0); smoke.update(0);
+      for (const a of arcs) { a.life = 0; a.mesh.visible = false; a.mat.opacity = 0; }
+      flash.visible = false; flashStar.visible = false; flashLife = 0;
+      glow.life.fill(0); smoke.life.fill(0); spark.life.fill(0);
+      glow.update(0); smoke.update(0); spark.update(0);
     },
   };
 }
 
-// 边界雾墙：两层缓慢流动的云翳圆柱（内在玩家视野里形成「被雾围住」的边界感）
+// 边界雾墙：两层缓慢流动的贴图云翳圆柱
 export function createFogWall(scene, { radius, height = 32, color = 0x1a3a4a }) {
-  const tex1 = makeCloudTexture(256, 128);
-  const tex2 = makeCloudTexture(256, 128);
+  const tex1 = loadVfxTex('mist', () => makeCloudTexture(256, 128), true);
+  const tex2 = loadVfxTex('smoke', () => makeCloudTexture(256, 128), true);
+  tex1.repeat.set(3, 1);
   tex2.repeat.set(4, 1);
   const geo = new THREE.CylinderGeometry(radius, radius, height, 64, 1, true);
   const mk = (tex, opacity, rot) => {

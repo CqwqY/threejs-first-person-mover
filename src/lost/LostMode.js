@@ -2897,6 +2897,7 @@ export class LostMode {
       if (this._quality) world.fogWall.visible = this._quality.fogWall;
       world.holo = this._makeHolo(scene, zone);
       world.vfx = this._coopWrapVfx(createVFX(scene));
+      world.vfx.setCamera(camera);
       if (!this._orbGeo) {
         this._orbGeo = new THREE.OctahedronGeometry(0.14, 0);
         this._orbMat = new THREE.MeshBasicMaterial({ color: 0xffd84a });   // 经验晶球：暖黄，雾里最醒目
@@ -3708,9 +3709,7 @@ export class LostMode {
       const ob = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 1.05, 3.4, 8),
         new THREE.MeshStandardMaterial({ color: 0x1a1428, emissive: 0x4b1c7a, emissiveIntensity: 0.8, roughness: 0.5 }));
       ob.position.y = 1.7;
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(1.25, 0.09, 8, 24),
-        new THREE.MeshBasicMaterial({ color: 0xc06bff, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending }));
-      ring.rotation.x = Math.PI / 2; ring.position.y = 0.55;
+      const ring = w.vfx.createHalo(0, 0.55, 0, 1.25, 0xc06bff);
       mesh.add(ob, ring);
       mesh.position.set(x, 0, zz);
       a.group.add(mesh);
@@ -3722,10 +3721,7 @@ export class LostMode {
   }
 
   _makeCutRect(a, x, z, w, d) {
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, d),
-      new THREE.MeshBasicMaterial({ color: 0xff3f7a, transparent: true, opacity: 0.08, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false }));
-    mesh.rotation.x = -Math.PI / 2;
-    mesh.position.set(x, 0.04, z);
+    const mesh = this.world.vfx.createRift(x, z, w, d, 0xff3f7a);
     a.group.add(mesh);
     return { x, z, w, d, mesh, warn: 1.2 };
   }
@@ -3758,9 +3754,7 @@ export class LostMode {
     const P = this.P, w = this.world;
     const tx = P.pos.x, tz = P.pos.z;
     w.vfx.spawnMark(tx, tz, 1.5, 2.9, 0x56ffc8);
-    const glow = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 32, 10),
-      new THREE.MeshBasicMaterial({ color: 0x56ffc8, transparent: true, opacity: 0.32, blending: THREE.AdditiveBlending, depthWrite: false }));
-    glow.position.set(tx, 16, tz);
+    const glow = w.vfx.createBeam(tx, 0, tz, 0.55, 32, 0x56ffc8);
     a.group.add(glow);
     a.laserLockT = 1.5;
     this._delayed.push({ kind: 'bossLaser', t: 1.5, x: tx, z: tz, r: 2.9, dmg: 22, glow });
@@ -3778,6 +3772,7 @@ export class LostMode {
         new THREE.MeshBasicMaterial({ color: 0xffd34a, transparent: true, opacity: 0.95 }));
       mesh.position.set(x, 2.4, zz);
       mesh.rotation.z = Math.cos(ang) * 0.35;
+      mesh.add(this.world.vfx.createHalo(0, -1.9, 0, 1.0, 0xffd34a));
       a.group.add(mesh);
       a.wires.push({ x, z: zz, y: 2.4, r: 1.1, hp: 130, maxHp: 130, mesh, dead: false });
     }
@@ -6042,9 +6037,7 @@ export class LostMode {
       } else if (d.kind === 'bossLaser') {
         // 锁定后的天降声光激光：预警结束落柱，走出锁定点即可躲开
         if (d.glow && d.glow.parent) d.glow.parent.remove(d.glow);
-        const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.4, 32, 14),
-          new THREE.MeshBasicMaterial({ color: 0x7dffe0, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false }));
-        beam.position.set(d.x, 16, d.z);
+        const beam = w.vfx.createBeam(d.x, 0, d.z, 1.4, 32, 0x7dffe0);
         w.scene.add(beam);
         this._delayed.push({ kind: 'bossLaserEnd', t: 0.35, beam });
         w.vfx.shockwave(d.x, 0.3, d.z, d.r * 1.4, 0x56ffc8, 0.5, 0.35);
