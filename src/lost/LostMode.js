@@ -117,6 +117,8 @@ const TOUCH_SLOTS = [
   ['jump', '跳跃'],
   ['nova', '雾爆'],
   ['aim', '开镜'],
+  ['switch', '切枪'],
+  ['reload', '换弹'],
 ];
 // 触屏控件尺寸倍率范围（浮点，滑块步进 0.05）
 const SIZE_MIN = 0.7, SIZE_MAX = 1.6, SIZE_STEP = 0.05;
@@ -362,6 +364,9 @@ const CSS_TEXT = `
   #lost-ui .lv-tjump{right:calc(env(safe-area-inset-right,0px) + 110px);bottom:calc(env(safe-area-inset-bottom,0px) + 24px);width:56px;height:56px;font-size:13px;}
   #lost-ui .lv-tnova{right:calc(env(safe-area-inset-right,0px) + 30px);bottom:calc(env(safe-area-inset-bottom,0px) + 118px);width:56px;height:56px;font-size:13px;}
   #lost-ui .lv-taim{right:calc(env(safe-area-inset-right,0px) + 104px);bottom:calc(env(safe-area-inset-bottom,0px) + 104px);width:56px;height:56px;font-size:13px;}
+  #lost-ui .lv-tswitch{right:calc(env(safe-area-inset-right,0px) + 176px);bottom:calc(env(safe-area-inset-bottom,0px) + 22px);width:56px;height:56px;font-size:13px;}
+  #lost-ui .lv-treload{right:calc(env(safe-area-inset-right,0px) + 30px);bottom:calc(env(safe-area-inset-bottom,0px) + 184px);width:56px;height:56px;font-size:13px;}
+  #lost-ui .lv-tswitch.is-grenade{background:color-mix(in srgb,var(--kui-gold) 58%,rgba(11,21,34,.45));border-color:var(--kui-gold-hi-2);}
   #lost-ui .lv-taim.is-aim{background:color-mix(in srgb,var(--kui-gold) 58%,rgba(11,21,34,.45));border-color:var(--kui-gold-hi-2);}
   /* 布局编辑模式：控件半透明高亮 + 可拖提示 */
   #lost-ui .lv-hudwrap.lv-layouting .lv-joy,
@@ -756,6 +761,8 @@ export class LostMode {
     put(ui.btnJump, 'jump', 56, 56);
     put(ui.btnNova, 'nova', 56, 56);
     put(ui.btnAim, 'aim', 56, 56);
+    put(ui.btnSwitch, 'switch', 56, 56);
+    put(ui.btnReload, 'reload', 56, 56);
   }
 
   // 布局编辑模式：开 = 控件可拖动（游戏暂停）；关 = 落盘并恢复原状态
@@ -831,7 +838,7 @@ export class LostMode {
     bar.appendChild(mkBtn('完成调整', 'kui-btn--primary', () => this._setLayoutEdit(false)));
     const sizeWrap = h('div', 'lv-lbsize');
     sizeWrap.appendChild(h('span', '', '', '大小'));
-    const names = { joy: '摇杆', fire: '开火', jump: '跳', nova: '雾爆', aim: '开镜' };
+    const names = { joy: '摇杆', fire: '开火', jump: '跳', nova: '雾爆', aim: '开镜', switch: '切枪', reload: '换弹' };
     for (const id of Object.keys(names)) {
       const row = h('div', 'lv-lsrow');
       row.appendChild(h('span', '', '', names[id]));
@@ -886,6 +893,8 @@ export class LostMode {
     grab(ui.btnJump, 'jump', 'right');
     grab(ui.btnNova, 'nova', 'right');
     grab(ui.btnAim, 'aim', 'right');
+    grab(ui.btnSwitch, 'switch', 'right');
+    grab(ui.btnReload, 'reload', 'right');
   }
 
   // 布局编辑：给每个控件绑定拖拽（只在 _layoutEdit 为 true 时生效）
@@ -900,6 +909,8 @@ export class LostMode {
       [ui.btnJump, 'jump', 'right'],
       [ui.btnNova, 'nova', 'right'],
       [ui.btnAim, 'aim', 'right'],
+      [ui.btnSwitch, 'switch', 'right'],
+      [ui.btnReload, 'reload', 'right'],
     ];
     for (const [el, id, side] of SLOTS) {
       if (!el) continue;
@@ -1302,7 +1313,10 @@ export class LostMode {
     ui.btnJump = h('div', 'lv-touchonly lv-tbtn lv-tjump', '', '跳');
     ui.btnNova = h('div', 'lv-touchonly lv-tbtn lv-tnova is-locked', '', '雾爆');
     ui.btnAim = h('div', 'lv-touchonly lv-tbtn lv-taim', '', '开镜');
+    ui.btnSwitch = h('div', 'lv-touchonly lv-tbtn lv-tswitch', '', '切枪');
+    ui.btnReload = h('div', 'lv-touchonly lv-tbtn lv-treload', '', '换弹');
     hud.appendChild(ui.btnFire); hud.appendChild(ui.btnJump); hud.appendChild(ui.btnNova); hud.appendChild(ui.btnAim);
+    hud.appendChild(ui.btnSwitch); hud.appendChild(ui.btnReload);
     this._buildSkillSlots();
 
     root.appendChild(hud);
@@ -1617,6 +1631,13 @@ export class LostMode {
     if (ui.btnAim) {
       bindHold(ui.btnAim, () => { this.touchAim = true; ui.btnAim.classList.add('is-aim'); }, () => { this.touchAim = false; ui.btnAim.classList.remove('is-aim'); });
     }
+    // 触屏切枪 / 换弹：单次点击
+    const bindTap = (el, fn) => {
+      if (!el) return;
+      el.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); fn(); });
+    };
+    bindTap(ui.btnSwitch, () => this._switchWeapon());
+    bindTap(ui.btnReload, () => this._startReload(false));
   }
 
   _blurAll() {
@@ -7226,6 +7247,7 @@ export class LostMode {
     this._mountWeaponModel();
     if (w.weapon && w.weapon.play) w.weapon.play('Equip', 0.04);
     this._updateHud(0);
+    if (this.ui && this.ui.btnSwitch) this.ui.btnSwitch.classList.toggle('is-grenade', next === 'grenade');
     this._toast(next === 'grenade' ? '切换武器：雾榴弹发射器 · 范围爆炸' : '切换武器：雾光粉笔枪', 1300);
   }
 
