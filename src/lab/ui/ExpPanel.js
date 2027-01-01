@@ -5,8 +5,8 @@
 // （LabScene 会改液体颜色、冒气泡、放沉淀、换内容物）。
 // 不常驻：只有 F 打开它，关掉就没了。
 import { describePhenomena } from '../chem/index.js';
-import { predictReaction } from '../chem/predict.js';
-import { REAGENTS } from '../chem/reagents.js';
+import { predictReaction, FX_LABEL } from '../chem/predict.js';
+import { REAGENTS, reagentFromFormula } from '../chem/reagents.js';
 import { el, fmtNum, fmtSigned, verdictBadge, panelShell, highlightCoefs } from './common.js';
 
 const LABELS = {
@@ -22,6 +22,7 @@ export class LabExpPanel {
     this.shell = null;
     this._item = null;
     this._mounted = false;
+    this._focusFormula = false; // 加完手输化学式后重画面板要把焦点还给输入框（连着加几种药不用重新点）
   }
 
   mount() {
@@ -65,10 +66,11 @@ export class LabExpPanel {
 
   _predict() {
     const item = this._item;
-    if (!item || !Array.isArray(item.contents) || item.contents.length < 2) return null;
+    if (!item || !Array.isArray(item.contents) || item.contents.length < 1) return null;
     const formulas = item.contents.map((c) => c.formula);
     const heat = this._heat();
-    const opts = heat ? { T: 373.15, forceFast: true } : {};
+    // heat 同时作为「受热分解」的匹配开关（单一物质也能反应）；T/forceFast 给引擎算高温可行性
+    const opts = heat ? { T: 373.15, forceFast: true, heat: true } : {};
     return predictReaction(formulas, opts);
   }
 
@@ -138,12 +140,38 @@ export class LabExpPanel {
         wrap));
     }
 
+    // ---- 手输化学式（点按钮没列出来的药：直接写 H2SO4 / CuSO4 / KMnO4 …）----
+    const fInput = el('input', 'lab-input lab-exp-formula', {
+      type: 'text', placeholder: '输入化学式，如 H2SO4、CuSO4、Fe2O3', maxLength: 32,
+      autocomplete: 'off', spellcheck: false,
+      value: '',
+    });
+    const fBtn = el('button', 'lab-btn lab-btn--primary lab-btn--sm', { type: 'button', text: '加入' });
+    fBtn.addEventListener('click', () => this._addFormula(fInput));
+    fInput.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter') return;
+      ev.preventDefault();
+      ev.stopPropagation(); // 别让回车穿透到游戏输入
+      this._addFormula(fInput);
+    });
+    body.appendChild(el('div', 'lab-card', null,
+      el('div', 'lab-exp-sub', { text: '手输化学式' }),
+      el('div', 'lab-exp-formula-row', null, fInput, fBtn),
+      el('div', 'lab-muted', { text: '下标可直接写数字（H₂SO₄ 也行）；按物态自动判溶液 / 固体，数据表没收的物种也能加，只是不参与反应分析。' })));
+    if (this._focusFormula) {
+      this._focusFormula = false;
+      setTimeout(() => { if (fInput.isConnected) fInput.focus(); }, 0);
+    }
+
     // ---- 反应判定 ----
     const hit = this._predict();
     const resCard = el('div', 'lab-card', null, el('div', 'lab-exp-sub', { text: '反应分析' }));
     if (!hit) {
+      const one = item.contents.length === 1;
       resCard.appendChild(el('div', 'lab-muted', {
-        text: '再加入一种能与它反应的药品，引擎会匹配反应并算出配平与 ΔG。',
+        text: one
+          ? '再加入一种能与它反应的药品；或者加热（下方放酒精灯 / 点加热按钮）试试它会不会受热分解。'
+          : '这块组合不在预设实验库里（'+ item.contents.map((c) => c.formula).join(' + ') +'）——可以切到左上「化学」面板手输方程式，用引擎演算兜底。',
       }));
       body.appendChild(resCard);
       return;
@@ -153,6 +181,14 @@ export class LabExpPanel {
       resCard.appendChild(el('div', 'lab-warn', { text: '无法分析：' + ((r && (r.error || r.reason)) || '未知') }));
       body.appendChild(resCard);
       return;
+    }
+    if (hit.rule && hit.rule.title) {
+      resCard.appendChild(el('div', 'lab-exp-title', { text: '预设实验：' + hit.rule.title }));
+    }
+    if (hit.rule && Array.isArray(hit.rule.fx) && hit.rule.fx.length) {
+      const fxRow = el('div', 'lab-exp-fx');
+      for (const f of hit.rule.fx) fxRow.appendChild(el('span', 'lab-exp-fx-tag', { text: FX_LABEL[f] || f }));
+      resCard.appendChild(fxRow);
     }
     resCard.appendChild(el('div', 'lab-eq', { html: highlightCoefs(r.equation) }));
     resCard.appendChild(el('div', { style: { marginTop: '8px' } }, verdictBadge(r.verdict)));
@@ -165,7 +201,8 @@ export class LabExpPanel {
       text: 'ΔH = ' + fmtSigned(th.dH) + ' kJ/mol    ΔG = ' + fmtSigned(th.dG) +
         ' kJ/mol    K = ' + fmtNum(th.K),
     }));
-    const phen = describePhenomena(r.phenomena || []);
+    const allPhen = (r.phenomena || []).concat((hit.rule && hit.rule.fx) || []);
+    const phen = describePhenomena(allPhen);
     if (phen.length) {
       const ul = el('ul', 'lab-phen', { style: { marginTop: '8px' } });
       for (const t of phen) ul.appendChild(el('li', null, { text: t }));
@@ -186,6 +223,26 @@ export class LabExpPanel {
     this.render();
   }
 
+  /** 手输化学式 → 解析校验 → 加入容器（失败只 toast 报错，不打断已输入内容） */
+  _addFormula(input) {
+    const item = this._item;
+    if (!item || !input) return;
+    let r;
+    try {
+      r = reagentFromFormula(input.value);
+    } catch (e) {
+      this.onToast('化学式无效：' + ((e && e.message) || e));
+      if (input.isConnected) { input.focus(); input.select(); }
+      return;
+    }
+    this.lab.contentsAdd(item, r);
+    this.onToast(r.known
+      ? ('已加入：' + r.name + '（' + r.formula + '，' + (r.kind === 'liquid' ? '溶液' : '固体') + '）')
+      : ('已加入：' + r.formula + '（热力学数据表未收录，不参与反应分析）'));
+    this._focusFormula = true;
+    this.render();
+  }
+
   _react() {
     const item = this._item;
     if (!item) return;
@@ -197,7 +254,8 @@ export class LabExpPanel {
     const v = hit.result.verdict;
     if (v === 'feasible' || v === 'equilibrium') {
       this.lab.applyReaction(item, hit);
-      this.onToast('反应发生：' + hit.result.equation);
+      const t = hit.rule && hit.rule.title ? hit.rule.title : hit.result.equation;
+      this.onToast('实验进行：' + t);
       this.render();
     } else {
       this.onToast('不反应：' + (hit.result.reason || v));

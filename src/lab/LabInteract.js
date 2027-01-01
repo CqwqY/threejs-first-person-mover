@@ -12,6 +12,7 @@ import * as THREE from 'three';
 import { isEditableTarget } from '../core/Input.js';
 import { isCoarsePointer } from '../util/isCoarse.js';
 import { LAB_ITEMS } from './LabScene.js';
+import { isCircuitItem } from './physics/circuitLab.js';
 
 const LABELS = new Map(LAB_ITEMS.map((i) => [i.name, i.label]));
 
@@ -36,13 +37,15 @@ const INFO = {
 const DEG = Math.PI / 180;
 
 export class LabInteract {
-  constructor({ labScene, camera, onToast, onOpenChem, onOpenExp, onPickItem } = {}) {
+  constructor({ labScene, camera, onToast, onOpenChem, onOpenExp, onOpenCircuit, onPickItem } = {}) {
     this.lab = labScene;
     this.camera = camera;
     this.onToast = typeof onToast === 'function' ? onToast : () => {};
     this.onOpenChem = typeof onOpenChem === 'function' ? onOpenChem : () => {};
     // 对准玻璃容器按 F → 打开「实验面板」（加药品 / 反应）；没挂这个回调时退回旧的化学分析面板
     this.onOpenExp = typeof onOpenExp === 'function' ? onOpenExp : null;
+    // 对准电学元件（电池盒/灯泡/开关/电阻）按 F → 打开「电学实验面板」（接线柱连导线 / 读数）
+    this.onOpenCircuit = typeof onOpenCircuit === 'function' ? onOpenCircuit : null;
     this.onPickItem = typeof onPickItem === 'function' ? onPickItem : null;
     this.enabled = false;
     this.bag = [];                        // 拾取但不在地图上的仪器：[{ name, lit }]
@@ -76,6 +79,15 @@ export class LabInteract {
     if (!this.enabled || !this._hover) return;
     const item = this._hover;
     const label = this._label(item.name);
+    if (isCircuitItem(item.name)) {
+      if (this.onOpenCircuit) {
+        this.onOpenCircuit(item);
+        this.onToast('「' + label + '」：在电学面板里连接导线、拨动开关、看电流电压');
+      } else {
+        this.onToast(label + '：电路实验面板未就绪');
+      }
+      return;
+    }
     if (BURNERS.has(item.name)) { this._setFlame(item, !item.lit); return; }
     if (GLASSWARE.has(item.name)) {
       if (this.onOpenExp) {

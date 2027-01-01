@@ -49,6 +49,7 @@ import { LabBuildTool } from '../lab/LabBuildTool.js';
 import { LabInteract } from '../lab/LabInteract.js';
 import { LabPanels } from '../lab/ui/index.js';
 import { LabExpPanel } from '../lab/ui/ExpPanel.js';
+import { LabCircuitPanel } from '../lab/ui/CircuitExpPanel.js';
 import '../lab/ui/lab-ui.css';
 import { bakeTriMesh } from '../world/collision/trimesh.js';
 import { buildArena } from '../world/CombatArena.js';
@@ -721,6 +722,7 @@ export class Game {
     this._labInteract = null;      // 准星交互（F 操作 / G 拾取），与搭建工具互斥
     this._labPanels = null;
     this._labExp = null;           // 容器实验面板（F 对准玻璃容器打开）
+    this._labCircuit = null;       // 电学实验面板（F 对准电学元件打开：接线柱连导线 / 读数）
     this._labLockedByTool = false; // 搭建工具是否正握着 movementLocked（只清自己加的那层锁）
     this._vehPool = null;
     // 车速表（骑电动车时才显示）：元素与「上次写进 DOM 的读数」缓存
@@ -2605,8 +2607,9 @@ export class Game {
       onPlace: (it) => this._toast('已放置：' + it.name),
       onRemove: (it) => {
         this._toast('已移除：' + it.name);
-        // 实验面板正开着这件仪器 → 跟着关掉，避免继续往已移除的容器里加药
+        // 实验面板正开着这件仪器 → 跟着关掉，避免继续往已移除的容器里加药 / 连导线
         if (this._labExp && this._labExp.getItem() === it) this._labExp.close();
+        if (this._labCircuit && this._labCircuit.getItem && this._labCircuit.getItem() === it) this._labCircuit.close();
       },
       onRequestActive: (on) => this._setLabToolActive(on),
       onNotify: (msg) => this._toast(msg),
@@ -2620,14 +2623,29 @@ export class Game {
       labScene: this._lab,
       onToast: (msg) => this._toast(msg),
     }).mount();
+    // 电学实验面板：F 对准电池盒 / 灯泡 / 开关 / 电阻 → 接导线、拨开关、看电流电压
+    this._labCircuit = new LabCircuitPanel({
+      labScene: this._lab,
+      onToast: (msg) => this._toast(msg),
+    }).mount();
     // 准星交互（正常第一人称模式）：对准仪器 → 高亮 → F 操作 / G 拾取·放下
     this._labInteract = new LabInteract({
       labScene: this._lab,
       camera: this.camera,
       onToast: (msg) => this._toast(msg),
       onOpenChem: () => { if (this._labPanels) this._labPanels.show('chem'); },
-      onOpenExp: (item) => { if (this._labExp) this._labExp.openFor(item); },
-      onPickItem: (item) => { if (this._labExp && this._labExp.getItem() === item) this._labExp.close(); },
+      onOpenExp: (item) => {
+        if (this._labCircuit) this._labCircuit.close();
+        if (this._labExp) this._labExp.openFor(item);
+      },
+      onOpenCircuit: (item) => {
+        if (this._labExp) this._labExp.close();
+        if (this._labCircuit) this._labCircuit.openFor(item);
+      },
+      onPickItem: (item) => {
+        if (this._labExp && this._labExp.getItem() === item) this._labExp.close();
+        if (this._labCircuit && this._labCircuit._focus === item) this._labCircuit.close();
+      },
     });
     this._toast(this._coarsePointer
       ? '实验室已就绪：底部物品栏选仪器，准星对准容器点「操作」加药做实验'
@@ -2643,6 +2661,10 @@ export class Game {
     if (this._labExp) {
       this._labExp.unmount();
       this._labExp = null;
+    }
+    if (this._labCircuit) {
+      this._labCircuit.unmount();
+      this._labCircuit = null;
     }
     if (this._labTool) {
       this._labTool.dispose();

@@ -28,7 +28,7 @@ const ROT_STEP = 45;        // R 键旋转步长：度（全项目 rotY 单位�
 const PREVIEW_COLOR = 0x4fd1c5;
 const PREVIEW_OPACITY = 0.45;
 const SURFACE_NAMES = new Set(['lab-island-top', 'lab-table-top']);
-const CATS = [['glassware', '玻璃仪器'], ['equipment', '设备器具']];
+const CATS = [['glassware', '玻璃仪器'], ['equipment', '设备器具'], ['circuit', '电学元件']];
 
 /** 注入样式（只注入一次） */
 let cssInjected = false;

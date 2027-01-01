@@ -81,6 +81,11 @@ export function describePhenomena(list) {
     gas: '产生气体，可见气泡',
     precipitate: '生成沉淀，溶液变浑浊',
     vigorous: '反应剧烈，可能放热起雾',
+    boom: '剧烈爆炸！火光四射、容器震动',
+    flash: '发出耀眼强光',
+    smoke: '产生大量烟 / 雾',
+    heat: '剧烈放热，溶液沸腾',
+    color: '溶液颜色发生变化',
   };
   return list.map((k) => m[k]).filter(Boolean);
 }

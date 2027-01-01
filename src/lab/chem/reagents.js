@@ -4,6 +4,10 @@
 //       kind 'liquid' | 'solid'、color 溶液/固体颜色（CSS 十六进制）、
 //       state 'aq' | 'l'（液体）或 's'（固体）。
 // 每条 formula 都必须能通过 chem 引擎 analyze() 配平（有单测守住）。
+import { parseFormula } from './parse.js';
+import { SPECIES_DATA, SPECIES_DATA_AQ } from './data.js';
+import { SPECIES_COLOR } from './predict.js';
+
 export const REAGENTS = [
   // ---- 溶液 ----
   { id: 'h2o', name: '水', formula: 'H2O', state: 'l', kind: 'liquid', color: '#cfe8ff' },
@@ -37,4 +41,45 @@ export function reagentByFormula(formula) {
   return REAGENTS.find((r) => r.formula === formula) || null;
 }
 
-export default { REAGENTS, reagentById, reagentByFormula };
+// 玩家手输化学式：全角字符 / 下标（₂₃₄）/ 上标 都由 NFKC 归一，再去掉空白
+export function normalizeFormula(raw) {
+  return String(raw == null ? '' : raw).normalize('NFKC').replace(/\s+/g, '');
+}
+
+const DEFAULT_LIQUID = '#cfe8ff';
+const DEFAULT_SOLID = '#d5d8dd';
+
+/**
+ * 玩家手输的化学式 → 可直接 contentsAdd 的试剂条目。
+ * 解析失败抛 Error（message 是给玩家看的中文）；数据表里没有的物种仍可加入容器（known:false），
+ * 只是热力学表里没有它，反应分析不会把它算进任何规则。
+ * @returns {{ id, name, formula, state, kind, color, known: boolean }}
+ */
+export function reagentFromFormula(raw) {
+  const formula = normalizeFormula(raw);
+  if (!formula) throw new Error('请输入化学式');
+  if (formula.length > 40) throw new Error('化学式太长');
+  parseFormula(formula); // 未知元素 / 非法字符 / 括号不配对在这里抛错
+  const preset = REAGENTS.find((r) => r.formula === formula);
+  if (preset) return { ...preset, known: true };
+
+  const has = (tbl, k) => Object.prototype.hasOwnProperty.call(tbl, k);
+  const aq = has(SPECIES_DATA_AQ, formula);
+  // ⚠ 不能写 SPECIES_DATA[formula]?.state：SPECIES_DATA 是普通对象，'constructor' 这类键会被原型链命中
+  const entry = has(SPECIES_DATA, formula) ? SPECIES_DATA[formula] : null;
+  let kind = 'solid';
+  if (aq || formula === 'H2O') kind = 'liquid';
+  else if (entry && (entry.state === 'l' || entry.state === 'aq')) kind = 'liquid';
+  const color = SPECIES_COLOR[formula] || (kind === 'liquid' ? DEFAULT_LIQUID : DEFAULT_SOLID);
+  return {
+    id: 'formula_' + formula,
+    name: formula,
+    formula,
+    state: kind === 'liquid' ? (aq ? 'aq' : 'l') : 's',
+    kind,
+    color,
+    known: !!(aq || entry),
+  };
+}
+
+export default { REAGENTS, reagentById, reagentByFormula, reagentFromFormula, normalizeFormula };

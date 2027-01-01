@@ -23,6 +23,7 @@ import {
 import { bakeTriMesh } from '../world/collision/trimesh.js';
 import { SPECIES_DATA, SPECIES_DATA_AQ } from './chem/data.js';
 import { parseProducts, SPECIES_COLOR } from './chem/predict.js';
+import { CIRCUIT_META, isCircuitItem, solveLabCircuit } from './physics/circuitLab.js';
 
 const DEG = Math.PI / 180; // rotY 全项目单位是「度」（AGENTS.md 静默失效第 9 条），写进 rotation.y 前必须乘 DEG
 const SHADOW_MAP = 2048;   // 主方向光 shadow map 尺寸（全场唯一一盏投影灯）
@@ -79,6 +80,11 @@ export const LAB_ITEMS = [
   { name: 'bunsen_burner', label: '本生灯', category: 'equipment', glb: 'equipment' },
   { name: 'tripod', label: '三脚架', category: 'equipment', glb: 'equipment' },
   { name: 'wire_gauze', label: '石棉网', category: 'equipment', glb: 'equipment' },
+  // 电学元件（电路实物实验，模型在 lab-physics.glb；尺寸/接线柱与 physics/circuitLab.js 对应）
+  { name: 'battery_box', label: '电池盒 3V', category: 'circuit', glb: 'physics' },
+  { name: 'bulb_holder', label: '小灯泡 2.5V', category: 'circuit', glb: 'physics' },
+  { name: 'switch_single', label: '单刀开关', category: 'circuit', glb: 'physics' },
+  { name: 'resistor_10', label: '定值电阻 10Ω', category: 'circuit', glb: 'physics' },
 ];
 
 const ROOM = { w: 12, d: 9, h: 3.2 };
@@ -124,6 +130,12 @@ const CLAMP_HOSTS = {
 };
 const ASSEMBLE_RANGE = 0.3; // 水平距离阈值（米）：超过就不算「放到它附近」
 
+// 溶液里不溶（保持固体/沉淀外观）的产物：难溶盐 / 难溶碱 / 金属 / 金属氧化物
+const INSOLUBLE_PRODUCTS = new Set([
+  'AgCl', 'BaSO4', 'CaSO4', 'CaCO3', 'BaCO3', 'Cu(OH)2', 'Fe(OH)3', 'Mg(OH)2', 'Al(OH)3',
+  'CuO', 'Fe2O3', 'Fe3O4', 'ZnO', 'MgO', 'CaO', 'Na2O', 'Cu', 'Ag', 'Fe', 'Zn', 'Mg', 'Na', 'K',
+]);
+
 // 液体颜色取最深的那个（淡色溶液盖不过有色溶液）
 function pickLiquidColor(liquids) {
   let best = null;
@@ -141,7 +153,7 @@ export class LabScene {
     this.scene = scene;
     this.assetBaseUrl = assetBaseUrl;
     this.root = null;              // 本场景所有物件的父节点（dispose 时整棵摘掉）
-    this.prototypes = { glassware: null, equipment: null };   // glb 原型（按节点名索引）
+    this.prototypes = { glassware: null, equipment: null, physics: null };   // glb 原型（按节点名索引）
     this.placed = [];              // [{ id, name, object, preset, x, y, z, rotY, contents, phenomena, collider, assembled }]
     this._nextId = 1;
     this._lodMode = 'high';
@@ -154,6 +166,12 @@ export class LabScene {
     this._colliders = Array.isArray(colliders) ? colliders : null;
     this._onCollidersChanged = typeof onCollidersChanged === 'function' ? onCollidersChanged : null;
     this._roomCollider = null;
+    // 电路实物实验：导线（两端子之间）+ 最近一次求解结果；接线柱/导线/灯泡/开关刀闸都在这里管
+    this.wires = [];               // [{ id, a:{id,t}, b:{id,t}, mesh }]
+    this._nextWireId = 1;
+    this._wireMat = null;          // 导线共用材质（dispose 时释放）
+    this.circuitState = null;      // solveLabCircuit 的返回（CircuitExpPanel 读它）
+    this._bursts = [];             // 瞬态现象特效（爆炸/强光/烟/放热），update(dt) 推进、到期释放
   }
 
   /** build() 幂等入口：重复调用不会重复建房间 */
@@ -189,9 +207,10 @@ export class LabScene {
     const load = (file) => new Promise((resolve, reject) => {
       loader.load(this.assetBaseUrl + file, resolve, undefined, reject);
     });
-    const [g, e] = await Promise.all([
+    const [g, e, p] = await Promise.all([
       load('lab-glassware.glb').catch((err) => { console.warn('[LabScene] 玻璃仪器模型加载失败:', err); return null; }),
       load('lab-equipment.glb').catch((err) => { console.warn('[LabScene] 设备模型加载失败:', err); return null; }),
+      load('lab-physics.glb').catch((err) => { console.warn('[LabScene] 电学元件模型加载失败:', err); return null; }),
     ]);
     const collect = (gltf, bucket) => {
       if (!gltf || !gltf.scene) return 0;
@@ -225,11 +244,12 @@ export class LabScene {
     };
     const ng = collect(g, this.prototypes.glassware = {});
     const ne = collect(e, this.prototypes.equipment = {});
+    const np = collect(p, this.prototypes.physics = {});
     this._loaded = true;
-    if (ng === 0 && ne === 0) {
-      throw new Error('两个仪器模型都没加载到（lab-glassware.glb / lab-equipment.glb）');
+    if (ng === 0 && ne === 0 && np === 0) {
+      throw new Error('三个仪器模型都没加载到（lab-glassware.glb / lab-equipment.glb / lab-physics.glb）');
     }
-    return { glassware: ng, equipment: ne };
+    return { glassware: ng, equipment: ne, physics: np };
   }
 
   _buildRoom() {
@@ -726,12 +746,15 @@ export class LabScene {
       collider: null,    // 这件仪器的 trimesh 碰撞体（push 在 colliders 里）
       assembled: null,   // 组装关系：{ hostId, role: 'onTop' | 'under' | 'clamp' }
       heated: false,
+      closed: false,     // 电学开关：闭合 true / 断开 false（其他元件不用）
     };
     object.userData.labId = item.id;
     this.placed.push(item);
     // 组装吸附：放到三脚架 / 石棉网 / 铁架台附近时吸附上去（在烘碰撞之前，烘的就是吸附后的位置）
     try { this._tryAssemble(item); } catch (e) { console.warn('[LabScene] 组装吸附失败:', e); }
     this._bakeItemCollider(item);
+    this._initCircuitVisuals(item);   // 电学元件：接线柱红黑小帽 / 灯泡发光体 / 开关刀闸
+    if (isCircuitItem(name)) this._refreshCircuit();
     return item;
   }
 
@@ -744,10 +767,230 @@ export class LabScene {
     this._removeCollider(item.collider);
     item.collider = null;
     this._disposeFx(item);
+    // 连着这件仪器的导线一起拆掉（否则导线的另一端悬空、求解器里全是废边）
+    let hadWire = false;
+    for (const w of this.wires.filter((x) => x.a.id === id || x.b.id === id)) {
+      hadWire = this.removeWire(w.id, true) || hadWire;
+    }
+    this._disposeCircuitVisuals(item);
     (this._itemRoot || this.root).remove(item.object);
     // 注意：不能 dispose 克隆体的 geometry / material：它们与 glb 原型共享，dispose 一次全体仪器都消失。
     // 资源统一在 LabScene.dispose() 里释放一次。
+    if (hadWire || isCircuitItem(item.name)) this._refreshCircuit();
     return true;
+  }
+
+  // =========================================================================
+  // 电路实物实验：接线柱 / 导线 / 开关刀闸 / 灯泡发光 / 求解
+  // =========================================================================
+  /** 端子局部坐标 → 世界坐标（item.rotY 单位是度，绕 Y 轴转） */
+  terminalWorld(item, t) {
+    const m = item ? CIRCUIT_META[item.name] : null;
+    if (!m) return null;
+    const p = m.terminals[t];
+    if (!p) return null;
+    const a = (item.rotY || 0) * DEG;
+    const c = Math.cos(a), s = Math.sin(a);
+    return new THREE.Vector3(
+      item.x + p[0] * c + p[2] * s,
+      item.y + p[1],
+      item.z - p[0] * s + p[2] * c,
+    );
+  }
+
+  _ensureTermMats() {
+    if (this._termMats) return this._termMats;
+    this._termMats = {
+      red: new THREE.MeshStandardMaterial({ color: 0xc0392b, roughness: 0.45, emissive: 0x3a0d08, emissiveIntensity: 0.4 }),
+      black: new THREE.MeshStandardMaterial({ color: 0x1a1d22, roughness: 0.5 }),
+      gold: new THREE.MeshStandardMaterial({ color: 0xc9a34a, roughness: 0.3, metalness: 0.45 }),
+    };
+    return this._termMats;
+  }
+
+  _ensureWireMats() {
+    if (this._wireMats) return this._wireMats;
+    this._wireMats = {
+      red: new THREE.MeshStandardMaterial({ color: 0xb83232, roughness: 0.55, metalness: 0.05 }),
+      black: new THREE.MeshStandardMaterial({ color: 0x24282f, roughness: 0.6, metalness: 0.05 }),
+    };
+    return this._wireMats;
+  }
+
+  /** 电学元件摆放后的可视化附件：接线柱色帽（电池 红=正/黑=负）、灯泡发光体+点光、开关刀闸 */
+  _initCircuitVisuals(item) {
+    if (!item || !isCircuitItem(item.name)) return;
+    const m = CIRCUIT_META[item.name];
+    const g = item.object;
+    const tm = this._ensureTermMats();
+    const extraGeos = [];
+    const extraMats = [];
+    // 接线柱色帽（罩住模型里的小圆帽，>= 模型 4.6mm 半径才能看见）
+    const capGeo = new THREE.SphereGeometry(0.0052, 10, 8);
+    extraGeos.push(capGeo);
+    for (let t = 0; t < 2; t++) {
+      const p = m.terminals[t];
+      let mat = tm.gold;
+      if (m.type === 'battery') mat = t === 0 ? tm.red : tm.black;
+      else if (m.type === 'switch') mat = tm.gold;
+      else mat = tm.gold;
+      const cap = new THREE.Mesh(capGeo, mat);
+      cap.position.set(p[0], p[1], p[2]);
+      cap.castShadow = false;
+      cap.receiveShadow = false;
+      cap.name = 'lab-terminal';
+      g.add(cap);
+    }
+    const vis = { extraGeos, extraMats, glow: null, glowMat: null, light: null, bladePivot: null };
+
+    if (m.type === 'bulb') {
+      const bc = m.bulbCenter;
+      const glowGeo = new THREE.SphereGeometry(0.0125, 12, 10);
+      const glowMat = new THREE.MeshStandardMaterial({
+        color: 0xfff1c0, emissive: 0xffc056, emissiveIntensity: 0,
+        transparent: true, opacity: 0, roughness: 0.3, depthWrite: false,
+      });
+      const glow = new THREE.Mesh(glowGeo, glowMat);
+      glow.position.set(bc[0], bc[1], bc[2]);
+      glow.name = 'lab-bulb-glow';
+      glow.visible = false;
+      glow.castShadow = false;
+      glow.receiveShadow = false;
+      g.add(glow);
+      const light = new THREE.PointLight(0xffc56b, 0, 2.4, 2);
+      light.position.set(bc[0], bc[1], bc[2]);
+      g.add(light);
+      extraGeos.push(glowGeo);
+      extraMats.push(glowMat);
+      vis.glow = glow;
+      vis.glowMat = glowMat;
+      vis.light = light;
+    } else if (m.type === 'switch') {
+      // 刀闸：铰在左柱顶，闭合平放搭到右柱，断开时绕 Z 抬起（+Z 旋转把 +X 端抬起）
+      const h = m.hinge;
+      const L = m.bladeLen;
+      const pivot = new THREE.Group();
+      pivot.position.set(h[0], h[1], h[2]);
+      pivot.name = 'lab-switch-blade';
+      const bGeo = new THREE.BoxGeometry(L, 0.004, 0.010);
+      bGeo.translate(L / 2, 0.002, 0);
+      const bMat = new THREE.MeshStandardMaterial({ color: 0xc9a34a, roughness: 0.3, metalness: 0.5 });
+      const blade = new THREE.Mesh(bGeo, bMat);
+      blade.castShadow = true;
+      pivot.add(blade);
+      const kGeo = new THREE.SphereGeometry(0.0065, 10, 8);
+      const kMat = new THREE.MeshStandardMaterial({ color: 0x1b1e24, roughness: 0.5 });
+      const knobM = new THREE.Mesh(kGeo, kMat);
+      knobM.position.set(L + 0.004, 0.004, 0);
+      pivot.add(knobM);
+      pivot.rotation.z = 0.62; // 默认断开（与 item.closed=false 一致）
+      g.add(pivot);
+      extraGeos.push(bGeo, kGeo);
+      extraMats.push(bMat, kMat);
+      vis.bladePivot = pivot;
+    }
+    item._cvis = vis;
+  }
+
+  _disposeCircuitVisuals(item) {
+    const v = item && item._cvis;
+    if (!v) return;
+    if (v.light && v.light.parent) v.light.parent.remove(v.light);
+    if (v.glow && v.glow.parent) v.glow.parent.remove(v.glow);
+    for (const gg of v.extraGeos || []) gg.dispose();
+    for (const mm of v.extraMats || []) mm.dispose();
+    item._cvis = null;
+  }
+
+  /** 端子是否已经接了一根导线（每个接线柱只接一根） */
+  _terminalBusy(ref) {
+    return this.wires.some((w) =>
+      (w.a.id === ref.id && w.a.t === ref.t) || (w.b.id === ref.id && w.b.t === ref.t));
+  }
+
+  _buildWireMesh(w) {
+    const a = this.placed.find((p) => p.id === w.a.id);
+    const b = this.placed.find((p) => p.id === w.b.id);
+    if (!a || !b) return;
+    const pa = this.terminalWorld(a, w.a.t);
+    const pb = this.terminalWorld(b, w.b.t);
+    if (!pa || !pb) return;
+    const dist = pa.distanceTo(pb);
+    const mid = pa.clone().add(pb).multiplyScalar(0.5);
+    mid.y += 0.028 + Math.min(0.10, dist * 0.16);
+    const curve = new THREE.QuadraticBezierCurve3(pa, mid, pb);
+    const segs = Math.max(10, Math.min(30, Math.round(dist * 46)));
+    const geo = new THREE.TubeGeometry(curve, segs, 0.0024, 6, false);
+    const ma = CIRCUIT_META[a.name], mb = CIRCUIT_META[b.name];
+    const onPositive = (ma.type === 'battery' && w.a.t === 0) || (mb.type === 'battery' && w.b.t === 0);
+    const mat = this._ensureWireMats()[onPositive ? 'red' : 'black'];
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = 'lab-wire';
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    (this._itemRoot || this.root).add(mesh);
+    w.mesh = mesh;
+  }
+
+  /** 连一根导线（两个接线柱之间）。返回 { ok, id?, error? } */
+  addWire(a, b) {
+    const fail = (error) => ({ ok: false, error });
+    if (!a || !b) return fail('导线两端不完整');
+    const ia = this.placed.find((p) => p.id === a.id);
+    const ib = this.placed.find((p) => p.id === b.id);
+    if (!ia || !ib) return fail('元件已经不在桌上了');
+    if (!isCircuitItem(ia.name) || !isCircuitItem(ib.name)) return fail('只能连接电学元件的接线柱');
+    if (a.id === b.id && a.t === b.t) return fail('同一个接线柱不能连两次');
+    if (this._terminalBusy(a) || this._terminalBusy(b)) return fail('这个接线柱已经接了一根导线');
+    const w = { id: this._nextWireId++, a: { id: a.id, t: a.t }, b: { id: b.id, t: b.t }, mesh: null };
+    this.wires.push(w);
+    this._buildWireMesh(w);
+    this._refreshCircuit();
+    return { ok: true, id: w.id };
+  }
+
+  /** 拆导线；silent=true 时不重算（removeItem 里批量拆完自己重算一次） */
+  removeWire(id, silent = false) {
+    const i = this.wires.findIndex((w) => w.id === id);
+    if (i < 0) return false;
+    const [w] = this.wires.splice(i, 1);
+    if (w.mesh) {
+      if (w.mesh.parent) w.mesh.parent.remove(w.mesh);
+      if (w.mesh.geometry) w.mesh.geometry.dispose();
+      w.mesh = null;
+    }
+    if (!silent) this._refreshCircuit();
+    return true;
+  }
+
+  /** 拨动单刀开关，返回新的闭合状态 */
+  toggleSwitch(item) {
+    if (!item || !isCircuitItem(item.name) || CIRCUIT_META[item.name].type !== 'switch') return false;
+    item.closed = !item.closed;
+    this._refreshCircuit();
+    return item.closed;
+  }
+
+  /** 重算电路并刷新视觉（灯泡亮度 / 开关刀闸角度）；返回 solveLabCircuit 的结果 */
+  _refreshCircuit() {
+    const st = solveLabCircuit(this.placed, this.wires);
+    this.circuitState = st;
+    for (const it of this.placed) {
+      const m = CIRCUIT_META[it.name];
+      const v = it._cvis;
+      if (!m || !v) continue;
+      const r = st.perItem[it.id];
+      if (m.type === 'bulb' && v.glow && v.light) {
+        const b = r ? Math.max(0, r.brightness || 0) : 0;
+        v.glow.visible = b > 0.02;
+        v.glowMat.emissiveIntensity = 0.4 + Math.min(b, 1.5) * 3.2;
+        v.glowMat.opacity = Math.min(0.95, 0.3 + Math.min(b, 1.5) * 0.5);
+        v.light.intensity = Math.min(2.2, b * 1.6);
+      } else if (m.type === 'switch' && v.bladePivot) {
+        v.bladePivot.rotation.z = it.closed ? 0 : 0.62;
+      }
+    }
+    return st;
   }
 
   // =========================================================================
@@ -1056,16 +1299,25 @@ export class LabScene {
     if (!item || !hit || !hit.result || !hit.result.ok) return;
     const prods = parseProducts(hit.result.equation);
     const phen = Array.isArray(hit.result.phenomena) ? hit.result.phenomena.slice() : [];
+    // 预设实验的视觉现象码（爆炸/强光/烟/放热…）并进 phenomena，场景与面板共用一份
+    const ruleFx = hit.rule && Array.isArray(hit.rule.fx) ? hit.rule.fx : [];
+    for (const f of ruleFx) if (phen.indexOf(f) < 0) phen.push(f);
+    // 溶液反应里生成的盐按「溶解」画（数据表里盐类默认记固态、AQ 表只收了 10 条，
+    // 不能只看 AQ 表：否则 ZnSO4 这种可溶盐会被画成固体沉底）。难溶物才留固体。
+    const hadLiquid = Array.isArray(item.contents) && item.contents.some((c) => c && c.kind === 'liquid');
     const next = [];
     for (const f of prods) {
-      const d = SPECIES_DATA[f];
+      const d = Object.prototype.hasOwnProperty.call(SPECIES_DATA, f) ? SPECIES_DATA[f] : null;
       const state = d && d.state ? d.state : 'aq';
       if (state === 'g') continue; // 气体产物逸出，不在容器里留液体/固体
-      // 盐类在溶液里按 aq 看（数据表里 ZnCl2 等默认记的是固态，但 SPECIES_DATA_AQ 有溶液条目）
-      const isAq = Object.prototype.hasOwnProperty.call(SPECIES_DATA_AQ, f);
+      let kind = 'liquid';
+      if (state === 's') {
+        const inAq = Object.prototype.hasOwnProperty.call(SPECIES_DATA_AQ, f);
+        kind = (inAq || (hadLiquid && !INSOLUBLE_PRODUCTS.has(f))) ? 'liquid' : 'solid';
+      }
       next.push({
         id: f, name: f, formula: f,
-        kind: state === 's' && !isAq ? 'solid' : 'liquid',
+        kind,
         color: SPECIES_COLOR[f] || '#dfe9f4',
       });
     }
@@ -1073,6 +1325,7 @@ export class LabScene {
     item.phenomena = phen;
     this._syncContents(item);
     if (phen.indexOf('gas') >= 0) this._startBubbles(item);
+    this._spawnPhenomenaFx(item, phen);
   }
 
   /** 容器下方有没有点着的酒精灯/本生灯（同轴近距离） */
@@ -1130,7 +1383,145 @@ export class LabScene {
     item._bubbles = null;
   }
 
-  /** 每帧：冒泡动画（Game 主循环在实验室里调用） */
+  // ---- 瞬态现象特效（爆炸 / 强光 / 烟 / 放热）：全部由 update(dt) 推进，到期自清 ----
+  _containerFxAnchor(item) {
+    const box = this._containerBox ? this._containerBox(item) : null;
+    if (box && !box.isEmpty()) {
+      const p = box.getCenter(new THREE.Vector3());
+      p.y = box.max.y;
+      return p;
+    }
+    return new THREE.Vector3(item.x, item.y + 0.1, item.z);
+  }
+
+  _spawnBoom(item) {
+    const p = this._containerFxAnchor(item);
+    const grp = new THREE.Group();
+    grp.name = 'lab-fx-boom';
+    grp.position.copy(p);
+    const light = new THREE.PointLight(0xffb347, 1.8, 3.2, 2);
+    light.position.set(0, 0.06, 0);
+    grp.add(light);
+    const ringGeo = new THREE.RingGeometry(0.03, 0.055, 28);
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0xffc36b, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.01;
+    grp.add(ring);
+    const ballGeo = new THREE.SphereGeometry(0.04, 14, 10);
+    const ballMat = new THREE.MeshBasicMaterial({ color: 0xfff0b0, transparent: true, opacity: 1, depthWrite: false, blending: THREE.AdditiveBlending });
+    const ball = new THREE.Mesh(ballGeo, ballMat);
+    ball.position.y = 0.07;
+    grp.add(ball);
+    const smokeGeo = new THREE.SphereGeometry(0.03, 8, 6);
+    const smokeMat = new THREE.MeshBasicMaterial({ color: 0x55585e, transparent: true, opacity: 0.7, depthWrite: false });
+    const puffs = [];
+    for (let i = 0; i < 10; i++) {
+      const m = new THREE.Mesh(smokeGeo, smokeMat);
+      const a = (i / 10) * Math.PI * 2 + Math.random() * 0.6;
+      m.position.set(Math.cos(a) * 0.03, 0.03 + Math.random() * 0.03, Math.sin(a) * 0.03);
+      m.userData.v = new THREE.Vector3(Math.cos(a) * (0.3 + Math.random() * 0.4), 0.45 + Math.random() * 0.5, Math.sin(a) * (0.3 + Math.random() * 0.4));
+      grp.add(m);
+      puffs.push(m);
+    }
+    this.root.add(grp);
+    this._bursts.push({ kind: 'boom', group: grp, t: 0, life: 1.0, light, light0: 1.8, ring, ringMat, ball, ballMat, smokeMat, puffs, item });
+  }
+
+  _spawnFlash(item) {
+    const p = this._containerFxAnchor(item);
+    const grp = new THREE.Group();
+    grp.name = 'lab-fx-flash';
+    grp.position.copy(p);
+    const light = new THREE.PointLight(0xfff6d8, 2.4, 4, 2);
+    light.position.set(0, 0.05, 0);
+    grp.add(light);
+    const geo = new THREE.SphereGeometry(0.045, 12, 10);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 1, depthWrite: false, blending: THREE.AdditiveBlending });
+    const ball = new THREE.Mesh(geo, mat);
+    ball.position.y = 0.05;
+    grp.add(ball);
+    this.root.add(grp);
+    this._bursts.push({ kind: 'flash', group: grp, t: 0, life: 0.7, light, light0: 2.4, ball, ballMat: mat });
+  }
+
+  _spawnSmoke(item) {
+    const p = this._containerFxAnchor(item);
+    const grp = new THREE.Group();
+    grp.name = 'lab-fx-smoke';
+    grp.position.copy(p);
+    const geo = new THREE.SphereGeometry(0.024, 8, 6);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xb9bcc2, transparent: true, opacity: 0.6, depthWrite: false });
+    const puffs = [];
+    for (let i = 0; i < 7; i++) {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set((Math.random() - 0.5) * 0.04, 0.01, (Math.random() - 0.5) * 0.04);
+      m.userData.v = new THREE.Vector3((Math.random() - 0.5) * 0.08, 0.18 + Math.random() * 0.16, (Math.random() - 0.5) * 0.08);
+      grp.add(m);
+      puffs.push(m);
+    }
+    this.root.add(grp);
+    this._bursts.push({ kind: 'smoke', group: grp, t: 0, life: 1.8, smokeMat: mat, puffs });
+  }
+
+  _spawnHeat(item) {
+    const p = this._containerFxAnchor(item);
+    const grp = new THREE.Group();
+    grp.name = 'lab-fx-heat';
+    grp.position.copy(p);
+    const light = new THREE.PointLight(0xff9a4d, 2.2, 1.8, 2);
+    light.position.set(0, 0.04, 0);
+    grp.add(light);
+    this.root.add(grp);
+    this._bursts.push({ kind: 'heat', group: grp, t: 0, life: 1.6, light, light0: 2.2 });
+  }
+
+  _spawnPhenomenaFx(item, phen) {
+    if (!item || !phen || !phen.length || !this.root) return;
+    if (phen.indexOf('boom') >= 0) this._spawnBoom(item);
+    if (phen.indexOf('flash') >= 0) this._spawnFlash(item);
+    if (phen.indexOf('smoke') >= 0) this._spawnSmoke(item);
+    if (phen.indexOf('heat') >= 0) this._spawnHeat(item);
+  }
+
+  _updateBursts(dt) {
+    if (!this._bursts || !this._bursts.length) return;
+    for (let i = this._bursts.length - 1; i >= 0; i--) {
+      const b = this._bursts[i];
+      b.t += dt;
+      const k = Math.min(1, b.t / b.life);
+      if (b.kind === 'boom') {
+        b.ring.scale.setScalar(1 + k * 16);
+        b.ringMat.opacity = Math.max(0, 0.95 * (1 - k));
+        b.ball.scale.setScalar(1 + k * 2.6);
+        b.ballMat.opacity = Math.max(0, 1 - k * 2.0);
+        b.smokeMat.opacity = Math.max(0, 0.7 * (1 - k));
+        b.light.intensity = Math.max(0, b.light0 * (1 - k * 2.2));
+        for (const m of b.puffs) m.position.addScaledVector(m.userData.v, dt);
+        if (b.item && b.item.object) b.item.object.scale.setScalar(1 + 0.09 * Math.sin(Math.PI * Math.min(1, k * 2.2)));
+      } else if (b.kind === 'flash') {
+        b.ball.scale.setScalar(1 + k * 2.2);
+        b.ballMat.opacity = Math.max(0, 1 - k);
+        b.light.intensity = Math.max(0, b.light0 * (1 - k));
+      } else if (b.kind === 'smoke') {
+        b.smokeMat.opacity = Math.max(0, 0.6 * (1 - k));
+        for (const m of b.puffs) {
+          m.position.addScaledVector(m.userData.v, dt);
+          m.scale.setScalar(1 + k * 1.6);
+        }
+      } else if (b.kind === 'heat') {
+        b.light.intensity = Math.max(0, b.light0 * Math.sin(Math.PI * k));
+      }
+      if (k >= 1) {
+        if (b.kind === 'boom' && b.item && b.item.object) b.item.object.scale.setScalar(1);
+        this._disposeTree(b.group);
+        if (b.group.parent) b.group.parent.remove(b.group);
+        this._bursts.splice(i, 1);
+      }
+    }
+  }
+
+  /** 每帧：冒泡动画 + 瞬态现象特效（Game 主循环在实验室里调用） */
   update(dt) {
     if (!this.root) return;
     for (const item of this.placed) {
@@ -1146,6 +1537,7 @@ export class LabScene {
         m.position.x = Math.cos(m.userData.ph + ud.t * 3) * rr;
       }
     }
+    this._updateBursts(dt);
   }
 
   listItems() {
@@ -1178,6 +1570,11 @@ export class LabScene {
     }
     this._roomCollider = null;
     for (const item of this.placed) this._disposeFx(item);
+    for (const b of this._bursts) {
+      this._disposeTree(b.group);
+      if (b.group.parent) b.group.parent.remove(b.group);
+    }
+    this._bursts.length = 0;
     this.scene.remove(this.root);
     // 自建的房间几何 / 材质：按 mesh 逐个释放（克隆体与原型共享资源，单独处理）
     const seenGeo = new Set();
@@ -1205,7 +1602,12 @@ export class LabScene {
     }
     this.placed.length = 0;
     this._surfaces.length = 0;
-    this.prototypes = { glassware: null, equipment: null };
+    // 电路：导线网格在 root 里会随 traverse 一起释放；这里只清引用（避免下次进实验室拿到脏状态）
+    this.wires.length = 0;
+    this._wireMats = null;
+    this._termMats = null;
+    this.circuitState = null;
+    this.prototypes = { glassware: null, equipment: null, physics: null };
     this.root = null;
     this._itemRoot = null;
     this._loaded = false;

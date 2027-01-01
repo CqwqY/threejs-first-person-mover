@@ -2,7 +2,7 @@
 // 所有可添加药品的化学式都必须在数据表里；常见实验必须命中预期反应。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { listRules, predictReaction, parseProducts, parseReactants } from './predict.js';
+import { listRules, listDecompRules, predictReaction, parseProducts, parseReactants, FX_LABEL } from './predict.js';
 import { REAGENTS } from './reagents.js';
 import { SPECIES_DATA } from './data.js';
 
@@ -50,4 +50,42 @@ test('parseProducts / parseReactants: 去掉系数并拆分', () => {
     ['KCl', 'MnCl2', 'Cl2', 'H2O']);
   assert.deepEqual(parseReactants('2KMnO4 + 16HCl -> 2KCl + 2MnCl2 + 5Cl2 + 8H2O'),
     ['KMnO4', 'HCl']);
+});
+
+
+test('预设实验库每条都有中文标题与合法视觉现象码', () => {
+  const rules = listRules();
+  assert.ok(rules.length >= 60, '预设实验太少：' + rules.length);
+  for (const r of rules) {
+    assert.ok(r.title && r.title.length >= 3, r.a + '+' + r.b + ' 缺 title');
+    assert.ok(Array.isArray(r.fx) && r.fx.length >= 1, r.a + '+' + r.b + ' 缺 fx');
+    for (const f of r.fx) assert.ok(FX_LABEL[f], r.title + ' 有未知现象码 ' + f);
+  }
+  // 无序二物质对不能重复（重复会让后一条永远匹配不到）
+  const seen = new Set();
+  for (const r of rules) {
+    const k = [r.a, r.b].sort().join('|');
+    assert.ok(!seen.has(k), '规则重复：' + k);
+    seen.add(k);
+  }
+});
+
+test('爆炸 / 强现象实验存在且命中', () => {
+  const hit = predictReaction(['Na', 'H2O'], {});
+  assert.ok(hit && hit.rule.fx.includes('boom'), '钠与水应命中爆炸实验');
+  assert.ok(hit.rule.fx.includes('flash'));
+  const k = predictReaction(['K', 'H2O'], {});
+  assert.ok(k && k.rule.fx.includes('boom'));
+});
+
+test('受热分解：不加热不命中，加热才命中', () => {
+  assert.equal(predictReaction(['NaHCO3'], {}), null);
+  const hit = predictReaction(['NaHCO3'], { heat: true, T: 373.15, forceFast: true });
+  assert.ok(hit && hit.result.ok && hit.rule.title.includes('受热分解'));
+  const cu = predictReaction(['Cu(OH)2'], { heat: true, T: 373.15, forceFast: true });
+  assert.ok(cu && cu.result.ok);
+  for (const d of listDecompRules()) {
+    assert.ok(SPECIES_DATA[d.a], d.a + ' 不在数据表');
+    assert.ok(d.title && d.fx.length);
+  }
 });
