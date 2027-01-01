@@ -95,6 +95,8 @@ const RULES = [
 const DECOMP = [
   { a: 'NaHCO3', eq: 'NaHCO3 -> Na2CO3 + H2O + CO2', title: '小苏打受热分解（放出 CO2）', fx: ['gas'] },
   { a: 'Cu(OH)2', eq: 'Cu(OH)2 -> CuO + H2O', title: '氢氧化铜受热分解（蓝色变黑）', fx: ['color'] },
+  { a: 'Fe(OH)3', eq: 'Fe(OH)3 -> Fe2O3 + H2O', title: '氢氧化铁受热分解（红褐色变红棕）', fx: ['color'] },
+  { a: 'Al(OH)3', eq: 'Al(OH)3 -> Al2O3 + H2O', title: '氢氧化铝受热分解（白色固体失水）', fx: ['color'] },
 ];
 
 // 视觉现象码 → 中文（面板徽章 + describePhenomena 文案）

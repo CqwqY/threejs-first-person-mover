@@ -22,7 +22,9 @@ import {
 } from './labTextures.js';
 import { bakeTriMesh } from '../world/collision/trimesh.js';
 import { SPECIES_DATA, SPECIES_DATA_AQ } from './chem/data.js';
-import { parseProducts, SPECIES_COLOR } from './chem/predict.js';
+import { describeAppearance } from './chem/appearance.js';
+import { computeStoich, formulaMw, kindDoseMass } from './chem/stoich.js';
+import { predictReaction } from './chem/predict.js';
 import { CIRCUIT_META, isCircuitItem, solveLabCircuit } from './physics/circuitLab.js';
 
 const DEG = Math.PI / 180; // rotY 全项目单位是「度」（AGENTS.md 静默失效第 9 条），写进 rotation.y 前必须乘 DEG
@@ -68,18 +70,34 @@ function mergedColored(parts, name) {
 export const LAB_ITEMS = [
   { name: 'beaker_250', label: '烧杯 250mL', category: 'glassware', glb: 'glassware' },
   { name: 'beaker_100', label: '烧杯 100mL', category: 'glassware', glb: 'glassware' },
+  { name: 'beaker_500', label: '烧杯 500mL', category: 'glassware', glb: 'glassware' },
   { name: 'flask_conical', label: '锥形瓶', category: 'glassware', glb: 'glassware' },
   { name: 'flask_round', label: '圆底烧瓶', category: 'glassware', glb: 'glassware' },
+  { name: 'volumetric_flask', label: '容量瓶', category: 'glassware', glb: 'glassware' },
   { name: 'test_tube', label: '试管', category: 'glassware', glb: 'glassware' },
   { name: 'graduated_cylinder', label: '量筒', category: 'glassware', glb: 'glassware' },
+  { name: 'gas_jar', label: '集气瓶', category: 'glassware', glb: 'glassware' },
+  { name: 'funnel_glass', label: '漏斗', category: 'glassware', glb: 'glassware' },
+  { name: 'separatory_funnel', label: '分液漏斗', category: 'glassware', glb: 'glassware' },
+  { name: 'condenser', label: '直形冷凝管', category: 'glassware', glb: 'glassware' },
+  { name: 'delivery_tube', label: '导气管', category: 'glassware', glb: 'glassware' },
+  { name: 'thermometer', label: '温度计', category: 'glassware', glb: 'glassware' },
+  { name: 'dropper', label: '胶头滴管', category: 'glassware', glb: 'glassware' },
   { name: 'glass_rod', label: '玻璃棒', category: 'glassware', glb: 'glassware' },
   { name: 'watch_glass', label: '表面皿', category: 'glassware', glb: 'glassware' },
   { name: 'iron_stand', label: '铁架台', category: 'equipment', glb: 'equipment' },
+  { name: 'iron_ring', label: '铁圈', category: 'equipment', glb: 'equipment' },
+  { name: 'iron_clamp', label: '铁夹', category: 'equipment', glb: 'equipment' },
   { name: 'alcohol_burner', label: '酒精灯', category: 'equipment', glb: 'equipment' },
   { name: 'test_tube rack', label: '试管架', category: 'equipment', glb: 'equipment' },
   { name: 'bunsen_burner', label: '本生灯', category: 'equipment', glb: 'equipment' },
   { name: 'tripod', label: '三脚架', category: 'equipment', glb: 'equipment' },
   { name: 'wire_gauze', label: '石棉网', category: 'equipment', glb: 'equipment' },
+  { name: 'water_trough', label: '水槽', category: 'equipment', glb: 'equipment' },
+  { name: 'evaporating_dish', label: '蒸发皿', category: 'equipment', glb: 'equipment' },
+  { name: 'crucible', label: '坩埚', category: 'equipment', glb: 'equipment' },
+  { name: 'combustion_spoon', label: '燃烧匙', category: 'equipment', glb: 'equipment' },
+  { name: 'spatula', label: '药匙', category: 'equipment', glb: 'equipment' },
   // 电学元件（电路实物实验，模型在 lab-physics.glb；尺寸/接线柱与 physics/circuitLab.js 对应）
   { name: 'battery_box', label: '电池盒 3V', category: 'circuit', glb: 'physics' },
   { name: 'bulb_holder', label: '小灯泡 2.5V', category: 'circuit', glb: 'physics' },
@@ -114,21 +132,54 @@ function box(w, h, d, mat, x, y, z) {
   return m;
 }
 
-// 容器可以叠在谁上面（放上去就自动吸附到对方顶部中心）
-const ON_TOP_HOSTS = {
-  wire_gauze: ['tripod'],
-  beaker_100: ['wire_gauze', 'tripod'],
-  beaker_250: ['wire_gauze', 'tripod'],
-  flask_conical: ['wire_gauze', 'tripod'],
-  alcohol_burner: ['tripod'],
-  bunsen_burner: ['tripod'],
+// 可以装药品的容器（F 对准打开实验面板）。玻璃棒 / 漏斗 / 温度计等不算容器。
+export const CONTAINERS = new Set([
+  'beaker_250', 'beaker_100', 'beaker_500', 'flask_conical', 'flask_round', 'volumetric_flask',
+  'test_tube', 'graduated_cylinder', 'gas_jar', 'evaporating_dish', 'crucible', 'watch_glass',
+]);
+
+// 组装规则：child -> 有序 [{ role, hosts }]（先匹配排在前面的 host；onTop 放上去 / under 垫下面 / clamp 夹在杆侧）
+const ASSEMBLY = {
+  wire_gauze: [{ role: 'onTop', hosts: ['tripod', 'iron_ring'] }],
+  beaker_100: [{ role: 'onTop', hosts: ['wire_gauze', 'tripod', 'iron_ring'] }],
+  beaker_250: [{ role: 'onTop', hosts: ['wire_gauze', 'tripod', 'iron_ring'] }],
+  beaker_500: [{ role: 'onTop', hosts: ['wire_gauze', 'tripod', 'iron_ring'] }],
+  flask_conical: [{ role: 'onTop', hosts: ['wire_gauze', 'tripod', 'iron_ring'] }],
+  evaporating_dish: [{ role: 'onTop', hosts: ['wire_gauze', 'tripod', 'iron_ring'] }],
+  crucible: [{ role: 'onTop', hosts: ['wire_gauze', 'tripod', 'iron_ring'] }],
+  funnel_glass: [
+    { role: 'onTop', hosts: ['flask_conical', 'flask_round'] },
+    { role: 'clamp', hosts: ['iron_stand'] },
+    { role: 'onTop', hosts: ['iron_ring'] },
+  ],
+  alcohol_burner: [{ role: 'under', hosts: ['tripod'] }],
+  bunsen_burner: [{ role: 'under', hosts: ['tripod'] }],
+  test_tube: [{ role: 'clamp', hosts: ['iron_stand'] }],
+  flask_round: [{ role: 'clamp', hosts: ['iron_stand'] }],
+  condenser: [{ role: 'clamp', hosts: ['iron_stand'] }],
+  separatory_funnel: [{ role: 'clamp', hosts: ['iron_stand'] }],
+  thermometer: [{ role: 'clamp', hosts: ['iron_stand'] }],
+  dropper: [{ role: 'clamp', hosts: ['iron_stand'] }],
+  combustion_spoon: [{ role: 'clamp', hosts: ['iron_stand'] }],
+  iron_clamp: [{ role: 'clamp', hosts: ['iron_stand'] }],
+  delivery_tube: [
+    { role: 'onTop', hosts: ['flask_conical', 'flask_round', 'gas_jar', 'beaker_250', 'test_tube'] },
+    { role: 'clamp', hosts: ['iron_stand'] },
+  ],
 };
-// 铁架台夹持（放到旁边就吸附到杆侧夹持位）
-const CLAMP_HOSTS = {
-  test_tube: ['iron_stand'],
-  flask_round: ['iron_stand'],
-};
-const ASSEMBLE_RANGE = 0.3; // 水平距离阈值（米）：超过就不算「放到它附近」
+// 反向索引：host -> [{ child, role }]，host 后放时把附近散落的子件吸过来
+const HOST_CHILDREN = {};
+for (const [child, rules] of Object.entries(ASSEMBLY)) {
+  for (const rule of rules) {
+    for (const hn of rule.hosts) {
+      if (!HOST_CHILDREN[hn]) HOST_CHILDREN[hn] = [];
+      HOST_CHILDREN[hn].push({ child, role: rule.role });
+    }
+  }
+}
+const ASSEMBLE_RANGE = 0.3;       // 水平距离阈值（米）：超过就不算「放到它附近」
+const ASSEMBLE_SNAP_RANGE = 0.42; // 预览吸附阈值：比实际吸附略大，预览先吸上去，落点自然就在阈值内
+const CLAMP_SLOTS = [0.64, 0.44, 0.28]; // 铁架台夹持位高度比例（最多 3 个，避免互相重叠）
 
 // 溶液里不溶（保持固体/沉淀外观）的产物：难溶盐 / 难溶碱 / 金属 / 金属氧化物
 const INSOLUBLE_PRODUCTS = new Set([
@@ -136,17 +187,53 @@ const INSOLUBLE_PRODUCTS = new Set([
   'CuO', 'Fe2O3', 'Fe3O4', 'ZnO', 'MgO', 'CaO', 'Na2O', 'Cu', 'Ag', 'Fe', 'Zn', 'Mg', 'Na', 'K',
 ]);
 
-// 液体颜色取最深的那个（淡色溶液盖不过有色溶液）
-function pickLiquidColor(liquids) {
-  let best = null;
-  let bestLum = 1;
+// 可接收气体（导气管另一端插入的容器）的仪器
+const LINK_RECEIVERS = new Set([
+  'gas_jar', 'test_tube', 'beaker_250', 'beaker_100', 'beaker_500', 'flask_conical', 'flask_round',
+  'volumetric_flask', 'graduated_cylinder', 'water_trough',
+]);
+const LINK_RANGE = 1.1;           // 两台仪器可连接的最大水平距离（米）
+const LINK_MAX_GAS = 3;           // 同一接收容器里同一种气体最多收集几份
+
+// 液体模拟参数：液面晃动阻尼弹簧（偏角 tx/tz，角速度 vx/vz）
+const LIQ_K = 38;          // 弹簧刚度（回正速度）
+const LIQ_C = 5.2;         // 阻尼（越大晃两下就停）
+const LIQ_MAX_TILT = 0.5;  // 最大表面倾角（弧度）
+
+// 液体颜色混合：多份液体按 RGB 取平均（蓝 + 无色 → 浅蓝），不再只挑最深的那瓶
+function mixLiquidRgb(liquids) {
+  if (!liquids || !liquids.length) return [0.82, 0.92, 1];
+  let r = 0, g = 0, b = 0, w = 0;
   for (const c of liquids) {
+    // 按质量加权（相对分子质量换算出来的物质的量 / 质量越多，颜色越占主导）
+    const wt = Number(c.mass) > 0 ? Math.max(0.05, Number(c.mass)) : 10;
     const col = new THREE.Color(c.color || '#cfe8ff');
-    const lum = 0.299 * col.r + 0.587 * col.g + 0.114 * col.b;
-    if (lum < bestLum) { bestLum = lum; best = c.color || '#cfe8ff'; }
+    r += col.r * wt; g += col.g * wt; b += col.b * wt; w += wt;
   }
-  return best || '#cfe8ff';
+  if (w <= 0) return [0.82, 0.92, 1];
+  return [r / w, g / w, b / w];
 }
+
+// 液体体积 → 液面高度比例：按质量换算（水溶液 ≈ 1 g/mL，容器有效容积按 100 mL 折 0.62 满刻度）
+// 10 g 液面约 0.12；反应生成的水 0.36 g 只涨 0.004（几乎看不出）——变化量跟着质量走。
+function liquidLevelOf(liquids) {
+  if (!liquids || !liquids.length) return 0;
+  let mass = 0;
+  for (const c of liquids) mass += Number(c.mass) > 0 ? Number(c.mass) : 10;
+  return Math.max(0.03, Math.min(0.62, 0.12 * (mass / 10)));
+}
+
+// 固体产物量 → 沉淀铺底程度（0.12..1）：按生成质量（mol × M）算，2 g 及以上铺满
+function precipAmountOf(solidMass) {
+  return Math.max(0.12, Math.min(1, (Number(solidMass) || 0) / 2));
+}
+
+// 气体物质的量 → 「份」数（1 份 ≈ 0.04 mol，约 1 L）：导气管按份逐份送进接收容器
+const GAS_UNIT_MOL = 0.04;
+function gasUnitsOf(mol) {
+  return Math.max(1, Math.min(6, Math.round((Number(mol) || 0) / GAS_UNIT_MOL)));
+}
+
 
 export class LabScene {
   constructor({ scene, assetBaseUrl = '/modes/', colliders = null, onCollidersChanged = null } = {}) {
@@ -172,6 +259,11 @@ export class LabScene {
     this._wireMat = null;          // 导线共用材质（dispose 时释放）
     this.circuitState = null;      // solveLabCircuit 的返回（CircuitExpPanel 读它）
     this._bursts = [];             // 瞬态现象特效（爆炸/强光/烟/放热），update(dt) 推进、到期释放
+    this._footprints = {};         // 仪器名 → 占位尺寸缓存 { w, d, h, r }
+    // 仪器互联（导气管连接两台容器，气体产物沿连接送到接收容器）
+    this.links = [];               // [{ id, aId, bId, kind: 'gas', mesh }]
+    this._nextLinkId = 1;
+    this._heatScanT = 0;           // 加热自动触发扫描计时（每 0.4s 扫一次）
   }
 
   /** build() 幂等入口：重复调用不会重复建房间 */
@@ -752,6 +844,7 @@ export class LabScene {
     this.placed.push(item);
     // 组装吸附：放到三脚架 / 石棉网 / 铁架台附近时吸附上去（在烘碰撞之前，烘的就是吸附后的位置）
     try { this._tryAssemble(item); } catch (e) { console.warn('[LabScene] 组装吸附失败:', e); }
+    if (this.links.length) this._refreshLinks(); // 组装位移后导气管跟着重画
     this._bakeItemCollider(item);
     this._initCircuitVisuals(item);   // 电学元件：接线柱红黑小帽 / 灯泡发光体 / 开关刀闸
     if (isCircuitItem(name)) this._refreshCircuit();
@@ -764,6 +857,9 @@ export class LabScene {
     const [item] = this.placed.splice(i, 1);
     // 有别的仪器组装在它上面 → 先拆下来放回桌面（否则悬空/碰撞留在原地）
     this._detachChildren(item);
+    // 与它相连的导气管 / 连接关系一起拆掉（否则连接管悬空指着已不存在的仪器）
+    this._unlinkItem(item);
+    if (this.links.length) this._refreshLinks();
     this._removeCollider(item.collider);
     item.collider = null;
     this._disposeFx(item);
@@ -1059,7 +1155,7 @@ export class LabScene {
   }
 
   // =========================================================================
-  // 仪器组装（三脚架 / 石棉网 / 容器 / 酒精灯 / 铁架台 之间的吸附）
+  // 仪器占位 / 组装（三脚架 / 铁圈 / 石棉网 / 容器 / 酒精灯 / 铁架台 之间的吸附）
   // =========================================================================
   _itemBox(obj) {
     if (!obj || !this.root) return null;
@@ -1068,91 +1164,381 @@ export class LabScene {
     return b.isEmpty() ? null : b;
   }
 
-  /** 把 child 吸附到 host 上（role: onTop / under / clamp），host 上原有的子件一起跟着平移 */
-  _attachTo(host, child, role) {
-    const hb = this._itemBox(host.object);
-    if (!hb) return false;
-    const hp = host.object.position;
-    const ox = child.object.position.x, oy = child.object.position.y, oz = child.object.position.z;
-    if (role === 'onTop') {
-      child.x = hp.x; child.z = hp.z;
-      child.object.position.set(hp.x, hb.max.y, hp.z);
-    } else if (role === 'under') {
-      child.x = hp.x; child.z = hp.z;
-      child.object.position.set(hp.x, hp.y, hp.z);
-    } else { // clamp：夹在铁架台立杆一侧（留 7.5cm 让开杆子）
-      const hgt = Math.max(0.05, hb.max.y - hb.min.y);
-      child.x = hp.x + 0.075; child.z = hp.z;
-      child.object.position.set(hp.x + 0.075, hb.min.y + hgt * 0.42, hp.z);
+  /** 仪器在桌面上的占位尺寸（按模型包围盒缓存；供智能放置 / 重叠检测 / 相机取景用） */
+  _footprint(name) {
+    if (Object.prototype.hasOwnProperty.call(this._footprints, name)) return this._footprints[name];
+    let fp = { w: 0.12, d: 0.12, h: 0.12, r: 0.07 };
+    try {
+      const obj = this._instantiate(name);
+      obj.updateMatrixWorld(true);
+      const box = new THREE.Box3();
+      const lods = obj.userData && obj.userData.lods;
+      if (Array.isArray(lods) && lods.length) {
+        for (const v of lods) if (v && v.visible) box.union(new THREE.Box3().setFromObject(v));
+      }
+      if (box.isEmpty()) box.setFromObject(obj);
+      if (!box.isEmpty()) {
+        const sz = box.getSize(new THREE.Vector3());
+        fp = { w: Math.max(0.02, sz.x), d: Math.max(0.02, sz.z), h: Math.max(0.01, sz.y), r: Math.max(sz.x, sz.z) * 0.5 };
+      }
+      // 克隆体与原型共享几何/材质：这里只丢弃引用，绝不 dispose
+    } catch (e) {
+      console.warn('[LabScene] 计算占位尺寸失败:', name, e && e.message ? e.message : e);
     }
-    child.y = child.object.position.y;
-    child.assembled = { hostId: host.id, role };
+    this._footprints[name] = fp;
+    return fp;
+  }
+
+  /** 仪器旋转 rotY（度）后在桌面上的半宽 / 半深 */
+  _halfExtents(name, rotY) {
+    const fp = this._footprint(name);
+    const a = (Number(rotY) || 0) * DEG;
+    const c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a));
+    return { hw: (fp.w * c + fp.d * s) * 0.5, hd: (fp.w * s + fp.d * c) * 0.5 };
+  }
+
+  /** 对外：取一件仪器的世界包围盒（只算当前可见的模型，不含液体/气泡等特效） */
+  itemBounds(item) {
+    return this._containerBox(item);
+  }
+
+  /** 吸附位姿：host 上子件应放的位置（onTop 顶面 / under 同底 / clamp 杆侧夹持槽） */
+  _attachPose(host, childName, role) {
+    const hb = this._itemBox(host.object);
+    if (!hb) return null;
+    const hp = host.object.position;
+    if (role === 'onTop') return { x: hp.x, y: hb.max.y, z: hp.z, role };
+    if (role === 'clamp') {
+      const hgt = Math.max(0.05, hb.max.y - hb.min.y);
+      let n = 0;
+      for (const c of this.placed) {
+        if (c.assembled && c.assembled.hostId === host.id && c.assembled.role === 'clamp') n++;
+      }
+      const frac = CLAMP_SLOTS[Math.min(n, CLAMP_SLOTS.length - 1)];
+      return { x: hp.x + 0.075, y: hb.min.y + hgt * frac, z: hp.z, role };
+    }
+    return { x: hp.x, y: hp.y, z: hp.z, role }; // under
+  }
+
+  /** 把 child 吸附到 host 上，host 上原有的子件一起跟着平移 */
+  _attachTo(host, child, role) {
+    const pose = this._attachPose(host, child.name, role);
+    if (!pose) return false;
+    const ox = child.object.position.x, oy = child.object.position.y, oz = child.object.position.z;
+    child.x = pose.x; child.y = pose.y; child.z = pose.z;
+    child.object.position.set(pose.x, pose.y, pose.z);
     child.object.updateMatrixWorld(true);
-    // 被移动的是 child：挂在 child 上已有的子件（例如三脚架被吸到别处时它底下的酒精灯）一起跟着挪
-    const dx = child.object.position.x - ox, dy = child.object.position.y - oy, dz = child.object.position.z - oz;
+    child.assembled = { hostId: host.id, role };
+    const dx = pose.x - ox, dy = pose.y - oy, dz = pose.z - oz;
     if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) > 1e-6) this._shiftChildren(child, dx, dy, dz);
     return true;
   }
 
-  _shiftChildren(host, dx, dy, dz) {
+  /** 把 host 的子孙件整体平移（递归：烧杯在石棉网上、石棉网在三脚架上，三脚架一挪全都跟着走） */
+  _shiftChildren(host, dx, dy, dz, visited) {
+    const seen = visited || new Set([host.id]);
     for (const c of this.placed) {
-      if (!c.assembled || c.assembled.hostId !== host.id) continue;
+      if (!c.assembled || c.assembled.hostId !== host.id || seen.has(c.id)) continue;
+      seen.add(c.id);
       c.x += dx; c.z += dz;
       c.object.position.x += dx;
       c.object.position.y += dy;
       c.object.position.z += dz;
       c.y = c.object.position.y;
       c.object.updateMatrixWorld(true);
+      this._shiftChildren(c, dx, dy, dz, seen);
       this.rebakeItem(c);
     }
   }
 
-  /** 放到兼容仪器附近就吸附上去（三脚架/石棉网/烧瓶/试管/酒精灯/本生灯/铁架台） */
+  /** 放到兼容仪器附近就吸附上去（按 ASSEMBLY 的 host 优先级找；自己是 host 时把附近子件吸过来） */
   _tryAssemble(item) {
-    const name = item.name;
-    // 1) 自己是子件：按 hosts 的先后优先级找兼容的 host（先找「更专门」的，如烧杯优先放石棉网上）
-    const hosts = ON_TOP_HOSTS[name] || CLAMP_HOSTS[name] || null;
-    if (hosts) {
-      for (const hname of hosts) {
-        let best = null, bestD = Infinity;
-        for (const p of this.placed) {
-          if (p === item || p.name !== hname) continue;
-          const d = Math.hypot(p.x - item.x, p.z - item.z);
-          if (d > ASSEMBLE_RANGE || d >= bestD) continue;
-          best = p; bestD = d;
+    const rules = ASSEMBLY[item.name];
+    if (rules) {
+      for (const rule of rules) {
+        for (const hname of rule.hosts) {
+          let best = null, bestD = Infinity;
+          for (const p of this.placed) {
+            if (p === item || p.name !== hname) continue;
+            const d = Math.hypot(p.x - item.x, p.z - item.z);
+            if (d > ASSEMBLE_RANGE || d >= bestD) continue;
+            best = p; bestD = d;
+          }
+          if (!best) continue;
+          if (this._attachTo(best, item, rule.role)) { this.rebakeItem(best); return; }
         }
-        if (!best) continue;
-        const role = CLAMP_HOSTS[name] ? 'clamp'
-          : (name === 'alcohol_burner' || name === 'bunsen_burner') ? 'under' : 'onTop';
-        if (this._attachTo(best, item, role)) { this.rebakeItem(best); return; }
       }
     }
-    // 2) 自己是 host（三脚架 / 铁架台）：把附近已放的子件吸过来
-    if (name === 'tripod' || name === 'iron_stand') {
-      const map = name === 'tripod' ? ON_TOP_HOSTS : CLAMP_HOSTS;
-      for (const p of this.placed) {
-        if (p === item || p.assembled) continue;
-        const want = map[p.name];
-        if (!want || !want.includes(name)) continue;
-        const d = Math.hypot(p.x - item.x, p.z - item.z);
-        if (d > ASSEMBLE_RANGE) continue;
-        const role = name === 'iron_stand' ? 'clamp'
-          : (p.name === 'alcohol_burner' || p.name === 'bunsen_burner') ? 'under' : 'onTop';
-        if (this._attachTo(item, p, role)) this.rebakeItem(p);
+    const kids = HOST_CHILDREN[item.name];
+    if (kids) {
+      for (const { child: cname, role } of kids) {
+        for (const p of this.placed.slice()) {
+          if (p === item || p.name !== cname || p.assembled) continue;
+          const d = Math.hypot(p.x - item.x, p.z - item.z);
+          if (d > ASSEMBLE_RANGE) continue;
+          if (this._attachTo(item, p, role)) this.rebakeItem(p);
+        }
       }
     }
   }
 
-  /** host 被移除时把挂在它上面的子件拆回桌面 */
+  /** host 被移除时把挂在它上面的子件拆回桌面（连同子件的子件一起落到桌面） */
   _detachChildren(host) {
     for (const p of this.placed.slice()) {
       if (!p.assembled || p.assembled.hostId !== host.id) continue;
       p.assembled = null;
-      p.object.position.y = this.getTopSurfaceY(p.x, p.z);
-      p.y = p.object.position.y;
+      const newY = this.getTopSurfaceY(p.x, p.z);
+      const dy = newY - p.object.position.y;
+      p.object.position.y = newY;
+      p.y = newY;
       p.object.updateMatrixWorld(true);
+      if (Math.abs(dy) > 1e-6) this._shiftChildren(p, 0, dy, 0);
       this.rebakeItem(p);
     }
+  }
+
+  // =========================================================================
+  // 智能放置：吸附 host / 夹在桌面内 / 重叠自动找最近空位
+  // =========================================================================
+  /**
+   * 计算一件仪器在当前光标位置的最终落点（不修改场景）。
+   * @returns {{ x, y, z, rotY, valid, host?, role?, snapped?, moved?, reason? } | null}
+   */
+  resolvePlacement(name, x, z, rotY = 0, opts = {}) {
+    if (!LAB_ITEMS.some((i) => i.name === name)) return null;
+    const r = Number.isFinite(Number(rotY)) ? Number(rotY) : 0;
+    const excludeId = opts.excludeId;
+    const ox = Number(x) || 0, oz = Number(z) || 0;
+
+    // 1) 兼容 host 吸附（先用最近的可吸附仪器，按规则优先级）
+    const rules = ASSEMBLY[name] || [];
+    for (const rule of rules) {
+      for (const hname of rule.hosts) {
+        let best = null, bestD = Infinity;
+        for (const p of this.placed) {
+          if (p.id === excludeId || p.name !== hname) continue;
+          const d = Math.hypot(p.x - ox, p.z - oz);
+          if (d <= ASSEMBLE_SNAP_RANGE && d < bestD) { best = p; bestD = d; }
+        }
+        if (!best) continue;
+        const pose = this._attachPose(best, name, rule.role);
+        if (!pose) continue;
+        return { x: pose.x, y: pose.y, z: pose.z, rotY: r, valid: true, host: best, role: rule.role, snapped: true, moved: false };
+      }
+    }
+
+    // 2) 桌面：夹在桌面边界内 + 不与其它仪器重叠
+    const half = this._halfExtents(name, r);
+    const margin = 0.02;
+    const clampToTable = (px, pz) => {
+      let t = this._tableAt(px, pz);
+      if (!t) {
+        let bestT = null, bestD = Infinity;
+        for (const tb of TABLES) {
+          const ddx = Math.max(Math.abs(px - tb.x) - tb.w / 2, 0);
+          const ddz = Math.max(Math.abs(pz - tb.z) - tb.d / 2, 0);
+          const d = Math.hypot(ddx, ddz);
+          if (d < bestD) { bestD = d; bestT = tb; }
+        }
+        if (!bestT || bestD > 0.9) return null;
+        t = { y: bestT.h, table: bestT };
+      }
+      const tb = t.table;
+      const hw = Math.max(0, tb.w / 2 - half.hw - margin);
+      const hd = Math.max(0, tb.d / 2 - half.hd - margin);
+      const cx = Math.max(tb.x - hw, Math.min(tb.x + hw, px));
+      const cz = Math.max(tb.z - hd, Math.min(tb.z + hd, pz));
+      return { x: cx, y: t.y, z: cz };
+    };
+    const overlapAt = (px, pz) => {
+      for (const p of this.placed) {
+        if (p.id === excludeId) continue;
+        const h = this._halfExtents(p.name, p.rotY);
+        const oxx = (half.hw + h.hw) * 0.86 - Math.abs(px - p.x);
+        const ozz = (half.hd + h.hd) * 0.86 - Math.abs(pz - p.z);
+        if (oxx > 0 && ozz > 0) return p;
+      }
+      return null;
+    };
+    const first = clampToTable(ox, oz);
+    if (!first) return { x: ox, y: this.getTopSurfaceY(ox, oz), z: oz, rotY: r, valid: false, reason: '不在桌面上', moved: false };
+    if (!overlapAt(first.x, first.z)) {
+      return { x: first.x, y: first.y, z: first.z, rotY: r, valid: true, moved: Math.abs(first.x - ox) + Math.abs(first.z - oz) > 1e-4 };
+    }
+    // 重叠：在最近的一圈里找空位（螺旋向外找，优先离光标近的）
+    let bestSpot = null, bestCost = Infinity;
+    for (let rad = 0.05; rad <= 0.45 + 1e-6; rad += 0.05) {
+      for (let k = 0; k < 8; k++) {
+        const a = (k / 8) * Math.PI * 2;
+        const c = clampToTable(ox + Math.cos(a) * rad, oz + Math.sin(a) * rad);
+        if (!c) continue;
+        if (overlapAt(c.x, c.z)) continue;
+        const cost = Math.hypot(c.x - ox, c.z - oz);
+        if (cost < bestCost) { bestCost = cost; bestSpot = c; }
+      }
+      if (bestSpot) break;
+    }
+    if (bestSpot) return { x: bestSpot.x, y: bestSpot.y, z: bestSpot.z, rotY: r, valid: true, moved: true };
+    return { x: first.x, y: first.y, z: first.z, rotY: r, valid: false, reason: '这里太挤了', moved: false };
+  }
+
+  // =========================================================================
+  // 仪器互联（参考 NB 实验室）：导气管把发生装置与接收容器连起来，气体产物沿连接转移
+  // =========================================================================
+  /** 可连接距离（米） */
+  linkRange() { return LINK_RANGE; }
+
+  /** 两台仪器之间是否已有连接 */
+  linkBetween(a, b) {
+    if (!a || !b) return null;
+    return this.links.find((l) => (l.aId === a.id && l.bId === b.id) || (l.aId === b.id && l.bId === a.id)) || null;
+  }
+
+  /** 与某件仪器相连的所有连接 */
+  linksOf(item) {
+    return item ? this.links.filter((l) => l.aId === item.id || l.bId === item.id) : [];
+  }
+
+  /** 附近可连接（可接收气体）的容器列表：按距离升序 */
+  linkCandidates(source) {
+    if (!source) return [];
+    const out = [];
+    for (const p of this.placed) {
+      if (p === source || !LINK_RECEIVERS.has(p.name)) continue;
+      out.push({ item: p, dist: Math.hypot(p.x - source.x, p.z - source.z), linked: !!this.linkBetween(source, p) });
+    }
+    out.sort((a, b) => a.dist - b.dist);
+    return out;
+  }
+
+  /** 能否把 source 连到 target（source 产气 → target 接收）：返回 { ok, kind, reason } */
+  canLink(source, target) {
+    if (!source || !target || source === target) return { ok: false, reason: '选另一台容器' };
+    if (this.placed.indexOf(source) < 0 || this.placed.indexOf(target) < 0) return { ok: false, reason: '仪器已被移除' };
+    if (!LINK_RECEIVERS.has(target.name)) return { ok: false, reason: '这台仪器不能接收气体' };
+    if (this.linkBetween(source, target)) return { ok: false, reason: '两台仪器已经连着了' };
+    const dist = Math.hypot(source.x - target.x, source.z - target.z);
+    if (dist > LINK_RANGE) return { ok: false, reason: '离得太远（' + dist.toFixed(2) + ' m，需 ≤ ' + LINK_RANGE.toFixed(1) + ' m）' };
+    return { ok: true, kind: 'gas', dist };
+  }
+
+  /** 建立连接（source → target）；失败返回 { ok:false, reason } */
+  linkItems(source, target) {
+    const c = this.canLink(source, target);
+    if (!c.ok) return c;
+    const link = { id: this._nextLinkId++, aId: source.id, bId: target.id, kind: c.kind, mesh: null };
+    link.mesh = this._buildLinkMesh(source, target);
+    if (link.mesh && (this._itemRoot || this.root)) (this._itemRoot || this.root).add(link.mesh);
+    this.links.push(link);
+    return { ok: true, link };
+  }
+
+  /** 拆除一条连接 */
+  unlink(id) {
+    const i = this.links.findIndex((l) => l.id === id);
+    if (i < 0) return false;
+    const [link] = this.links.splice(i, 1);
+    this._disposeLinkMesh(link);
+    return true;
+  }
+
+  /** 仪器被移除时，拆掉与它相关的所有连接 */
+  _unlinkItem(item) {
+    if (!item) return 0;
+    let n = 0;
+    for (const l of this.links.slice()) {
+      if (l.aId === item.id || l.bId === item.id) { if (this.unlink(l.id)) n++; }
+    }
+    return n;
+  }
+
+  _disposeLinkMesh(link) {
+    const m = link && link.mesh;
+    if (!m) return;
+    if (m.parent) m.parent.remove(m);
+    m.traverse((o) => {
+      if (!o.isMesh) return;
+      if (o.geometry) o.geometry.dispose();
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const mat of mats) if (mat && mat.dispose) mat.dispose();
+    });
+    link.mesh = null;
+  }
+
+  /** 连接管的端点：容器顶部中心 */
+  _linkAnchor(item) {
+    const b = this._containerBox(item);
+    if (!b) return new THREE.Vector3(item.x, item.y + 0.2, item.z);
+    return new THREE.Vector3((b.min.x + b.max.x) * 0.5, b.max.y + 0.01, (b.min.z + b.max.z) * 0.5);
+  }
+
+  /** 导气管网格：从 A 顶到 B 顶的一段拱形橡胶管 */
+  _buildLinkMesh(a, b) {
+    try {
+      const pa = this._linkAnchor(a), pb = this._linkAnchor(b);
+      const span = pa.distanceTo(pb);
+      const lift = Math.min(0.4, 0.1 + span * 0.28);
+      const midY = Math.max(pa.y, pb.y) + lift;
+      const curve = new THREE.CatmullRomCurve3([
+        pa,
+        new THREE.Vector3(pa.x, midY, pa.z),
+        new THREE.Vector3((pa.x + pb.x) * 0.5, midY + 0.02, (pa.z + pb.z) * 0.5),
+        new THREE.Vector3(pb.x, midY, pb.z),
+        pb,
+      ]);
+      const geo = new THREE.TubeGeometry(curve, 28, 0.008, 8, false);
+      const mat = new THREE.MeshStandardMaterial({ color: 0x2d3238, roughness: 0.72, metalness: 0.0 });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.name = 'lab-link-tube';
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      return mesh;
+    } catch (e) {
+      console.warn('[LabScene] 生成导气管失败:', e && e.message ? e.message : e);
+      return null;
+    }
+  }
+
+  /** 仪器位置变化后（组装 / 拆下）重画所有连接管 */
+  _refreshLinks() {
+    if (!this.links.length) return;
+    for (const l of this.links) {
+      this._disposeLinkMesh(l);
+      const a = this.placed.find((p) => p.id === l.aId);
+      const b = this.placed.find((p) => p.id === l.bId);
+      if (!a || !b) continue;
+      l.mesh = this._buildLinkMesh(a, b);
+      if (l.mesh && (this._itemRoot || this.root)) (this._itemRoot || this.root).add(l.mesh);
+    }
+  }
+
+  /** 反应产生的气体：沿连接送到接收容器（没连接就逸出） */
+  _routeGas(source, gases) {
+    if (!gases.length || !this.links.length) return false;
+    let routed = false;
+    for (const l of this.links.slice()) {
+      if (l.aId !== source.id) continue;
+      const to = this.placed.find((p) => p.id === l.bId);
+      if (!to) continue;
+      let added = false;
+      for (const f of gases) {
+        const app = describeAppearance(f);
+        const same = (to.contents || []).filter((c) => c.kind === 'gas' && c.formula === f).length;
+        if (same >= LINK_MAX_GAS) continue;
+        this.contentsAdd(to, {
+          id: 'gas_' + f, name: app.known ? app.name : f, formula: f,
+          kind: 'gas', color: app.color || '#eef4ff',
+        });
+        added = true;
+      }
+      if (added) {
+        if ((to.phenomena || []).indexOf('gas') < 0) to.phenomena = (to.phenomena || []).concat('gas');
+        this._syncContents(to);
+        this._startBubbles(to);
+        routed = true;
+      }
+    }
+    return routed;
   }
 
   // =========================================================================
@@ -1197,6 +1583,8 @@ export class LabScene {
 
   _clearFx(item) {
     item._bubbles = null;
+    item._liquid = null;
+    item._rxPrecip = null;
     const g = item._fx;
     if (!g) return;
     for (const c of g.children.slice()) { this._disposeTree(c); g.remove(c); }
@@ -1204,11 +1592,71 @@ export class LabScene {
 
   _disposeFx(item) {
     if (!item) return;
+    item.reaction = null;
     this._clearFx(item);
     const g = item._fx;
     if (!g) return;
     if (g.parent) g.parent.remove(g);
     item._fx = null;
+  }
+
+  /** 液体模拟状态（存 item 上，跨 _syncContents 重绘保留：液面高度 / 颜色 / 晃动角速度） */
+  _initLiqState(item) {
+    if (!item._liqState) {
+      item._liqState = {
+        has: false,                 // 是否曾经有过液体（首次加水液面直接到位）
+        level: 0, levelTarget: 0,   // 液面高度占容器内容高的比例 0..0.62
+        rgb: [0.82, 0.92, 1], rgbTarget: [0.82, 0.92, 1],
+        tx: 0, tz: 0, vx: 0, vz: 0, // 表面偏角 / 角速度（弹簧阻尼）
+        phase: Math.random() * 6.28,
+        lastX: item.x || 0, lastZ: item.z || 0,
+      };
+    }
+    return item._liqState;
+  }
+
+  /** 每帧液体模拟：液面平滑推移 + 晃动弹簧 + 颜色平滑混合（不是瞬间跳变） */
+  _updateLiquid(item, dt) {
+    const S = item._liqState;
+    if (!S) return;
+    dt = Math.min(0.05, Math.max(0.0001, dt || 0));
+    // 液面平滑推移（加药 / 反应生成水 / 清空）
+    const prev = S.level;
+    S.level += (S.levelTarget - S.level) * (1 - Math.exp(-dt * 3.8));
+    if (Math.abs(S.levelTarget - S.level) < 0.0006) S.level = S.levelTarget;
+    const dLevel = (S.level - prev) / dt;
+    // 容器被挪动 → 惯性给晃动静止一个冲量
+    const ix = item.x || 0, iz = item.z || 0;
+    const dx = ix - S.lastX, dz = iz - S.lastZ;
+    if (Math.abs(dx) + Math.abs(dz) > 1e-5) {
+      S.vx -= dx * 26; S.vz -= dz * 26;
+      S.lastX = ix; S.lastZ = iz;
+    }
+    // 液面突变（倒入 / 生成液体）也给冲量
+    if (Math.abs(dLevel) > 0.02) S.vx += (Math.random() - 0.5) * dLevel * 2.6;
+    // 阻尼弹簧回正
+    S.vx += (-LIQ_K * S.tx - LIQ_C * S.vx) * dt;
+    S.vz += (-LIQ_K * S.tz - LIQ_C * S.vz) * dt;
+    S.tx = Math.max(-LIQ_MAX_TILT, Math.min(LIQ_MAX_TILT, S.tx + S.vx * dt));
+    S.tz = Math.max(-LIQ_MAX_TILT, Math.min(LIQ_MAX_TILT, S.tz + S.vz * dt));
+    // 颜色渐变（混合 / 反应变色）
+    const ck = 1 - Math.exp(-dt * 2.4);
+    for (let i = 0; i < 3; i++) S.rgb[i] += (S.rgbTarget[i] - S.rgb[i]) * ck;
+    // 应用给网格
+    const L = item._liquid;
+    if (!L) return;
+    const h = Math.max(0.0008, S.level * L.height);
+    L.body.scale.y = h;
+    L.body.position.y = L.bottom + h / 2 + 0.001;
+    L.surf.position.y = L.bottom + h + 0.0015;
+    S.phase += dt * (item._bubbles ? 5.5 : 1.8);
+    const amp = item._bubbles ? 0.03 : 0.011;
+    const rip = Math.sin(S.phase) * amp;
+    L.surf.rotation.set(-Math.PI / 2 + S.tx + rip, 0, S.tz + Math.cos(S.phase * 0.7) * amp * 0.6);
+    L.mat.color.setRGB(S.rgb[0], S.rgb[1], S.rgb[2]);
+    if (!item.reaction) {
+      for (let i = 0; i < 3; i++) if (Math.abs(S.rgbTarget[i] - S.rgb[i]) < 0.002) S.rgb[i] = S.rgbTarget[i];
+    }
   }
 
   /** 重画容器里的液体 / 固体 / 沉淀（按 contents 与 phenomena） */
@@ -1224,21 +1672,43 @@ export class LabScene {
     const radius = Math.max(0.004, Math.min(size.x, size.z) * 0.5);
     const liquid = item.contents.filter((c) => c.kind === 'liquid');
     const solid = item.contents.filter((c) => c.kind === 'solid');
+    const gas = item.contents.filter((c) => c.kind === 'gas');
     const precip = (item.phenomena || []).indexOf('precipitate') >= 0;
 
+    // ---- 液体（带模拟：液面高度 / 颜色混合 / 晃动表面；状态存 item._liqState）----
+    const S = this._initLiqState(item);
     if (liquid.length) {
-      const h = Math.min(height * 0.62, Math.max(height * 0.1, liquid.length * height * 0.12));
+      const targetLevel = liquidLevelOf(liquid);
+      S.levelTarget = targetLevel;
+      S.rgbTarget = mixLiquidRgb(liquid);
+      if (!S.has) { S.has = true; S.level = targetLevel; S.rgb = S.rgbTarget.slice(); }
+      const h0 = Math.max(0.001, S.level * height);
+      const pr = radius * 0.62;
       const mat = new THREE.MeshStandardMaterial({
-        color: pickLiquidColor(liquid), transparent: true, opacity: precip ? 0.88 : 0.62,
+        color: new THREE.Color(S.rgb[0], S.rgb[1], S.rgb[2]), transparent: true, opacity: precip ? 0.88 : 0.62,
         roughness: 0.15, metalness: 0.0, depthWrite: false,
       });
-      const m = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.62, radius * 0.62, h, 16), mat);
-      m.position.set(0, bottom + h / 2 + 0.001, 0);
-      m.renderOrder = 12;
-      m.castShadow = false;
-      m.receiveShadow = false;
-      m.name = 'lab-liquid';
-      g.add(m);
+      // 液柱：单位高圆柱，按 scale.y 伸缩成当前液面高度（顶面不封口，由下面的液面圆片盖住）
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(pr, pr * 0.97, 1, 20, 1, true), mat);
+      body.position.set(0, bottom + h0 / 2 + 0.001, 0);
+      body.scale.y = h0;
+      body.renderOrder = 12;
+      body.castShadow = false;
+      body.receiveShadow = false;
+      body.name = 'lab-liquid';
+      g.add(body);
+      // 液面：可倾斜的圆片，每帧按晃动角速度倾转（倒水 / 反应冒泡 / 挪动容器都会晃）
+      const surf = new THREE.Mesh(new THREE.CircleGeometry(pr * 1.015, 20), mat);
+      surf.rotation.x = -Math.PI / 2;
+      surf.position.set(0, bottom + h0 + 0.0015, 0);
+      surf.renderOrder = 12;
+      surf.castShadow = false;
+      surf.receiveShadow = false;
+      surf.name = 'lab-surface';
+      g.add(surf);
+      item._liquid = { body, surf, mat, bottom, height, radius: pr };
+    } else if (S.has) {
+      S.levelTarget = 0; // 液体被倒空：液面平滑降到 0
     }
     let sy = bottom + 0.002;
     for (const s of solid.slice(0, 6)) {
@@ -1260,25 +1730,46 @@ export class LabScene {
       m.name = 'lab-precip';
       g.add(m);
     }
+    // 气体：容器中上部一团带颜色的半透明气雾（氯气黄绿、二氧化氮红棕…）
+    if (gas.length) {
+      const gc = gas[0].color || '#eef4ff';
+      const mat = new THREE.MeshBasicMaterial({ color: gc, transparent: true, opacity: 0.26, depthWrite: false });
+      const gh = Math.max(height * 0.34, 0.02);
+      const m = new THREE.Mesh(new THREE.SphereGeometry(radius * 0.78, 12, 8), mat);
+      m.scale.set(1, gh / Math.max(radius * 0.78, 1e-4) * 0.5, 1);
+      m.position.set(0, bottom + height * 0.62, 0);
+      m.renderOrder = 12;
+      m.castShadow = false;
+      m.receiveShadow = false;
+      m.name = 'lab-gas';
+      g.add(m);
+    }
   }
 
-  /** 往容器里加一份药品（只记 contents + 重画视觉；是否反应由上层判断） */
-  contentsAdd(item, reagent) {
+  /** 往容器里加一份药品（记 contents + 质量/摩尔质量/物质的量 + 重画视觉；是否反应由上层判断） */
+  contentsAdd(item, reagent, mass) {
     if (!item || !reagent) return;
     if (!Array.isArray(item.contents)) item.contents = [];
+    const kind = reagent.kind === 'liquid' ? 'liquid' : reagent.kind === 'gas' ? 'gas' : 'solid';
+    const m = Number(mass) > 0 ? Number(mass) : kindDoseMass(kind);
+    const mw = formulaMw(reagent.formula);
     item.contents.push({
       id: reagent.id || reagent.formula || reagent.name,
       name: reagent.name || reagent.formula || reagent.id,
       formula: reagent.formula,
-      kind: reagent.kind === 'liquid' ? 'liquid' : 'solid',
+      kind,
       color: reagent.color || '#cfe8ff',
+      mass: m,                       // 质量（克）
+      mw: mw || null,                // 相对分子质量（g/mol）
+      mol: mw ? m / mw : null,       // 物质的量（mol）= m / M
     });
     this._syncContents(item);
   }
 
-  /** 清空容器（内容物与现象一起清） */
+  /** 清空容器（内容物与现象一起清，正在进行的反应取消） */
   contentsClear(item) {
     if (!item) return;
+    this._cancelReaction(item);
     item.contents = [];
     item.phenomena = [];
     this._syncContents(item);
@@ -1287,45 +1778,293 @@ export class LabScene {
   /** 恢复内容物（拾取后放下还原） */
   restoreContents(item, contents) {
     if (!item || !Array.isArray(contents)) return;
+    this._cancelReaction(item);
     item.contents = contents.map((c) => ({ ...c }));
     this._syncContents(item);
   }
 
   /**
-   * 把一次成功反应的结果落到容器上：contents 换成产物（气体逸出不留），
-   * 记录 phenomena 并重画视觉；有气体就冒气泡。
+   * 把一次成功反应的结果落到容器上。反应不是瞬间完成的：按现象类型持续一段时间（duration 秒），
+   * 液面颜色 / 沉淀 / 气泡 / 导气逐帧推进（见 _updateReaction），结束后才换成最终产物。
+   * opts.instant = true 时跳过过程立即完成（兜底 / 自动化测试用）。
    */
-  applyReaction(item, hit) {
-    if (!item || !hit || !hit.result || !hit.result.ok) return;
-    const prods = parseProducts(hit.result.equation);
+  applyReaction(item, hit, opts) {
+    return this.startReaction(item, hit, opts);
+  }
+
+  startReaction(item, hit, opts) {
+    if (!item || !hit || !hit.result || !hit.result.ok) return null;
+    const instant = !!(opts && opts.instant);
+    const plan = this._planReaction(item, hit);
+    const duration = this._reactionDuration(hit, this.isHeated(item), plan.extent);
+    if (item.reaction) this._finishReaction(item); // 上一段还没完：先收尾
+    if (instant || duration <= 0.05) {
+      this._applyFinal(item, plan, true);
+      if (plan.gases && plan.gases.length) this._routeGas(item, plan.gases);
+      return { duration: 0, instant: true, progress: 1, extent: plan.extent };
+    }
+    const S = this._initLiqState(item);
+    const baseRgb = S.has ? S.rgb.slice() : mixLiquidRgb((item.contents || []).filter((c) => c.kind === 'liquid'));
+    const finalLiquids = plan.finalContents.filter((c) => c.kind === 'liquid');
+    const prodRgb = finalLiquids.length ? mixLiquidRgb(finalLiquids) : baseRgb;
+    const gasPhen = plan.finalPhen.indexOf('gas') >= 0 || plan.gases.length > 0;
+    const reaction = {
+      hit, t: 0, duration, progress: 0,
+      finalContents: plan.finalContents, finalPhen: plan.finalPhen,
+      gases: plan.gases, gasLeft: plan.gases.slice(),
+      gasCarry: 0, bubbleTimer: 0,
+      baseRgb, prodRgb,
+      extent: plan.extent, limiting: plan.limiting, totalMass: plan.totalMass, productMass: plan.productMass,
+      solidAmount: precipAmountOf(plan.solidMass),
+      boomAt: plan.fx.indexOf('boom') >= 0 ? 0.32 : -1,
+      boomDone: false,
+      fxSpawned: false,
+      precipColor: (plan.finalContents.find((c) => c.kind === 'solid') || {}).color || '#f0f0e8',
+      label: (hit.rule && hit.rule.title) || hit.result.equation || '',
+    };
+    item.reaction = reaction;
+    // 立刻有反馈：产气先冒泡；放热 / 烟等在开始时先出一波（爆炸等进度到 0.3 再炸）
+    if (gasPhen) this._startBubbles(item);
+    if (reaction.boomAt < 0 && plan.fx.length) {
+      this._spawnPhenomenaFx(item, plan.fx);
+      reaction.fxSpawned = true;
+    }
+    return reaction;
+  }
+
+  /**
+   * 解析产物 + 按相对分子质量算变化量（不改场景）：
+   *   m/M → n（mol）；限量反应物定 ξ；产物质量 = 系数 × ξ × M；未反应完的过量反应物保留。
+   */
+  _planReaction(item, hit) {
+    const eq = hit.result.equation;
     const phen = Array.isArray(hit.result.phenomena) ? hit.result.phenomena.slice() : [];
-    // 预设实验的视觉现象码（爆炸/强光/烟/放热…）并进 phenomena，场景与面板共用一份
-    const ruleFx = hit.rule && Array.isArray(hit.rule.fx) ? hit.rule.fx : [];
+    const ruleFx = hit.rule && Array.isArray(hit.rule.fx) ? hit.rule.fx.slice() : [];
     for (const f of ruleFx) if (phen.indexOf(f) < 0) phen.push(f);
-    // 溶液反应里生成的盐按「溶解」画（数据表里盐类默认记固态、AQ 表只收了 10 条，
-    // 不能只看 AQ 表：否则 ZnSO4 这种可溶盐会被画成固体沉底）。难溶物才留固体。
     const hadLiquid = Array.isArray(item.contents) && item.contents.some((c) => c && c.kind === 'liquid');
-    const next = [];
-    for (const f of prods) {
-      const d = Object.prototype.hasOwnProperty.call(SPECIES_DATA, f) ? SPECIES_DATA[f] : null;
-      const state = d && d.state ? d.state : 'aq';
-      if (state === 'g') continue; // 气体产物逸出，不在容器里留液体/固体
-      let kind = 'liquid';
-      if (state === 's') {
-        const inAq = Object.prototype.hasOwnProperty.call(SPECIES_DATA_AQ, f);
-        kind = (inAq || (hadLiquid && !INSOLUBLE_PRODUCTS.has(f))) ? 'liquid' : 'solid';
-      }
-      next.push({
-        id: f, name: f, formula: f,
-        kind,
-        color: SPECIES_COLOR[f] || '#dfe9f4',
+    const contents = Array.isArray(item.contents) ? item.contents : [];
+
+    // 1) 每条内容物按 M 换算物质的量；算不出 M（指示剂代号等）的当旁观者
+    const reactants = [];
+    for (const c of contents) {
+      if (!c || !c.formula) continue;
+      const mass = Number(c.mass) > 0 ? Number(c.mass) : kindDoseMass(c.kind);
+      reactants.push({ formula: c.formula, mass });
+    }
+    const stoich = computeStoich(reactants, eq);
+    const eqFormulas = new Set(stoich.reactants.map((r) => r.formula));
+    const leftoverBy = {};
+    for (const row of stoich.reactants) {
+      leftoverBy[row.formula] = { mol: row.leftover, mass: row.mw ? row.leftover * row.mw : 0, mw: row.mw, coeff: row.coeff, mol0: row.mol };
+    }
+
+    // 2) 最终内容物：先放「剩余反应物 + 旁观者」（过量未反应的按剩余 mol × M 折算回质量）
+    const finalContents = [];
+    const seenLeft = new Set();
+    for (const c of contents) {
+      if (!c || !c.formula) continue;
+      if (!eqFormulas.has(c.formula)) { finalContents.push({ ...c }); continue; }
+      const info = leftoverBy[c.formula];
+      if (!info || !info.mw) { finalContents.push({ ...c }); continue; } // M 未知：原样保留
+      if (!(info.mass > 0.0004)) continue;                               // 已消耗完
+      if (seenLeft.has(c.formula)) continue;                             // 同种多份合并成一条剩余
+      seenLeft.add(c.formula);
+      finalContents.push({
+        id: c.id, name: c.name, formula: c.formula, kind: c.kind, color: c.color,
+        mass: Math.round(info.mass * 1000) / 1000, mw: info.mw, mol: info.mol,
       });
     }
-    item.contents = next;
-    item.phenomena = phen;
+
+    // 3) 产物：质量 = n × M；气体按份数（每份约 0.04 mol）
+    const gases = [];
+    let solidMass = 0;
+    for (const p of stoich.products) {
+      const f = p.formula;
+      const app = describeAppearance(f);
+      const d = Object.prototype.hasOwnProperty.call(SPECIES_DATA, f) ? SPECIES_DATA[f] : null;
+      const state = d && d.state ? d.state : app.state;
+      if (state === 'g' || app.kind === 'gas') {
+        const units = gasUnitsOf(p.mol);
+        for (let i = 0; i < units; i++) gases.push(f);
+        continue;
+      }
+      let kind = 'liquid';
+      if (app.kind === 'solid') {
+        const inAq = Object.prototype.hasOwnProperty.call(SPECIES_DATA_AQ, f);
+        const soluble = app.soluble === true || inAq || (hadLiquid && !INSOLUBLE_PRODUCTS.has(f) && app.soluble !== false);
+        kind = soluble ? 'liquid' : 'solid';
+      }
+      if (kind === 'solid') solidMass += p.mass;
+      const mw = p.mw || formulaMw(f);
+      finalContents.push({
+        id: f, name: app.known ? app.name : f, formula: f, kind,
+        color: app.color || '#dfe9f4',
+        mass: Math.round(p.mass * 1000) / 1000, mw: mw || null, mol: p.mol,
+      });
+    }
+    return {
+      finalContents, finalPhen: phen, gases, fx: ruleFx,
+      stoich, extent: stoich.extent || 0, limiting: stoich.limiting,
+      totalMass: stoich.totalMass, productMass: stoich.productMass, solidMass,
+    };
+  }
+
+  /** 反应时长（秒）：按现象类型给默认值；反应物质的量越多越久；放热/加热加速；爆炸最短 */
+  _reactionDuration(hit, heated, extent) {
+    const fx = (hit.rule && hit.rule.fx) || [];
+    const ph = (hit.result && hit.result.phenomena) || [];
+    const has = (k) => fx.indexOf(k) >= 0 || ph.indexOf(k) >= 0;
+    let d = 2.0;
+    if (has('boom')) d = 0.9;
+    else if (has('flash')) d = 1.4;
+    else if (has('gas') && has('precipitate')) d = 3.2;
+    else if (has('gas')) d = 3.0;
+    else if (has('precipitate')) d = 2.6;
+    else if (has('color')) d = 2.4;
+    else if (has('heat')) d = 2.0;
+    if (heated) d *= 0.6;
+    // 变化量跟着物质的量走：ξ = 0.05 mol 约 1.25 倍时长，ξ 很小也至少 0.65 倍
+    const scale = Number(extent) > 0 ? Math.min(1.7, Math.max(0.65, 0.65 + (Number(extent) / 0.05) * 0.6)) : 1;
+    d *= scale;
+    return Math.max(0.5, Math.round(d * 10) / 10);
+  }
+
+  /** 反应推进（每帧，LabScene.update 里调用）：颜色渐变 / 沉淀析出 / 冒泡 / 导气 / 定时收尾 */
+  _updateReaction(item, dt) {
+    const r = item.reaction;
+    if (!r) return;
+    r.t += dt;
+    const raw = Math.min(1, r.t / r.duration);
+    // 速率随反应物消耗而变慢：开始快、后段拖尾
+    const p = 1 - Math.pow(1 - raw, 1.7);
+    r.progress = p;
+    // 液体颜色沿进度渐变（不是瞬间跳色）
+    const S = item._liqState;
+    if (S && (S.has || r.finalContents.some((c) => c.kind === 'liquid'))) {
+      const k = p * p * (3 - 2 * p);
+      S.rgbTarget = [
+        r.baseRgb[0] + (r.prodRgb[0] - r.baseRgb[0]) * k,
+        r.baseRgb[1] + (r.prodRgb[1] - r.baseRgb[1]) * k,
+        r.baseRgb[2] + (r.prodRgb[2] - r.baseRgb[2]) * k,
+      ];
+      // 液面涨幅跟着「生成/剩余液体的质量」走（不是按种数）
+      const liqFinal = r.finalContents.filter((c) => c.kind === 'liquid');
+      if (liqFinal.length) S.levelTarget = liquidLevelOf(liqFinal);
+    }
+    // 沉淀逐渐析出
+    if (r.finalContents.some((c) => c.kind === 'solid')) this._growPrecip(item, r, p);
+    // 气泡持续产生（气泡特效寿命 4s，产气反应没结束就续上）
+    if (r.gases.length) {
+      r.bubbleTimer -= dt;
+      if (!item._bubbles && r.bubbleTimer <= 0) { this._startBubbles(item); r.bubbleTimer = 1.5; }
+    }
+    // 导气管：气体一份一份送进接收容器（不是瞬间全过去）
+    if (r.gasLeft.length) {
+      const per = r.duration / (r.gases.length * 3 + 1);
+      r.gasCarry += dt;
+      while (r.gasCarry >= per && r.gasLeft.length) {
+        r.gasCarry -= per;
+        const g = r.gasLeft.shift();
+        this._routeGas(item, [g]);
+      }
+    }
+    // 爆炸：进度到 0.3 左右才炸（先有剧烈反应，再轰）
+    if (r.boomAt >= 0 && !r.boomDone && p >= r.boomAt) {
+      r.boomDone = true;
+      const boomFx = (r.hit && r.hit.rule && Array.isArray(r.hit.rule.fx) && r.hit.rule.fx.length)
+        ? r.hit.rule.fx : ['boom'];
+      this._spawnPhenomenaFx(item, boomFx);
+      r.fxSpawned = true;
+    }
+    if (raw >= 1) this._finishReaction(item);
+  }
+
+  /** 反应中沉淀缓慢铺满杯底（scale 从 0.15 → 1） */
+  _growPrecip(item, r, p) {
+    let m = item._rxPrecip;
+    if (!m || !m.parent) {
+      const g = this._ensureFx(item);
+      const box = this._containerBox(item);
+      if (!box) return;
+      const size = box.getSize(new THREE.Vector3());
+      const bottom = box.min.y - item.object.position.y;
+      const rad = Math.max(0.004, Math.min(size.x, size.z) * 0.5);
+      const mat = new THREE.MeshStandardMaterial({ color: r.precipColor || '#f0f0e8', roughness: 0.92, transparent: true, opacity: 0.86 });
+      m = new THREE.Mesh(new THREE.CylinderGeometry(rad * 0.58, rad * 0.6, 0.005, 16), mat);
+      m.position.set(0, bottom + 0.0025, 0);
+      m.castShadow = false;
+      m.receiveShadow = false;
+      m.name = 'lab-precip-rx';
+      g.add(m);
+      item._rxPrecip = m;
+    }
+    const s = Math.max(0.05, (r.solidAmount || 0.5) * (0.15 + 0.85 * p));
+    m.scale.set(s, 1, s);
+  }
+
+  /** 反应收尾：气体余量送走，换成最终内容物并重画 */
+  _finishReaction(item) {
+    const r = item && item.reaction;
+    if (!r) return;
+    if (r.gasLeft.length) { this._routeGas(item, r.gasLeft.slice()); r.gasLeft.length = 0; }
+    item.reaction = null;
+    this._applyFinal(item, r, !r.fxSpawned);
+  }
+
+  _applyFinal(item, plan, spawnFx) {
+    item.contents = (plan.finalContents || []).map((c) => ({ ...c }));
+    item.phenomena = (plan.finalPhen || []).slice();
+    const S = item._liqState;
+    if (S) {
+      const liq = item.contents.filter((c) => c.kind === 'liquid');
+      if (liq.length) {
+        S.levelTarget = liquidLevelOf(liq);
+        S.rgbTarget = mixLiquidRgb(liq);
+      }
+    }
     this._syncContents(item);
-    if (phen.indexOf('gas') >= 0) this._startBubbles(item);
-    this._spawnPhenomenaFx(item, phen);
+    if (item.phenomena.indexOf('gas') >= 0) this._startBubbles(item);
+    if (spawnFx && item.phenomena.length) this._spawnPhenomenaFx(item, item.phenomena);
+  }
+
+  /** 取消正在进行的反应（清空 / 还原 / 移除容器） */
+  _cancelReaction(item) {
+    if (!item || !item.reaction) return;
+    item.reaction = null;
+  }
+
+  /** 扫描受热容器：满足反应条件（可反应 / 达平衡）就自动开始反应（不需要点面板按钮） */
+  _scanHeatedReactions() {
+    for (const item of this.placed) {
+      if (item.reaction || !this.isHeated(item)) continue;
+      if (!Array.isArray(item.contents) || !item.contents.length) continue;
+      const formulas = item.contents.map((c) => c.formula).filter(Boolean);
+      if (!formulas.length) continue;
+      let hit = null;
+      try { hit = predictReaction(formulas, { T: 373.15, forceFast: true, heat: true }); }
+      catch (e) { hit = null; }
+      if (!hit || !hit.result || !hit.result.ok) continue;
+      const v = hit.result.verdict;
+      if (v === 'feasible' || v === 'equilibrium') this.startReaction(item, hit);
+    }
+  }
+
+  /** 对外：某容器的反应进度（面板进度条用）；没有反应返回 null */
+  getReactionProgress(item) {
+    const r = item && item.reaction;
+    if (!r) return null;
+    return {
+      progress: r.progress,
+      duration: r.duration,
+      remaining: Math.max(0, r.duration - r.t),
+      label: r.label,
+      extent: r.extent || 0,
+      limiting: r.limiting || null,
+      totalMass: r.totalMass || 0,
+      productMass: r.productMass || 0,
+      solidAmount: r.solidAmount || 0,
+      gasUnits: r.gases ? r.gases.length : 0,
+    };
   }
 
   /** 容器下方有没有点着的酒精灯/本生灯（同轴近距离） */
@@ -1521,10 +2260,18 @@ export class LabScene {
     }
   }
 
-  /** 每帧：冒泡动画 + 瞬态现象特效（Game 主循环在实验室里调用） */
+  /** 每帧：反应推进 + 加热自动触发 + 液体模拟 + 冒泡动画 + 瞬态现象特效（Game 主循环在实验室里调用） */
   update(dt) {
     if (!this.root) return;
+    // 化学变化是直接开始的：酒精灯/本生灯点着（或面板加热）的容器，满足受热反应条件就自动启动
+    this._heatScanT += dt;
+    if (this._heatScanT >= 0.4) {
+      this._heatScanT = 0;
+      this._scanHeatedReactions();
+    }
     for (const item of this.placed) {
+      if (item.reaction) this._updateReaction(item, dt);
+      this._updateLiquid(item, dt);
       const bg = item._bubbles;
       if (!bg) continue;
       const ud = bg.userData;
@@ -1569,6 +2316,8 @@ export class LabScene {
       this._removeCollider(this._roomCollider);
     }
     this._roomCollider = null;
+    for (const l of this.links) this._disposeLinkMesh(l);
+    this.links.length = 0;
     for (const item of this.placed) this._disposeFx(item);
     for (const b of this._bursts) {
       this._disposeTree(b.group);
@@ -1608,6 +2357,7 @@ export class LabScene {
     this._termMats = null;
     this.circuitState = null;
     this.prototypes = { glassware: null, equipment: null, physics: null };
+    this._footprints = {};
     this.root = null;
     this._itemRoot = null;
     this._loaded = false;

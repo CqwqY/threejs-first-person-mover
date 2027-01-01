@@ -11,7 +11,7 @@
 import * as THREE from 'three';
 import { isEditableTarget } from '../core/Input.js';
 import { isCoarsePointer } from '../util/isCoarse.js';
-import { LAB_ITEMS } from './LabScene.js';
+import { LAB_ITEMS, CONTAINERS } from './LabScene.js';
 import { isCircuitItem } from './physics/circuitLab.js';
 
 const LABELS = new Map(LAB_ITEMS.map((i) => [i.name, i.label]));
@@ -22,22 +22,33 @@ const CENTER = new THREE.Vector2(0, 0);
 const HOVER_COLOR = 0x35c7b8;         // 高亮自发光色（与预览青色同色系）
 
 const BURNERS = new Set(['alcohol_burner', 'bunsen_burner']);
-const GLASSWARE = new Set([
-  'beaker_250', 'beaker_100', 'flask_conical', 'flask_round',
-  'test_tube', 'graduated_cylinder', 'glass_rod', 'watch_glass',
-]);
-// F 操作的一行说明（加热器具与玻璃仪器走各自分支，其余给静态说明）
+// F 操作的一行说明（加热器具与容器走各自分支，其余给静态说明）
 const INFO = {
-  iron_stand: '铁架台：夹持试管或烧瓶，用于加热与收集气体',
+  iron_stand: '铁架台：夹持试管、烧瓶、冷凝管、温度计，用于加热与收集气体',
+  iron_ring: '铁圈（带座）：托住石棉网 / 漏斗 / 蒸发皿',
+  iron_clamp: '铁夹：夹住试管、烧瓶或冷凝管，固定在铁架台上',
   tripod: '三脚架：垫上石棉网，给烧杯或烧瓶加热',
   wire_gauze: '石棉网：让受热均匀，防止玻璃局部过热炸裂',
   'test_tube rack': '试管架：插放试管的架子',
+  funnel_glass: '漏斗：过滤时架在锥形瓶/烧杯上，或放在铁圈上',
+  separatory_funnel: '分液漏斗：分离互不相溶的液体，夹在铁架台上',
+  condenser: '直形冷凝管：蒸馏时通冷水冷凝蒸气，夹在铁架台上',
+  delivery_tube: '导气管：插在容器口，把产生的气体导到另一件仪器里',
+  thermometer: '温度计：测量反应或蒸馏时的温度，夹在铁架台上',
+  dropper: '胶头滴管：逐滴加入液体试剂',
+  gas_jar: '集气瓶：收集或贮存气体，可装药品做实验',
+  water_trough: '水槽：排水法收集气体时盛水用',
+  evaporating_dish: '蒸发皿：蒸发浓缩溶液，放在铁圈或三脚架上加热',
+  crucible: '坩埚：高温灼烧固体，放在铁圈或三脚架上',
+  combustion_spoon: '燃烧匙：盛放可燃物伸入集气瓶中燃烧',
+  spatula: '药匙：取用固体粉末药品',
+  volumetric_flask: '容量瓶：配制一定物质的量浓度的溶液',
 };
 
 const DEG = Math.PI / 180;
 
 export class LabInteract {
-  constructor({ labScene, camera, onToast, onOpenChem, onOpenExp, onOpenCircuit, onPickItem } = {}) {
+  constructor({ labScene, camera, onToast, onOpenChem, onOpenExp, onOpenCircuit, onFocus, onPickItem } = {}) {
     this.lab = labScene;
     this.camera = camera;
     this.onToast = typeof onToast === 'function' ? onToast : () => {};
@@ -46,6 +57,8 @@ export class LabInteract {
     this.onOpenExp = typeof onOpenExp === 'function' ? onOpenExp : null;
     // 对准电学元件（电池盒/灯泡/开关/电阻）按 F → 打开「电学实验面板」（接线柱连导线 / 读数）
     this.onOpenCircuit = typeof onOpenCircuit === 'function' ? onOpenCircuit : null;
+    // 对准仪器按 T / 点「专注」→ 相机移到仪器近旁环绕观察（LabFocus）
+    this.onFocus = typeof onFocus === 'function' ? onFocus : null;
     this.onPickItem = typeof onPickItem === 'function' ? onPickItem : null;
     this.enabled = false;
     this.bag = [];                        // 拾取但不在地图上的仪器：[{ name, lit }]
@@ -89,7 +102,7 @@ export class LabInteract {
       return;
     }
     if (BURNERS.has(item.name)) { this._setFlame(item, !item.lit); return; }
-    if (GLASSWARE.has(item.name)) {
+    if (CONTAINERS.has(item.name)) {
       if (this.onOpenExp) {
         this.onOpenExp(item);
         this.onToast('「' + label + '」：在实验面板里加药品，做反应');
@@ -132,8 +145,9 @@ export class LabInteract {
       this._showHint(
         '<b>' + label + '</b>' +
         (this._coarse
-          ? this._hintBtn('use', '操作') + this._hintBtn('pick', '拾取')
+          ? this._hintBtn('use', '操作') + this._hintBtn('focus', '专注') + this._hintBtn('pick', '拾取')
           : '<span class="lab-use-k"><kbd>F</kbd> 操作</span>' +
+            '<span class="lab-use-k"><kbd>T</kbd> 专注</span>' +
             '<span class="lab-use-k"><kbd>G</kbd> 拾取</span>') +
         (this.bag.length ? '<span class="lab-use-bag">背包 ' + this.bag.length + '</span>' : '')
       );
@@ -259,11 +273,20 @@ export class LabInteract {
   // ---------------------------------------------------------------------
   _handleKey(ev) {
     if (!this.enabled) return;
-    if (ev.code !== 'KeyG') return;
+    if (ev.code !== 'KeyG' && ev.code !== 'KeyT') return;
     if (ev.repeat) return;
     if (isEditableTarget(ev.target)) return;
     ev.preventDefault();
+    if (ev.code === 'KeyT') {
+      if (this._hover && this.onFocus) this.onFocus(this._hover);
+      return;
+    }
     this.pickOrPlace();
+  }
+
+  /** 触屏「专注」按钮 / 对外入口 */
+  focusHover() {
+    if (this.enabled && this._hover && this.onFocus) this.onFocus(this._hover);
   }
 
   /** 拾取 / 放下（G 键与触屏按钮共用） */
@@ -393,6 +416,7 @@ export class LabInteract {
     ev.stopPropagation();
     const act = btn.dataset.labAct;
     if (act === 'use') this.activate();
+    else if (act === 'focus') this.focusHover();
     else if (act === 'pick' || act === 'drop') this.pickOrPlace();
   }
 

@@ -1,18 +1,16 @@
-// 实验沙盒 · 搭建工具（底部物品栏选仪器 → 预览 → 放置 / 旋转 / 删除）
+// 实验沙盒 · 搭建工具（底部物品栏选仪器 → 智能预览 → 放置 / 移动 / 旋转 / 删除 / 专注）
 // ---------------------------------------------------------------------------
 // 交互（桌面）：
 //   底部物品栏点一件仪器 → 进入放置模式（鼠标自由，不锁指针）；再点同一件 → 退出放置模式
-//   鼠标移动 → 射线打桌面 → 青色半透明预览吸附 0.05m 网格
-//   左键 → 放置当前选中仪器；右键 → 删除射线打到的仪器；R → 旋转 45°
+//   鼠标移动 → 射线打桌面 → 智能落点（吸附兼容 host / 夹在桌面内 / 重叠自动让位）→ 青/绿预览，放不下变红
+//   左键 → 在落点放置；左键点在已放仪器上 → 拿起移动（再点落点放下）；右键 → 删除（移动中为取消）
+//   R → 旋转 45°；T → 专注观察指向的仪器；Esc → 取消移动 / 退出放置模式
 //   B 键（Game 转发）→ 退出/进入放置模式
 //   物品栏上滚鼠标滚轮 → 横向滚动（竖向 delta 映射到 scrollLeft）
-// 交互（触屏，无鼠标/无 hover）：
-//   手指在物品栏横滑、点选仪器 → 中心准星射线定位预览 → 上方出现 旋转 / 拆除 / 放置 按钮
-//   选中的仪器放在准星对准的桌面上（与桌面同一套 _pickSurface()，只是 ndc 恒为屏幕中心）
-//   触屏下不往画布挂鼠标事件：右半屏是 MobileControls 的转视角触控区，pointer 过不来
-//
-// 指针锁定：放置模式下必须让鼠标自由，Game 把 window.__BUILD_TOOL_ACTIVE__ 置位，
-//   Input.setCanvas 看到它就跳过 requestPointerLock，所以 pointermove 拿到的是真实光标坐标。
+// 交互（触屏，横屏为主）：
+//   物品栏底部常驻（窄条、可横滑）；上方一行 5 个紧凑动作按钮：专注 / 旋转 / 移动 / 拆除 / 放置
+//   触屏不往画布挂鼠标事件：右半屏是 MobileControls 的转视角触控区，pointer 过不来，射线恒为屏幕中心
+//   建造模式不锁玩家移动：双端都可以边走边摆（摇杆 / WASD 照常推着人走）
 //
 // 静默失效防护：
 //   - 预览网格必须 raycast = () => {}，否则射线会打到自己身上，永远「打不到桌面」
@@ -23,69 +21,81 @@ import { LAB_ITEMS } from './LabScene.js';
 import { isEditableTarget } from '../core/Input.js';
 import { isCoarsePointer } from '../util/isCoarse.js';
 
-const GRID = 0.05;          // 吸附网格（米）
-const ROT_STEP = 45;        // R 键旋转步长：度（全项目 rotY 单位是度）
-const PREVIEW_COLOR = 0x4fd1c5;
-const PREVIEW_OPACITY = 0.45;
+const ROT_STEP = 45;          // R 键旋转步长：度（全项目 rotY 单位是度）
+const PREVIEW_OK = 0x4fd1c5;  // 可放置：青
+const PREVIEW_SHIFT = 0x7bd88f; // 自动让位后：绿
+const PREVIEW_BAD = 0xe05252; // 放不下：红
+const PREVIEW_OPACITY = 0.42;
 const SURFACE_NAMES = new Set(['lab-island-top', 'lab-table-top']);
 const CATS = [['glassware', '玻璃仪器'], ['equipment', '设备器具'], ['circuit', '电学元件']];
+const LABELS = new Map(LAB_ITEMS.map((i) => [i.name, i.label]));
 
-/** 注入样式（只注入一次） */
+/** 注入样式（只注入一次）。桌面紧凑底栏；触屏 = 横屏贴底 / 竖屏让开摇杆。 */
 let cssInjected = false;
 function injectCss() {
   if (cssInjected) return;
   cssInjected = true;
   const style = document.createElement('style');
   style.textContent = `
-.lab-hotbar{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 14px);transform:translateX(-50%);
-  display:flex;align-items:center;gap:6px;padding:7px 10px;max-width:min(94vw,880px);box-sizing:border-box;
+.lab-hotbar{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 8px);transform:translateX(-50%);
+  display:flex;align-items:center;gap:4px;padding:4px 6px;max-width:min(74vw,760px);box-sizing:border-box;
   overflow-x:auto;overflow-y:hidden;white-space:nowrap;
-  background:rgba(26,29,35,.92);border:1px solid #3a4150;border-radius:12px;
-  box-shadow:0 8px 26px rgba(0,0,0,.45);z-index:9000;
+  background:rgba(20,23,29,.88);border:1px solid #343b48;border-radius:9px;
+  box-shadow:0 6px 18px rgba(0,0,0,.42);z-index:9000;
   scrollbar-width:thin;scrollbar-color:#4a5364 transparent;
   overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;touch-action:pan-x;
-  font:13px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;color:#e4e6eb}
-.lab-hotbar::-webkit-scrollbar{height:6px}
-.lab-hotbar::-webkit-scrollbar-thumb{background:#4a5364;border-radius:3px}
+  font:12px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif;color:#e4e6eb}
+.lab-hotbar::-webkit-scrollbar{height:4px}
+.lab-hotbar::-webkit-scrollbar-thumb{background:#4a5364;border-radius:2px}
 .lab-hotbar::-webkit-scrollbar-track{background:transparent}
-.lab-hot-sep{flex:0 0 auto;width:1px;height:28px;background:#3a4150;margin:0 4px}
+.lab-hot-sep{flex:0 0 auto;width:1px;height:18px;background:#3a4150;margin:0 2px}
 .lab-hot-btn{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;
-  height:44px;padding:0 12px;background:#2b303b;border:1px solid #3a4150;border-radius:8px;
-  color:#c8ccd4;cursor:pointer;font:600 12px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;
+  height:28px;padding:0 8px;background:#262b35;border:1px solid #363d4a;border-radius:6px;
+  color:#c8ccd4;cursor:pointer;font:600 11.5px/1 system-ui,-apple-system,"Segoe UI",sans-serif;
   white-space:nowrap;touch-action:pan-x}
-.lab-hot-btn:hover{background:#343b48;border-color:#5a6478;color:#e4e6eb}
-.lab-hot-btn.is-active{background:#1f6f66;border-color:#4fd1c5;color:#fff;box-shadow:0 0 0 1px rgba(79,209,197,.35)}
-.lab-hot-actions{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 86px);
-  display:none;gap:10px;z-index:9000}
+.lab-hot-btn:hover{background:#303744;border-color:#566074;color:#eef1f5}
+.lab-hot-btn.is-active{background:#1f6f66;border-color:#4fd1c5;color:#fff;box-shadow:0 0 0 1px rgba(79,209,197,.3)}
+.lab-hot-actions{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 44px);
+  display:none;gap:6px;z-index:9000}
 .lab-hot-actions.is-on{display:flex}
-.lab-act-btn{min-width:68px;height:44px;padding:0 16px;border-radius:999px;cursor:pointer;
-  font:600 14px/1 system-ui,-apple-system,"Segoe UI",sans-serif;
-  background:rgba(43,48,59,.95);border:1px solid #5a6478;color:#e4e6eb}
+.lab-act-btn{min-width:52px;height:32px;padding:0 10px;border-radius:999px;cursor:pointer;
+  font:600 12.5px/1 system-ui,-apple-system,"Segoe UI",sans-serif;white-space:nowrap;
+  background:rgba(38,43,53,.94);border:1px solid #545e72;color:#e4e6eb}
 .lab-act-btn:active{transform:translateY(1px)}
 .lab-act-btn.is-primary{background:#1f6f66;border-color:#4fd1c5;color:#fff}
 .lab-act-btn.is-danger{background:#5a2b2b;border-color:#c0392b;color:#ffd9d4}
-.lab-pal-hint{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 88px);transform:translateX(-50%);
-  font:12px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:#9aa0ab;
-  background:rgba(26,29,35,.82);padding:4px 10px;border-radius:6px;z-index:9000;
-  pointer-events:none;white-space:nowrap}
+.lab-pal-hint{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 46px);transform:translateX(-50%);
+  font:11.5px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:#a6acb8;
+  background:rgba(20,23,29,.78);padding:3px 9px;border-radius:6px;z-index:9000;
+  pointer-events:none;white-space:nowrap;max-width:94vw;overflow:hidden;text-overflow:ellipsis}
 .lab-pal-hint b{color:#e4e6eb;font-weight:600}
-/* 触屏：物品栏/动作按钮要让开左下摇杆（bottom 26 + 高 118）与右下跳跃键 */
-.lab-hotbar.is-touch{bottom:calc(env(safe-area-inset-bottom,0px) + 150px);max-width:94vw}
-.lab-hot-actions.is-touch{bottom:calc(env(safe-area-inset-bottom,0px) + 204px)}
+.lab-pal-hint .is-bad{color:#ff8b80}
+.lab-pal-hint .is-good{color:#8fe3d8}
+/* 触屏：默认（横屏）贴底一条、按钮更小；竖屏才上移让开左下摇杆 */
+.lab-hotbar.is-touch{bottom:calc(env(safe-area-inset-bottom,0px) + 8px);max-width:min(62vw,560px);padding:3px 5px;gap:3px}
+.lab-hotbar.is-touch .lab-hot-btn{height:30px;padding:0 8px;font-size:11.5px}
+.lab-hot-actions.is-touch{bottom:calc(env(safe-area-inset-bottom,0px) + 44px);gap:5px}
+.lab-hot-actions.is-touch .lab-act-btn{min-width:46px;height:30px;padding:0 8px;font-size:12px}
+@media (orientation: portrait) {
+  .lab-hotbar.is-touch{bottom:calc(env(safe-area-inset-bottom,0px) + 126px);max-width:92vw}
+  .lab-hot-actions.is-touch{bottom:calc(env(safe-area-inset-bottom,0px) + 162px)}
+}
 `;
   document.head.appendChild(style);
 }
 
 export class LabBuildTool {
-  constructor({ labScene, camera, domElement, onPlace, onRemove, onRequestActive, onNotify } = {}) {
+  constructor({ labScene, camera, domElement, onPlace, onRemove, onGrab, onRequestActive, onNotify, onFocus } = {}) {
     this.lab = labScene;
     this.camera = camera;
     this.dom = domElement;
     this.onPlace = onPlace || (() => {});
     this.onRemove = onRemove || (() => {});
+    this.onGrab = typeof onGrab === 'function' ? onGrab : null;
     // 点物品栏要「激活/退出放置模式」：交给 Game 的 _setLabToolActive 统一管（它还管指针锁与移动锁）
     this.onRequestActive = typeof onRequestActive === 'function' ? onRequestActive : null;
     this.onNotify = typeof onNotify === 'function' ? onNotify : (() => {});
+    this.onFocus = typeof onFocus === 'function' ? onFocus : null;
 
     this._coarse = isCoarsePointer();
     this._active = false;
@@ -96,14 +106,16 @@ export class LabBuildTool {
     this._previewMat = null;      // 预览专用材质（只此一份，移除预览时只释放它）
     this._ray = new THREE.Raycaster();
     this._ndc = new THREE.Vector2(-2, -2); // 画布外：未移动鼠标前不显示预览
-    this._hoverId = null;
     this._bar = null;             // 底部物品栏（常显）
     this._barBtns = new Map();    // name -> button
-    this._actions = null;         // 触屏动作按钮行（旋转 / 拆除 / 放置）
+    this._actions = null;         // 触屏动作按钮行（专注 / 旋转 / 移动 / 拆除 / 放置）
     this._barVisible = false;
     this._hintEl = null;
+    this._hintHtml = '';
     this._customPalette = null;
     this._pointerSeen = false;    // 是否收到过真实光标坐标（没收到时 update 用屏幕中心）
+    this._moving = null;          // 移动已放仪器：{ name, rotY, contents, phenomena, origin:{x,z,rotY} }
+    this._resolved = null;        // 最近一次智能落点结果
 
     this._onMove = this._handleMove.bind(this);
     this._onDown = this._handleDown.bind(this);
@@ -114,8 +126,8 @@ export class LabBuildTool {
 
   isActive() { return this._active; }
 
-  /** 放置模式下玩家不能走动（否则一按 W 人就离开放置点）。Game 每帧读这个设 movementLocked。 */
-  isBlockingMovement() { return this._active; }
+  /** 建造模式不再锁玩家移动（双端都能边走边摆）。保留方法给旧调用方。 */
+  isBlockingMovement() { return false; }
 
   /** 底部物品栏常显开关：进实验室就打开，离开时由 dispose 清掉。 */
   setHotbarVisible(on) {
@@ -133,6 +145,7 @@ export class LabBuildTool {
   setActive(on) {
     const next = !!on;
     if (this._active === next) return;
+    if (!next && this._moving) this.cancelMove(true); // 退出放置模式时把手里移动的仪器放回原位
     this._active = next;
     if (next) {
       injectCss();
@@ -148,6 +161,7 @@ export class LabBuildTool {
       this._showHint();
     } else {
       this._removePreview();
+      this._resolved = null;
       this.dom.removeEventListener('pointermove', this._onMove);
       this.dom.removeEventListener('mousedown', this._onDown);
       this.dom.removeEventListener('contextmenu', this._onContext);
@@ -174,10 +188,13 @@ export class LabBuildTool {
   }
 
   /** 当前选中的仪器名 */
-  getSelected() { return this._selected; }
+  getSelected() { return this._moving ? this._moving.name : this._selected; }
 
   /** 当前预览旋转角（度） */
   getRotation() { return this._rotY; }
+
+  /** 是否正拿着已放仪器在移动 */
+  isMoving() { return !!this._moving; }
 
   // ---------------------------------------------------------------------
   // 底部物品栏（常显，横向滚动）
@@ -237,7 +254,7 @@ export class LabBuildTool {
     document.body.appendChild(bar);
     this._bar = bar;
 
-    // 触屏动作按钮：旋转 / 拆除 / 放置（手机没有 R、右键与鼠标点击落点）
+    // 触屏动作按钮：专注 / 旋转 / 移动 / 拆除 / 放置（手机没有 R、右键与鼠标点击落点）
     if (this._coarse) {
       const acts = document.createElement('div');
       acts.className = 'lab-hot-actions is-touch' + (this._active ? ' is-on' : '');
@@ -253,7 +270,9 @@ export class LabBuildTool {
         });
         acts.appendChild(b);
       };
+      mkAct('', '专注', () => this.focusCenter());
       mkAct('', '旋转', () => this.rotate(true));
+      mkAct('', '移动', () => this.grabCenter());
       mkAct('is-danger', '拆除', () => this.removeCenter());
       mkAct('is-primary', '放置', () => this.placeCenter());
       acts.addEventListener('pointerdown', (ev) => ev.stopPropagation());
@@ -270,7 +289,7 @@ export class LabBuildTool {
 
   _syncBarActive() {
     for (const [name, btn] of this._barBtns) {
-      btn.classList.toggle('is-active', this._active && name === this._selected);
+      btn.classList.toggle('is-active', this._active && name === (this._moving ? this._moving.name : this._selected));
     }
     if (this._actions) this._actions.classList.toggle('is-on', this._active);
   }
@@ -282,6 +301,7 @@ export class LabBuildTool {
       else this._requestActive(true);
       return;
     }
+    if (this._moving) this.cancelMove(true); // 换新仪器 = 放弃移动，原仪器回原位
     this._selected = name;
     this._rotY = 0;
     this._removePreview();
@@ -313,13 +333,27 @@ export class LabBuildTool {
     if (this._coarse) return; // 触屏用动作按钮，不显示按键提示
     const el = document.createElement('div');
     el.className = 'lab-pal-hint';
-    el.innerHTML = '<b>左键</b>放置　<b>右键</b>删除　<b>R</b>旋转　<b>再点仪器</b>退出';
     document.body.appendChild(el);
     this._hintEl = el;
+    this._hintHtml = '';
+    this._setHint(this._hintDefault());
+  }
+
+  _hintDefault() {
+    if (this._moving) return '<b>移动中</b>：左键放下　<b>右键 / Esc</b> 取消';
+    return '<b>左键</b> 放置 / 点已放仪器可移动　<b>右键</b> 删除　<b>R</b> 旋转　<b>T</b> 专注　<b>Esc</b> 退出';
+  }
+
+  _setHint(html) {
+    if (!this._hintEl) return;
+    if (html === this._hintHtml) return;
+    this._hintHtml = html;
+    this._hintEl.innerHTML = html;
   }
 
   _hideHint() {
     if (this._hintEl) { this._hintEl.remove(); this._hintEl = null; }
+    this._hintHtml = '';
   }
 
   // ---------------------------------------------------------------------
@@ -332,7 +366,7 @@ export class LabBuildTool {
     const item = this.lab._instantiate(name);
     // 预览材质：单独一份青色半透明，绝不改 glb 原型的材质（clone 共享材质引用，改了会污染所有已放仪器）
     this._previewMat = new THREE.MeshBasicMaterial({
-      color: PREVIEW_COLOR, transparent: true, opacity: PREVIEW_OPACITY, depthWrite: false,
+      color: PREVIEW_OK, transparent: true, opacity: PREVIEW_OPACITY, depthWrite: false,
     });
     item.traverse((o) => {
       if (!o.isMesh) return;
@@ -362,6 +396,10 @@ export class LabBuildTool {
     this._previewName = null;
   }
 
+  _tintPreview(hex) {
+    if (this._previewMat && this._previewMat.color.getHex() !== hex) this._previewMat.color.setHex(hex);
+  }
+
   // ---------------------------------------------------------------------
   // 事件（桌面）
   // ---------------------------------------------------------------------
@@ -380,15 +418,24 @@ export class LabBuildTool {
 
   _handleKey(ev) {
     if (!this._active) return;
+    if (window.__LAB_FOCUS_ACTIVE__) return; // 专注视角中 T / Esc 归 LabFocus 管
     if (isEditableTarget(ev.target)) return; // 在输入框里打字不要旋转
     if (ev.code === 'KeyR' && !ev.repeat) {
       ev.preventDefault();
       this.rotate(false);
+    } else if (ev.code === 'KeyT' && !ev.repeat) {
+      ev.preventDefault();
+      this.focusUnderRay();
+    } else if (ev.code === 'Escape' && !ev.repeat) {
+      ev.preventDefault();
+      if (this._moving) this.cancelMove(true);
+      else this._requestActive(false);
     }
   }
 
   _handleDown(ev) {
     if (!this._active) return;
+    if (window.__LAB_FOCUS_ACTIVE__) return; // 专注视角中的拖动 / 点击归 LabFocus，不能顺手放东西
     // 指针锁着时 clientX/Y 是死值：先释放指针锁，这次点击只解锁、不放置（避免第一下放错位置）
     if (document.pointerLockElement === this.dom) {
       ev.preventDefault();
@@ -398,12 +445,21 @@ export class LabBuildTool {
     if (ev.button === 0) {
       ev.preventDefault();
       ev.stopPropagation(); // 不要冒泡到 Game 的全局 mousedown（会顺手触发攻击）
-      this.placeCenter(false);
+      this._primaryAction(false);
     } else if (ev.button === 2) {
       ev.preventDefault();
       ev.stopPropagation();
-      this.removeCenter(false);
+      if (this._moving) this.cancelMove(true);
+      else this.removeCenter(false);
     }
+  }
+
+  /** 左键：移动中 → 放下；点到已放仪器 → 拿起来移动；否则放一件新的 */
+  _primaryAction(tell = false) {
+    if (this._moving) { this.dropMoving(tell); return; }
+    const hit = this._pickPlaced();
+    if (hit) { this.grabItem(hit); return; }
+    this.placeCenter(tell);
   }
 
   /** 更新射线方向：触屏 / 指针锁着 / 还没动过鼠标 → 屏幕中心准星；否则真实光标 */
@@ -413,7 +469,7 @@ export class LabBuildTool {
     this._ray.setFromCamera(this._ndc, this.camera);
   }
 
-  /** 打到桌面的点（吸附网格后），打不到返回 null */
+  /** 打到桌面的点，打不到返回 null */
   _pickSurface() {
     if (!this.lab.root) return null;
     this._updateRay();
@@ -422,14 +478,11 @@ export class LabBuildTool {
       ? this.lab.getSurfaceMeshes()
       : this._collectSurfacesByName();
     if (!tops.length) return null;
+    // 隔开旧位置半径 0.0001 的 instrument 命中：最多 16 个面
     const hits = this._ray.intersectObjects(tops, false);
     if (!hits.length) return null;
     const p = hits[0].point;
-    return {
-      x: Math.round(p.x / GRID) * GRID,
-      z: Math.round(p.z / GRID) * GRID,
-      rawY: p.y,
-    };
+    return { x: p.x, z: p.z, rawY: p.y };
   }
 
   _collectSurfacesByName() {
@@ -438,11 +491,12 @@ export class LabBuildTool {
     return tops;
   }
 
-  /** 射线打到的已放仪器（{ item, id }），打不到返回 null */
+  /** 射线打到的已放仪器（item），打不到返回 null */
   _pickPlaced() {
     if (!this.lab.placed.length) return null;
     this._updateRay();
-    const objects = this.lab.placed.map((p) => p.object);
+    const objects = [];
+    for (const p of this.lab.placed) objects.push(p.object);
     const hits = this._ray.intersectObjects(objects, true);
     if (!hits.length) return null;
     // 从命中的 mesh 往上找，直到找到带 labId 的 item group
@@ -455,17 +509,26 @@ export class LabBuildTool {
   // ---------------------------------------------------------------------
   // 动作（桌面鼠标与触屏按钮共用）
   // ---------------------------------------------------------------------
-  /** 在射线打到的桌面点放一件当前选中仪器。tell=true 时打不到桌面会提示（桌面左键点击场景很常见，不提示） */
+  /** 在智能落点放一件当前选中仪器；tell=true 时打不到桌面会提示 */
   placeCenter(tell = true) {
+    if (this._moving) { this.dropMoving(tell); return; }
     if (!this._selected) return;
-    const pt = this._pickSurface();
-    if (!pt) {
+    const surf = this._pickSurface();
+    if (!surf) {
       if (tell) this.onNotify(this._coarse ? '准星对准桌面再点「放置」' : '对准桌面再放置');
       return;
     }
+    const res = this.lab.resolvePlacement(this._selected, surf.x, surf.z, this._rotY, {});
+    if (!res || !res.valid) {
+      if (tell) this.onNotify('放不下：' + ((res && res.reason) || '换个位置'));
+      return;
+    }
     try {
-      const item = this.lab.placeItem(this._selected, pt.x, pt.z, this._rotY);
-      if (item) this.onPlace(item);
+      const item = this.lab.placeItem(this._selected, res.x, res.z, this._rotY);
+      if (!item) return;
+      if (item.assembled) this.onNotify('已吸附到：' + this._label(this._hostName(item)));
+      else if (res.moved) this.onNotify('已自动让位，放到空位');
+      this.onPlace(item);
     } catch (e) {
       console.warn('[LabBuildTool] 放置失败:', this._selected, e && e.message ? e.message : e);
     }
@@ -485,6 +548,91 @@ export class LabBuildTool {
     }
   }
 
+  /** 触屏「移动」/ 通用入口：拿起射线指向的已放仪器进入移动状态 */
+  grabCenter(tell = true) {
+    const item = this._pickPlaced();
+    if (!item) {
+      if (tell) this.onNotify(this._coarse ? '准星对准要移动的仪器，再点「移动」' : '指针对准要移动的仪器');
+      return;
+    }
+    this.grabItem(item);
+  }
+
+  /** 拿起一件已放仪器（保留药品内容物与现象，放下时还原） */
+  grabItem(item) {
+    if (!item || !this._active) return;
+    if (this._moving) this.cancelMove(true);
+    const entry = {
+      name: item.name,
+      rotY: item.rotY || 0,
+      contents: Array.isArray(item.contents) ? item.contents.map((c) => ({ ...c })) : [],
+      phenomena: Array.isArray(item.phenomena) ? item.phenomena.slice() : [],
+      origin: { x: item.x, z: item.z, rotY: item.rotY || 0 },
+    };
+    let ok = false;
+    try { ok = this.lab.removeItem(item.id); }
+    catch (e) { console.warn('[LabBuildTool] 拿起失败:', e && e.message ? e.message : e); }
+    if (!ok) return;
+    this._moving = entry;
+    this._selected = entry.name;
+    this._rotY = entry.rotY;
+    this._removePreview();
+    this._resolved = null;
+    if (this.onGrab) this.onGrab(item);
+    this._syncBarActive();
+    if (!this._coarse) this._setHint(this._hintDefault());
+    this.onNotify('移动「' + this._label(entry.name) + '」：' + (this._coarse ? '准星对准新位置点「放置」' : '左键放下，右键 / Esc 取消'));
+  }
+
+  /** 放下正在移动的仪器（按智能落点） */
+  dropMoving(tell = true) {
+    const mv = this._moving;
+    if (!mv) return;
+    const surf = this._pickSurface();
+    if (!surf) { if (tell) this.onNotify('对准桌面再放下'); return; }
+    const res = this.lab.resolvePlacement(mv.name, surf.x, surf.z, this._rotY, {});
+    if (!res || !res.valid) { if (tell) this.onNotify('放不下：' + ((res && res.reason) || '换个位置')); return; }
+    try {
+      const item = this.lab.placeItem(mv.name, res.x, res.z, this._rotY);
+      if (!item) return;
+      if (mv.contents.length) this.lab.restoreContents(item, mv.contents);
+      if (mv.phenomena.length) {
+        item.phenomena = mv.phenomena.slice();
+        if (mv.contents.length) this.lab._syncContents(item); // 恢复沉淀/气体外观
+      }
+      this._moving = null;
+      this._syncBarActive();
+      if (!this._coarse) this._setHint(this._hintDefault());
+      this.onNotify('已放下：' + this._label(mv.name));
+      this.onPlace(item);
+    } catch (e) {
+      console.warn('[LabBuildTool] 移动放下失败:', e && e.message ? e.message : e);
+    }
+  }
+
+  /** 取消移动：放回原位（保留内容物） */
+  cancelMove(tell = true) {
+    const mv = this._moving;
+    if (!mv) return;
+    this._moving = null;
+    try {
+      const item = this.lab.placeItem(mv.name, mv.origin.x, mv.origin.z, mv.origin.rotY);
+      if (item) {
+        if (mv.contents.length) this.lab.restoreContents(item, mv.contents);
+        if (mv.phenomena.length) {
+          item.phenomena = mv.phenomena.slice();
+          if (mv.contents.length) this.lab._syncContents(item);
+        }
+      }
+    } catch (e) {
+      console.warn('[LabBuildTool] 取消移动回位失败:', e && e.message ? e.message : e);
+    }
+    this._rotY = mv.origin.rotY;
+    this._syncBarActive();
+    if (!this._coarse) this._setHint(this._hintDefault());
+    if (tell) this.onNotify('已取消移动，仪器回到原位');
+  }
+
   /** 旋转预览（度）；tell=true 时弹个提示（触屏按按钮给反馈） */
   rotate(tell) {
     this._rotY = (this._rotY + ROT_STEP) % 360; // 度
@@ -492,24 +640,66 @@ export class LabBuildTool {
     if (tell) this.onNotify('方向 ' + this._rotY + '°');
   }
 
+  /** 专注观察射线指向的仪器（桌面 T 键 / 触屏「专注」按钮） */
+  focusUnderRay() {
+    if (window.__LAB_FOCUS_ACTIVE__) return;
+    const item = this._pickPlaced();
+    if (!item) { this.onNotify('对准一件仪器再专注观察'); return; }
+    if (!this.onFocus) return;
+    if (this._moving) this.cancelMove(false);
+    this.onFocus(item);
+  }
+
+  focusCenter() { this.focusUnderRay(); }
+
+  _label(name) { return LABELS.get(name) || name; }
+
+  _hostName(item) {
+    if (!item || !item.assembled || !this.lab || !Array.isArray(this.lab.placed)) return '';
+    const h = this.lab.placed.find((p) => p.id === item.assembled.hostId);
+    return h ? h.name : '';
+  }
+
   // ---------------------------------------------------------------------
   // 每帧
   // ---------------------------------------------------------------------
   update() {
     if (!this._active || !this.lab.root) return;
-    const pt = this._pickSurface();
-    if (!pt) {
+    if (window.__LAB_FOCUS_ACTIVE__) {
       if (this._preview) this._preview.visible = false;
       return;
     }
-    const pv = this._ensurePreview(this._selected);
+    const name = this._moving ? this._moving.name : this._selected;
+    const surf = this._pickSurface();
+    if (!surf) {
+      this._resolved = null;
+      if (this._preview) this._preview.visible = false;
+      if (!this._coarse) this._setHint(this._hintDefault());
+      return;
+    }
+    const res = this.lab.resolvePlacement(name, surf.x, surf.z, this._rotY, {});
+    this._resolved = res;
+    if (!res) {
+      if (this._preview) this._preview.visible = false;
+      return;
+    }
+    const pv = this._ensurePreview(name);
     if (!pv) return;
     pv.visible = true;
-    pv.position.set(pt.x, this.lab.getTopSurfaceY(pt.x, pt.z), pt.z);
+    pv.position.set(res.x, res.y, res.z);
     pv.rotation.y = this._rotY * Math.PI / 180;
+    this._tintPreview(!res.valid ? PREVIEW_BAD : (res.snapped ? PREVIEW_OK : (res.moved ? PREVIEW_SHIFT : PREVIEW_OK)));
+    if (!this._coarse) {
+      let extra = '';
+      if (!res.valid) extra = '　<span class="is-bad">放不下：' + (res.reason || '换个位置') + '</span>';
+      else if (res.snapped && res.host) extra = '　<span class="is-good">将吸附到 ' + this._label(res.host.name) + '</span>';
+      else if (res.moved) extra = '　<span class="is-good">已自动让位</span>';
+      this._setHint(this._hintDefault() + extra);
+    }
   }
 
   dispose() {
+    if (this._moving) this.cancelMove(false);
     this.setActive(false);
     this._removePreview();
     this._destroyBar();

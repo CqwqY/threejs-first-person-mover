@@ -11,6 +11,7 @@
 import * as THREE from 'three';
 import { LabScene } from '/src/lab/LabScene.js';
 import { LabBuildTool } from '/src/lab/LabBuildTool.js';
+import { LabFocus } from '/src/lab/LabFocus.js';
 import { LabPanels } from '/src/lab/ui/index.js';
 import { isCoarsePointer } from '/src/util/isCoarse.js';
 import '/src/lab/ui/lab-ui.css';
@@ -49,14 +50,20 @@ try {
   });
   tool.setHotbarVisible(true);
   const panels = new LabPanels().mount();
+  const focus = new LabFocus({
+    camera,
+    domElement: renderer.domElement,
+    labScene: lab,
+    onToast: (m) => say('focus-toast:' + m),
+  });
 
   // 站在岛台前正对桌面
   camera.position.set(-0.44, 1.35, 0.55);
   camera.lookAt(-0.45, 1.0, -0.32);
   camera.updateMatrixWorld(true);
 
-  window.__h = { renderer, scene, camera, lab, tool, panels, coarse: isCoarsePointer() };
-  window.__step = () => { tool.update(); renderer.render(scene, camera); };
+  window.__h = { renderer, scene, camera, lab, tool, panels, focus, coarse: isCoarsePointer() };
+  window.__step = (dt = 0.016) => { tool.update(); focus.update(dt); lab.update(dt); renderer.render(scene, camera); };
   window.__step();
   window.__labBuildReady = true;
 } catch (e) {

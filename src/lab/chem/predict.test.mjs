@@ -18,9 +18,16 @@ test('每条规则的两种反应物都在数据表里，且 analyze 能算出�
   }
 });
 
-test('所有可添加药品的化学式都在数据表里', () => {
+test('可添加药品：库足够大、每条颜色/物态合法、多数在热力学表内（未收录的只做外观展示）', () => {
+  const known = REAGENTS.filter((g) => Object.prototype.hasOwnProperty.call(SPECIES_DATA, g.formula));
+  const indicators = REAGENTS.filter((g) => g.category === 'indicator');
+  assert.ok(REAGENTS.length >= 100, '药品库应不少于 100 条，当前 ' + REAGENTS.length);
+  assert.ok(indicators.length >= 3, '指示剂不少于 3 条');
+  assert.ok(known.length >= 70, '热力学表内药品应不少于 70 条，当前 ' + known.length);
   for (const g of REAGENTS) {
-    assert.ok(SPECIES_DATA[g.formula], g.name + '（' + g.formula + '）不在 SPECIES_DATA');
+    assert.ok(/^#[0-9a-fA-F]{6}$/.test(g.color), g.name + ' 缺合法颜色：' + g.color);
+    assert.ok(['liquid', 'solid', 'gas'].includes(g.kind), g.name + ' 物态非法：' + g.kind);
+    assert.ok(g.category, g.name + ' 缺 category');
   }
 });
 

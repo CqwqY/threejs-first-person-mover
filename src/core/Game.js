@@ -47,6 +47,7 @@ import { SprintGame, sprintBestKey } from '../world/SprintGame.js';
 import { LabScene } from '../lab/LabScene.js';
 import { LabBuildTool } from '../lab/LabBuildTool.js';
 import { LabInteract } from '../lab/LabInteract.js';
+import { LabFocus } from '../lab/LabFocus.js';
 import { LabPanels } from '../lab/ui/index.js';
 import { LabExpPanel } from '../lab/ui/ExpPanel.js';
 import { LabCircuitPanel } from '../lab/ui/CircuitExpPanel.js';
@@ -723,6 +724,8 @@ export class Game {
     this._labPanels = null;
     this._labExp = null;           // 容器实验面板（F 对准玻璃容器打开）
     this._labCircuit = null;       // 电学实验面板（F 对准电学元件打开：接线柱连导线 / 读数）
+    this._labFocus = null;         // 专注视角（相机飞近某件仪器，拖动环绕 / 滚轮缩放）
+    this._labFocusLock = false;    // 专注视角是否正握着 movementLocked（只清自己加的那层锁）
     this._labLockedByTool = false; // 搭建工具是否正握着 movementLocked（只清自己加的那层锁）
     this._vehPool = null;
     // 车速表（骑电动车时才显示）：元素与「上次写进 DOM 的读数」缓存
@@ -2600,6 +2603,22 @@ export class Game {
     await this._lab.build();
     const spawn = this._lab.getSpawnPoint();
     if (spawn) this._teleportLocal(spawn.x, spawn.y, spawn.z);
+    // 专注视角：相机飞近某件仪器（拖动环绕 / 滚轮或双指缩放）；建造模式与准星交互共用同一个 onFocus
+    this._labFocus = new LabFocus({
+      camera: this.camera,
+      domElement: this.renderer.domElement,
+      labScene: this._lab,
+      onToast: (msg) => this._toast(msg),
+      onEnter: () => {
+        this._labFocusLock = true;
+        if (this.localPlayer) this.localPlayer.movementLocked = true;
+      },
+      onExit: () => {
+        if (this._labFocusLock && this.localPlayer) this.localPlayer.movementLocked = false;
+        this._labFocusLock = false;
+      },
+    });
+    const focusItem = (item) => { if (this._labFocus) this._labFocus.focus(item); };
     this._labTool = new LabBuildTool({
       labScene: this._lab,
       camera: this.camera,
@@ -2610,7 +2629,13 @@ export class Game {
         // 实验面板正开着这件仪器 → 跟着关掉，避免继续往已移除的容器里加药 / 连导线
         if (this._labExp && this._labExp.getItem() === it) this._labExp.close();
         if (this._labCircuit && this._labCircuit.getItem && this._labCircuit.getItem() === it) this._labCircuit.close();
+        if (this._labFocus && this._labFocus.isActive() && this._labFocus.getItem() === it) this._labFocus.exit(true);
       },
+      onGrab: (it) => {
+        if (this._labExp && this._labExp.getItem() === it) this._labExp.close();
+        if (this._labCircuit && this._labCircuit.getItem && this._labCircuit.getItem() === it) this._labCircuit.close();
+      },
+      onFocus: focusItem,
       onRequestActive: (on) => this._setLabToolActive(on),
       onNotify: (msg) => this._toast(msg),
     });
@@ -2645,7 +2670,9 @@ export class Game {
       onPickItem: (item) => {
         if (this._labExp && this._labExp.getItem() === item) this._labExp.close();
         if (this._labCircuit && this._labCircuit._focus === item) this._labCircuit.close();
+        if (this._labFocus && this._labFocus.isActive() && this._labFocus.getItem() === item) this._labFocus.exit(true);
       },
+      onFocus: focusItem,
     });
     this._toast(this._coarsePointer
       ? '实验室已就绪：底部物品栏选仪器，准星对准容器点「操作」加药做实验'
@@ -2653,6 +2680,14 @@ export class Game {
   }
 
   _disposeLab() {
+    // 专注视角先拆：它挂着 window 事件与相机覆盖，晚于 labScene.dispose 会读到空 root
+    if (this._labFocus) {
+      this._labFocus.dispose();
+      this._labFocus = null;
+    }
+    if (this._labFocusLock && this.localPlayer) this.localPlayer.movementLocked = false;
+    this._labFocusLock = false;
+    window.__LAB_FOCUS_ACTIVE__ = false;
     // 准星交互先拆：它的 update 会读 this._lab，晚于 labScene.dispose 会拿到空根节点
     if (this._labInteract) {
       this._labInteract.dispose();
@@ -2695,12 +2730,11 @@ export class Game {
     // 进入放置模式必须释放指针锁：锁着时鼠标坐标是死值，点不到物品栏、也没法用光标瞄准桌面
     if (active && document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
     window.__BUILD_TOOL_ACTIVE__ = active;
-    if (this.localPlayer) this.localPlayer.movementLocked = active;
-    this._labLockedByTool = active;
+    // 建造模式不再锁玩家移动（用户要求双端都能边走边摆）：进入时只释放指针锁，不碰 movementLocked
     if (silent) return;
     this._toast(active
-      ? (this._coarsePointer ? '已选仪器：准星对准桌面，点「放置」放下去' : '放置模式：左键放置，右键删除，R 旋转，再点仪器退出')
-      : '已切回准星交互：对准仪器 F 操作 / G 拾取');
+      ? (this._coarsePointer ? '已选仪器：准星对准桌面，点「放置」放下去（可边走边摆）' : '放置模式：左键放置 / 点仪器移动，右键删除，R 旋转，T 专注，Esc 退出')
+      : '已切回准星交互：对准仪器 F 操作 / G 拾取 / T 专注');
   }
 
   // 从模式面板进实验室：切图 + 开启搭建工具 + 打开数据面板
@@ -10671,19 +10705,14 @@ export class Game {
         else if (this.props && this.props.ridingBall) this._updateBallRide(dt);
         else this.localPlayer.update(dt);
       }
-      // 实验沙盒搭建工具：每帧刷新鼠标悬浮预览；开启时锁住玩家移动（否则一按 W 人就走出放置点了）
-      if (this._labTool) {
-        this._labTool.update();
-        // 只负责自己加的那层锁：不要每帧无条件写 movementLocked，否则会盖掉别的模式设的锁
-        const lock = this._labTool.isActive();
-        if (this.localPlayer) {
-          if (lock) { this.localPlayer.movementLocked = true; this._labLockedByTool = true; }
-          else if (this._labLockedByTool) { this.localPlayer.movementLocked = false; this._labLockedByTool = false; }
-        }
-      }
-      // 准星交互：搭建模式开着时关闭（鼠标是用来放东西的，不是用来瞄准的）
+      // 实验沙盒搭建工具：每帧刷新鼠标悬浮预览。⚠ 不再锁玩家移动（双端都要能边走边摆）
+      if (this._labTool) this._labTool.update();
+      // 专注视角：必须在 localPlayer.update 之后覆盖相机（否则会被写回玩家眼位）
+      const focusOn = !!(this._labFocus && this._labFocus.isActive());
+      if (focusOn) this._labFocus.update(dt);
+      // 准星交互：搭建模式开着 / 专注视角中时关闭
       if (this._labInteract) {
-        this._labInteract.setEnabled(!(this._labTool && this._labTool.isActive()));
+        this._labInteract.setEnabled(!(this._labTool && this._labTool.isActive()) && !focusOn);
         this._labInteract.update(dt);
       }
       // 实验室特效（产气气泡上升等）
