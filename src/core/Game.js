@@ -720,7 +720,7 @@ export class Game {
     // null = 还没进过实验室；进图时懒建，切走地图时销毁
     this._lab = null;
     this._labTool = null;
-    this._labInteract = null;      // 准星交互（F 操作 / G 拾取），与搭建工具互斥
+    this._labInteract = null;      // 准星交互（E 使用 / Q 取 / F 组装 / T 专注），与搭建工具互斥
     this._labPanels = null;
     this._labExp = null;           // 容器实验面板（F 对准玻璃容器打开）
     this._labCircuit = null;       // 电学实验面板（F 对准电学元件打开：接线柱连导线 / 读数）
@@ -2653,7 +2653,7 @@ export class Game {
       labScene: this._lab,
       onToast: (msg) => this._toast(msg),
     }).mount();
-    // 准星交互（正常第一人称模式）：对准仪器 → 高亮 → F 操作 / G 拾取·放下
+    // 准星交互（正常第一人称模式）：对准仪器 → 高亮 → E 使用 / Q 取（手持一件组合仪器，显示在画面里） / F 组装·放下 / T 专注
     this._labInteract = new LabInteract({
       labScene: this._lab,
       camera: this.camera,
@@ -2675,8 +2675,8 @@ export class Game {
       onFocus: focusItem,
     });
     this._toast(this._coarsePointer
-      ? '实验室已就绪：底部物品栏选仪器，准星对准容器点「操作」加药做实验'
-      : '实验室已就绪：底部物品栏选仪器放置，准星对准容器 F 加药做实验 / G 拾取');
+      ? '实验室已就绪：底部物品栏选仪器，准星对准容器点「使用」加药做实验'
+      : '实验室已就绪：底部物品栏选仪器放置，准星对准容器 E 使用 / Q 取 / F 组装');
   }
 
   _disposeLab() {
@@ -2734,7 +2734,7 @@ export class Game {
     if (silent) return;
     this._toast(active
       ? (this._coarsePointer ? '已选仪器：准星对准桌面，点「放置」放下去（可边走边摆）' : '放置模式：左键放置 / 点仪器移动，右键删除，R 旋转，T 专注，Esc 退出')
-      : '已切回准星交互：对准仪器 F 操作 / G 拾取 / T 专注');
+      : '已切回准星交互：对准仪器 E 使用 / Q 取 / F 组装 / T 专注');
   }
 
   // 从模式面板进实验室：切图 + 开启搭建工具 + 打开数据面板
@@ -2742,11 +2742,11 @@ export class Game {
     if (this._mapId === 'lab') { this._toast('已经在实验室里了'); return; }
     this._switchMap('lab').then((ok) => {
       if (!ok || !this._labTool) return;
-      // 默认进普通第一人称模式（准星对准仪器 → 高亮 → F 操作 / G 拾取），点底部物品栏才切到放置模式
+      // 默认进普通第一人称模式（准星对准仪器 → 高亮 → E 使用 / Q 取 / F 组装 / T 专注），点底部物品栏才切到放置模式
       this._setLabToolActive(false, true);
       this._toast(this._coarsePointer
-        ? '实验室已进入：底部物品栏选仪器，准星对准仪器点「操作 / 拾取」'
-        : '实验室已进入：底部物品栏选仪器放置，准星对准仪器 F 操作 / G 拾取');
+        ? '实验室已进入：底部物品栏选仪器，准星对准仪器点「使用 / 取 / 组装」'
+        : '实验室已进入：底部物品栏选仪器放置，准星对准仪器 E 使用 / Q 取 / F 组装');
     });
   }
 
@@ -9708,8 +9708,8 @@ export class Game {
   // （三维区域的选项卡不走 F：它是玩家 UI 面板，数字键 1-9 或直接点击触发，见 _updateZoneUI）
   _interactKey() {
     if (this._soul || this._dead) return;
-    // 实验室地图：F 归准星交互（LabInteract），不要落到滑索/大球/载具等校园互动分派
-    if (this._labInteract && this._labInteract.isEnabled()) { this._labInteract.activate(); return; }
+    // 实验室地图：F 归准星交互（LabInteract）的「组装」，不要落到滑索/大球/载具等校园互动分派
+    if (this._labInteract && this._labInteract.isEnabled()) { this._labInteract.assembleKey(); return; }
     if (this._sprint && this._sprint.active) return; // 400 米冲刺：只准跑步，场景交互一律不响应
     // 扣分已统一走 F 长按（多目标横排/滚轮切换），此处只处理非扣分的场景互动兜底。
     // ⚠ 0) 载具优先（2026-12-12）：电动车停在 (-7,144) 旁 3m 内就有消火栓/监控终端，

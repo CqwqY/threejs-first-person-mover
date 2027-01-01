@@ -1,0 +1,74 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>lab held/interact test</title>
+<style>html,body{margin:0;height:100%;background:#05080c;overflow:hidden}canvas{display:block}</style>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { LabScene } from '/src/lab/LabScene.js';
+import { LabInteract } from '/src/lab/LabInteract.js';
+
+const W = 1280, H = 720;
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H);
+renderer.shadowMap.enabled = true;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0f16);
+const camera = new THREE.PerspectiveCamera(56, W / H, 0.03, 60);
+camera.position.set(-0.44, 1.35, 0.55);
+camera.lookAt(-0.45, 1.0, -0.32);
+camera.updateMatrixWorld(true);
+
+window.__err = null;
+try {
+  const lab = new LabScene({ scene });
+  await lab.build();
+  window.__lab = lab;
+  window.__lastToast = '';
+  window.__opened = null;
+  window.__picked = null;
+  const interact = new LabInteract({
+    labScene: lab,
+    camera,
+    onToast: (m) => { window.__lastToast = m; },
+    onOpenExp: (it) => { window.__opened = it; },
+    onPickItem: (it, id) => { window.__picked = id; },
+    onFocus: () => {},
+  });
+  interact.setEnabled(true);
+  window.__interact = interact;
+  window.__aim = (px, py, pz, tx, ty, tz) => {
+    camera.position.set(px, py, pz);
+    camera.lookAt(tx, ty, tz);
+    camera.updateMatrixWorld(true);
+    interact.update(0.016);
+  };
+  window.__aimItem = (item, dist = 0.55, dy = 0.12) => {
+    const bb = lab.itemBounds(item);
+    const c = bb.getCenter(new THREE.Vector3());
+    camera.position.set(c.x, c.y + dy, c.z + dist);
+    camera.lookAt(c.x, c.y, c.z);
+    camera.updateMatrixWorld(true);
+    interact.update(0.016);
+    return interact._hover ? interact._hover.name + '#' + interact._hover.id : null;
+  };
+  window.__key = (code) => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { code, bubbles: true }));
+  };
+  window.__step = (dt = 0.016) => { interact.update(dt); lab.update(dt); renderer.render(scene, camera); };
+  renderer.render(scene, camera);
+  window.__heldReady = true;
+} catch (e) {
+  window.__err = String((e && e.stack) || e);
+}
+</script>
+</body>
+</html>

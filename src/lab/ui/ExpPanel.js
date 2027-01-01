@@ -9,6 +9,7 @@ import { describePhenomena } from '../chem/index.js';
 import { predictReaction, FX_LABEL } from '../chem/predict.js';
 import { REAGENTS, REAGENT_CATEGORIES, reagentFromFormula, previewFormula } from '../chem/reagents.js';
 import { formulaMw, doseMassOf } from '../chem/stoich.js';
+import { reagentToolOf } from '../LabPour.js';
 import { LAB_ITEMS } from '../LabScene.js';
 import { el, fmtNum, fmtSigned, verdictBadge, panelShell, highlightCoefs } from './common.js';
 
@@ -402,6 +403,18 @@ export class LabExpPanel {
   _add(reagent) {
     const item = this._item;
     if (!item) return;
+    const tip = reagentToolOf(reagent, item.name);
+    // 真实取用流程：先出试剂瓶 → 倾倒 / 胶头滴管 / 药匙 / 镊子 → 进入容器后才自动开始反应
+    if (typeof this.lab.pourReagent === 'function') {
+      this.onToast('取用 ' + (reagent.name || reagent.formula) + '（' + tip.label + '）…');
+      this.lab.pourReagent(item, reagent).then((ok) => {
+        if (!ok || this._item !== item) return;
+        const started = this._autoStart();
+        if (!started) this.onToast('已加入：' + reagent.name + '（' + tip.label + '）');
+        this.render();
+      });
+      return;
+    }
     this.lab.contentsAdd(item, reagent);
     // 化学变化是直接开始的：加进去只要满足反应条件就立刻启动（不需要再点「开始反应」）
     const started = this._autoStart();
@@ -443,16 +456,35 @@ export class LabExpPanel {
       if (input.isConnected) { input.focus(); input.select(); }
       return;
     }
-    this.lab.contentsAdd(item, r);
+    this._formulaText = '';
+    this._focusFormula = true;
     const kt = stateText(r.kind, r.state);
+    const tip = reagentToolOf(r, item.name);
+    const label = r.name && r.name !== r.formula ? (r.name + '（' + r.formula + '，' + kt + '）') : (r.formula + '（' + kt + '）');
+    const done = () => {
+      if (this._item !== item) return;
+      this._focusFormula = true;
+      const started = this._autoStart();
+      if (!started) {
+        this.onToast(r.known
+          ? ('已加入：' + label + (r.estimated ? ' · 外观按组成推算' : '') + '（' + tip.label + '）')
+          : ('已加入：' + r.formula + '（' + kt + ' · 热力学数据表未收录，不参与反应分析）'));
+      }
+      this.render();
+    };
+    if (typeof this.lab.pourReagent === 'function') {
+      this.onToast('取用 ' + (r.name && r.name !== r.formula ? r.name : r.formula) + '（' + tip.label + '）…');
+      this.lab.pourReagent(item, r).then((ok) => { if (ok) done(); });
+      this.render();
+      return;
+    }
+    this.lab.contentsAdd(item, r);
     const started = this._autoStart();
     if (!started) {
       this.onToast(r.known
-        ? ('已加入：' + (r.name && r.name !== r.formula ? r.name + '（' + r.formula + '，' + kt + '）' : r.formula + '（' + kt + '）') + (r.estimated ? ' · 外观按组成推算' : ''))
+        ? ('已加入：' + label + (r.estimated ? ' · 外观按组成推算' : ''))
         : ('已加入：' + r.formula + '（' + kt + ' · 热力学数据表未收录，不参与反应分析）'));
     }
-    this._formulaText = '';
-    this._focusFormula = true;
     this.render();
   }
 

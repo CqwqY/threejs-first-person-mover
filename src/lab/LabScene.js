@@ -26,6 +26,7 @@ import { describeAppearance } from './chem/appearance.js';
 import { computeStoich, formulaMw, kindDoseMass } from './chem/stoich.js';
 import { predictReaction } from './chem/predict.js';
 import { CIRCUIT_META, isCircuitItem, solveLabCircuit } from './physics/circuitLab.js';
+import { ReagentPourSystem } from './LabPour.js';
 
 const DEG = Math.PI / 180; // rotY 全项目单位是「度」（AGENTS.md 静默失效第 9 条），写进 rotation.y 前必须乘 DEG
 const SHADOW_MAP = 2048;   // 主方向光 shadow map 尺寸（全场唯一一盏投影灯）
@@ -98,6 +99,9 @@ export const LAB_ITEMS = [
   { name: 'crucible', label: '坩埚', category: 'equipment', glb: 'equipment' },
   { name: 'combustion_spoon', label: '燃烧匙', category: 'equipment', glb: 'equipment' },
   { name: 'spatula', label: '药匙', category: 'equipment', glb: 'equipment' },
+  // 程序化模型（没有 glb 节点，由 PROC_ITEMS 现场拼几何）
+  { name: 'tweezers', label: '镊子', category: 'equipment', glb: 'equipment' },
+  { name: 'wash_bottle', label: '洗瓶', category: 'equipment', glb: 'equipment' },
   // 电学元件（电路实物实验，模型在 lab-physics.glb；尺寸/接线柱与 physics/circuitLab.js 对应）
   { name: 'battery_box', label: '电池盒 3V', category: 'circuit', glb: 'physics' },
   { name: 'bulb_holder', label: '小灯泡 2.5V', category: 'circuit', glb: 'physics' },
@@ -138,6 +142,56 @@ export const CONTAINERS = new Set([
   'test_tube', 'graduated_cylinder', 'gas_jar', 'evaporating_dish', 'crucible', 'watch_glass',
 ]);
 
+// 程序化仪器模型（没有 glb 节点）：每个函数现建几何/材质，原点在底部中心，单位米。
+// removeItem 时对有 proc 标记的仪器走 _disposeTree 释放（glb 克隆体共享原型资源，不能 dispose）。
+const PROC_ITEMS = {
+  // 镊子：两片不锈钢扁条并排平放，尾端焊接在一起
+  tweezers() {
+    const g = new THREE.Group();
+    const steel = new THREE.MeshStandardMaterial({ color: 0xc6ced6, roughness: 0.32, metalness: 0.72 });
+    const b1 = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.003, 0.115), steel);
+    b1.position.set(-0.0045, 0.0025, 0);
+    b1.rotation.y = 0.03;
+    const b2 = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.003, 0.115), steel);
+    b2.position.set(0.0045, 0.0025, 0);
+    b2.rotation.y = -0.03;
+    const joint = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.005, 0.016), steel);
+    joint.position.set(0, 0.003, -0.050);
+    for (const m of [b1, b2, joint]) { m.castShadow = true; m.receiveShadow = true; }
+    g.add(b1, b2, joint);
+    return g;
+  },
+  // 洗瓶：半透明塑料瓶 + 瓶盖 + 斜向上的弯嘴，瓶内约半瓶水
+  wash_bottle() {
+    const g = new THREE.Group();
+    const plastic = new THREE.MeshStandardMaterial({ color: 0xe6eef2, roughness: 0.35, metalness: 0, transparent: true, opacity: 0.6, depthWrite: false });
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.030, 0.032, 0.105, 16), plastic);
+    body.position.y = 0.0525;
+    body.renderOrder = 10;
+    const water = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.026, 0.028, 0.05, 14),
+      new THREE.MeshStandardMaterial({ color: 0xbfe0f2, roughness: 0.2, transparent: true, opacity: 0.55, depthWrite: false }),
+    );
+    water.position.y = 0.028;
+    water.renderOrder = 11;
+    const cap = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.016, 0.020, 0.022, 14),
+      new THREE.MeshStandardMaterial({ color: 0x3f72a8, roughness: 0.55 }),
+    );
+    cap.position.y = 0.116;
+    cap.castShadow = true; cap.receiveShadow = true;
+    const spout = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0035, 0.0055, 0.085, 10),
+      new THREE.MeshStandardMaterial({ color: 0xd9e4ea, roughness: 0.3, transparent: true, opacity: 0.8 }),
+    );
+    spout.position.set(0.032, 0.150, 0);
+    spout.rotation.z = -0.95;
+    spout.renderOrder = 10;
+    g.add(body, water, cap, spout);
+    return g;
+  },
+};
+
 // 组装规则：child -> 有序 [{ role, hosts }]（先匹配排在前面的 host；onTop 放上去 / under 垫下面 / clamp 夹在杆侧）
 const ASSEMBLY = {
   wire_gauze: [{ role: 'onTop', hosts: ['tripod', 'iron_ring'] }],
@@ -154,7 +208,10 @@ const ASSEMBLY = {
   ],
   alcohol_burner: [{ role: 'under', hosts: ['tripod'] }],
   bunsen_burner: [{ role: 'under', hosts: ['tripod'] }],
-  test_tube: [{ role: 'clamp', hosts: ['iron_stand'] }],
+  test_tube: [
+    { role: 'rack', hosts: ['test_tube rack'] },
+    { role: 'clamp', hosts: ['iron_stand'] },
+  ],
   flask_round: [{ role: 'clamp', hosts: ['iron_stand'] }],
   condenser: [{ role: 'clamp', hosts: ['iron_stand'] }],
   separatory_funnel: [{ role: 'clamp', hosts: ['iron_stand'] }],
@@ -180,6 +237,8 @@ for (const [child, rules] of Object.entries(ASSEMBLY)) {
 const ASSEMBLE_RANGE = 0.3;       // 水平距离阈值（米）：超过就不算「放到它附近」
 const ASSEMBLE_SNAP_RANGE = 0.42; // 预览吸附阈值：比实际吸附略大，预览先吸上去，落点自然就在阈值内
 const CLAMP_SLOTS = [0.64, 0.44, 0.28]; // 铁架台夹持位高度比例（最多 3 个，避免互相重叠）
+const RACK_ORDER = [0, -1, 1, -2, 2];     // 试管架孔位顺序：先中间再向两侧（5 个孔，间距 28mm）
+const RACK_PITCH = 0.028;                 // 试管架孔距（米），与 lab-equipment.glb 的孔位坐标一致
 
 // 溶液里不溶（保持固体/沉淀外观）的产物：难溶盐 / 难溶碱 / 金属 / 金属氧化物
 const INSOLUBLE_PRODUCTS = new Set([
@@ -264,6 +323,7 @@ export class LabScene {
     this.links = [];               // [{ id, aId, bId, kind: 'gas', mesh }]
     this._nextLinkId = 1;
     this._heatScanT = 0;           // 加热自动触发扫描计时（每 0.4s 扫一次）
+    this._pour = null;             // 加药动效系统（首次使用时创建，见 pourReagent）
   }
 
   /** build() 幂等入口：重复调用不会重复建房间 */
@@ -332,6 +392,13 @@ export class LabScene {
           }
         }
       });
+      // THREE 的 GLTFLoader 会把节点名里的空格替换成下划线（'test_tube rack' → 'test_tube_rack'），
+      // 这里按 LAB_ITEMS 的登记名补一条别名，否则带空格的仪器永远查不到原型只能退回占位盒。
+      for (const meta of LAB_ITEMS) {
+        if (!meta.name || !/\s/.test(meta.name)) continue;
+        const alt = meta.name.replace(/\s+/g, '_');
+        if (!bucket[meta.name] && bucket[alt]) bucket[meta.name] = bucket[alt];
+      }
       return Object.keys(bucket).length;
     };
     const ng = collect(g, this.prototypes.glassware = {});
@@ -694,6 +761,18 @@ export class LabScene {
     const proto = bucket && bucket[name];
     const g = new THREE.Group();
     g.name = 'lab-item-' + name;
+    const proc = !proto && PROC_ITEMS[name];
+    if (proc) {
+      try {
+        const sub = proc();
+        g.add(sub);
+        g.userData.proc = true;
+        g.userData.lods = [sub];
+        return g;
+      } catch (e) {
+        console.warn('[LabScene] 程序化仪器几何创建失败，用占位盒代替:', name, e);
+      }
+    }
     if (!proto) {
       console.warn('[LabScene] 仪器模型缺少节点，用占位盒代替:', name);
       const m = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 0.08), std(0x9fb3c8, { roughness: 0.4, transparent: true, opacity: 0.6 }));
@@ -744,6 +823,8 @@ export class LabScene {
   _applyLod(object, mode) {
     const lods = object.userData.lods;
     if (!lods || !lods.length) return;
+    // 程序化仪器（镊子/洗瓶）只有一份模型，不参与 LOD 切换（否则会被全部隐藏）
+    if (!lods.some((l) => l.userData && l.userData.labLod)) return;
     // 候选顺序：先找目标级，再往更低精度找
     const order = mode === 'low' ? ['low', 'mid', 'high'] : mode === 'mid' ? ['mid', 'low', 'high'] : ['high', 'mid', 'low'];
     let want = order.find((m) => lods.some((l) => l.userData.labLod === m)) || null;
@@ -756,6 +837,9 @@ export class LabScene {
       // 中央岛台（避开两端 x≈±1.14 的洗涤槽与 z≈-0.34 的水龙头）
       ['beaker_250', 0, -0.32], ['flask_conical', 0.42, 0.15], ['test_tube', -0.55, 0.3],
       ['iron_stand', -0.78, -0.05], ['alcohol_burner', -0.45, -0.32], ['graduated_cylinder', 0.85, -0.28],
+      // 试管架 + 两支插在架上的试管、洗瓶、镊子（演示取用试剂的常用器具）
+      ['test_tube rack', 1.0, 0.32], ['test_tube', 1.0, 0.32], ['test_tube', 1.03, 0.33],
+      ['wash_bottle', 0.68, 0.44], ['tweezers', 1.30, 0.30],
       // 讲台演示桌（黑板前）
       ['flask_round', -0.45, -3.45], ['bunsen_burner', 0.45, -3.45], ['tripod', 0.45, -3.45], ['beaker_100', 0.85, -3.38],
       // 沿墙实验桌
@@ -826,7 +910,8 @@ export class LabScene {
       return null;
     }
     const object = this._instantiate(name);
-    const y = this.getTopSurfaceY(px, pz);
+    // opts.y：按指定高度放置（还原组合仪器时子件要悬在原来的相对高度上）；opts.skipAssemble：不自动吸附
+    const y = Number.isFinite(Number(opts.y)) ? Number(opts.y) : this.getTopSurfaceY(px, pz);
     const r = Number.isFinite(Number(rotY)) ? Number(rotY) : 0;
     object.position.set(px, y, pz);
     object.rotation.y = r * DEG; // 度 → 弧度（全项目 rotY 单位是度）
@@ -843,7 +928,9 @@ export class LabScene {
     object.userData.labId = item.id;
     this.placed.push(item);
     // 组装吸附：放到三脚架 / 石棉网 / 铁架台附近时吸附上去（在烘碰撞之前，烘的就是吸附后的位置）
-    try { this._tryAssemble(item); } catch (e) { console.warn('[LabScene] 组装吸附失败:', e); }
+    if (!opts.skipAssemble) {
+      try { this._tryAssemble(item); } catch (e) { console.warn('[LabScene] 组装吸附失败:', e); }
+    }
     if (this.links.length) this._refreshLinks(); // 组装位移后导气管跟着重画
     this._bakeItemCollider(item);
     this._initCircuitVisuals(item);   // 电学元件：接线柱红黑小帽 / 灯泡发光体 / 开关刀闸
@@ -863,13 +950,21 @@ export class LabScene {
     this._removeCollider(item.collider);
     item.collider = null;
     this._disposeFx(item);
+    // 这件仪器正在加药（瓶子/滴管动画进行中）→ 取消，别把药倒进空气里
+    if (this._pour) this._pour.cancelFor(item);
     // 连着这件仪器的导线一起拆掉（否则导线的另一端悬空、求解器里全是废边）
     let hadWire = false;
     for (const w of this.wires.filter((x) => x.a.id === id || x.b.id === id)) {
       hadWire = this.removeWire(w.id, true) || hadWire;
     }
     this._disposeCircuitVisuals(item);
-    (this._itemRoot || this.root).remove(item.object);
+    if (item.object.userData && item.object.userData.proc) {
+      // 程序化仪器（镊子/洗瓶）：几何与材质是现建的，移除时释放
+      (this._itemRoot || this.root).remove(item.object);
+      this._disposeTree(item.object);
+    } else {
+      (this._itemRoot || this.root).remove(item.object);
+    }
     // 注意：不能 dispose 克隆体的 geometry / material：它们与 glb 原型共享，dispose 一次全体仪器都消失。
     // 资源统一在 LabScene.dispose() 里释放一次。
     if (hadWire || isCircuitItem(item.name)) this._refreshCircuit();
@@ -1207,6 +1302,22 @@ export class LabScene {
     const hb = this._itemBox(host.object);
     if (!hb) return null;
     const hp = host.object.position;
+    if (role === 'rack') {
+      // 试管架：孔位沿架子长边（局部 X 轴）分布，world 坐标跟着架子的朝向转
+      const yaw = host.object.rotation.y || 0;
+      let n = 0;
+      for (const c of this.placed) {
+        if (c.assembled && c.assembled.hostId === host.id && c.assembled.role === 'rack') n++;
+      }
+      const slot = RACK_ORDER[Math.min(n, RACK_ORDER.length - 1)];
+      const lx = slot * RACK_PITCH;
+      return {
+        x: hp.x + lx * Math.cos(yaw),
+        y: hb.min.y + 0.008,
+        z: hp.z - lx * Math.sin(yaw),
+        role,
+      };
+    }
     if (role === 'onTop') return { x: hp.x, y: hb.max.y, z: hp.z, role };
     if (role === 'clamp') {
       const hgt = Math.max(0.05, hb.max.y - hb.min.y);
@@ -1746,6 +1857,16 @@ export class LabScene {
     }
   }
 
+  /**
+   * 加一份药品（真实取用流程）：先在容器旁摆出对应的试剂瓶（可复用），
+   * 液体倾倒 / 试管与容量瓶用胶头滴管 / 粉末用药匙 / 块状颗粒用镊子，动效到达容器时才 contentsAdd。
+   * 返回 Promise<boolean>（成功进容器为 true；容器中途被移除则为 false）。
+   */
+  pourReagent(item, reagent, opts) {
+    if (!this._pour) this._pour = new ReagentPourSystem({ lab: this });
+    return this._pour.pour(item, reagent, opts);
+  }
+
   /** 往容器里加一份药品（记 contents + 质量/摩尔质量/物质的量 + 重画视觉；是否反应由上层判断） */
   contentsAdd(item, reagent, mass) {
     if (!item || !reagent) return;
@@ -1781,6 +1902,203 @@ export class LabScene {
     this._cancelReaction(item);
     item.contents = contents.map((c) => ({ ...c }));
     this._syncContents(item);
+  }
+
+  // =========================================================================
+  // 手持组合仪器：Q 取整组（最多一件，显示在画面里），F 组装/放下
+  // =========================================================================
+  /**
+   * 把准星指向的仪器连同组装在它上面的整组部件打包成一个「组合仪器」。
+   * 指向子件时从最顶层 host 取整组；返回 { name, rotY, x, y, z, parts:[{ id, name, rotY, lit, contents, dx, dy, dz, host, role }] }，
+   * parts[0] 是根（host），其余件偏移量都是相对根的世界坐标差。找不到返回 null。
+   */
+  collectAssembly(item) {
+    if (!item || this.placed.indexOf(item) < 0) return null;
+    let root = item;
+    const seen = new Set();
+    while (root.assembled && !seen.has(root.id)) {
+      seen.add(root.id);
+      const h = this.placed.find((p) => p.id === root.assembled.hostId);
+      if (!h) break;
+      root = h;
+    }
+    const members = [root];
+    const addKids = (host) => {
+      for (const p of this.placed) {
+        if (!p.assembled || p.assembled.hostId !== host.id || members.indexOf(p) >= 0) continue;
+        members.push(p);
+        addKids(p);
+      }
+    };
+    addKids(root);
+    const parts = members.map((p, idx) => ({
+      id: p.id, name: p.name, rotY: p.rotY,
+      lit: !!p.lit,
+      contents: Array.isArray(p.contents) ? p.contents.map((c) => ({ ...c })) : [],
+      dx: p.x - root.x,
+      dy: p.object.position.y - root.object.position.y,
+      dz: p.z - root.z,
+      host: idx === 0 ? -1 : members.findIndex((m) => p.assembled && m.id === p.assembled.hostId),
+      role: idx === 0 ? null : (p.assembled ? p.assembled.role : null),
+    }));
+    return {
+      name: root.name, rotY: root.rotY, x: root.x, y: root.y, z: root.z,
+      lit: !!root.lit, parts,
+    };
+  }
+
+  /** 还原一件部件的点燃标记与内容物（火焰由 LabInteract 补建） */
+  _restorePartState(item, part) {
+    if (!item || !part) return;
+    if (part.contents && part.contents.length) this.restoreContents(item, part.contents);
+    if (part.lit) item.lit = true;
+  }
+
+  /** 只尝试把 root 自己装到附近兼容的 host 上（不把周围散件也吸过来） */
+  _attachRootOnly(item) {
+    const rules = ASSEMBLY[item.name];
+    if (!rules) return false;
+    for (const rule of rules) {
+      for (const hname of rule.hosts) {
+        let best = null, bestD = Infinity;
+        for (const p of this.placed) {
+          if (p === item || p.name !== hname) continue;
+          const d = Math.hypot(p.x - item.x, p.z - item.z);
+          if (d > ASSEMBLE_RANGE || d >= bestD) continue;
+          best = p; bestD = d;
+        }
+        if (best && this._attachTo(best, item, rule.role)) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 把手持组合仪器放到 (x, z)：先按根仪器走智能放置（吸附 host / 夹在桌面内 / 重叠让位），
+   * 再按相对偏移还原其余部件与组装关系（内容物、点燃状态一起还原）。
+   * 返回 { ok, items } 或 { ok:false, reason }。
+   */
+  restoreCombo(combo, x, z, rotY = 0) {
+    if (!combo || !Array.isArray(combo.parts) || !combo.parts.length) return { ok: false, reason: '没有可放置的仪器' };
+    const rootPart = combo.parts[0];
+    const pos = this.resolvePlacement(rootPart.name, x, z, rotY, {});
+    if (!pos || !pos.valid) return { ok: false, reason: (pos && pos.reason) || '这里放不下' };
+    const multi = combo.parts.length > 1;
+    const root = this.placeItem(rootPart.name, pos.x, pos.z, rotY, { skipAssemble: multi });
+    if (!root) return { ok: false, reason: '放置失败' };
+    if (multi) {
+      if (this._attachRootOnly(root)) this.rebakeItem(root);
+    }
+    this._restorePartState(root, rootPart);
+    const items = [root];
+    for (let i = 1; i < combo.parts.length; i++) {
+      const part = combo.parts[i];
+      const hostItem = items[part.host >= 0 ? part.host : 0] || root;
+      const cx = root.x + part.dx;
+      const cz = root.z + part.dz;
+      const cy = root.object.position.y + part.dy;
+      const child = this.placeItem(part.name, cx, cz, part.rotY, { skipAssemble: true, y: cy });
+      if (!child) continue;
+      child.assembled = { hostId: hostItem.id, role: part.role || 'onTop' };
+      child.x = cx; child.z = cz; child.y = cy;
+      child.object.position.set(cx, cy, cz);
+      child.object.rotation.y = (Number(part.rotY) || 0) * DEG;
+      child.object.updateMatrixWorld(true);
+      this.rebakeItem(child);
+      this._restorePartState(child, part);
+      items.push(child);
+    }
+    if (this.links.length) this._refreshLinks();
+    return { ok: true, items };
+  }
+
+  /** 手持仪器的画面模型（挂在相机前显示）：按组合件的相对位置拼出来，整体缩放到最长边不超过 0.24m */
+  buildHeldModel(combo) {
+    if (!combo || !Array.isArray(combo.parts) || !combo.parts.length) return null;
+    const g = new THREE.Group();
+    g.name = 'lab-held-model';
+    for (const part of combo.parts) {
+      const obj = this._instantiate(part.name);
+      obj.position.set(part.dx || 0, part.dy || 0, part.dz || 0);
+      obj.rotation.y = (Number(part.rotY) || 0) * DEG;
+      g.add(obj);
+    }
+    g.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(g);
+    const size = box.getSize(new THREE.Vector3());
+    const maxDim = Math.max(size.x, size.y, size.z, 0.03);
+    const scale = box.isEmpty() ? 1 : Math.min(1, 0.24 / maxDim);
+    const holder = new THREE.Group();
+    holder.name = 'lab-held-holder';
+    g.scale.setScalar(scale);
+    if (!box.isEmpty()) {
+      const c = box.getCenter(new THREE.Vector3());
+      g.position.set(-c.x * scale, -c.y * scale, -c.z * scale);
+    }
+    holder.add(g);
+    holder.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = false;
+      o.receiveShadow = false;
+      o.frustumCulled = false;
+    });
+    return holder;
+  }
+
+  /**
+   * 空手按 F「组装」：把准星指的仪器和附近散落的兼容仪器按 ASSEMBLY 规则就近装起来
+   * （自己装到附近 host 上；附近散件吸到自己身上；再往下一层同理）。返回描述数组。
+   */
+  assembleNearby(item) {
+    if (!item || this.placed.indexOf(item) < 0) return [];
+    const out = [];
+    const labelOf = (n) => {
+      const m = LAB_ITEMS.find((i) => i.name === n);
+      return m ? m.label : n;
+    };
+    const attach = (host, child, role) => {
+      if (!this._attachTo(host, child, role)) return false;
+      this.rebakeItem(host);
+      this.rebakeItem(child);
+      out.push(labelOf(host.name) + ' + ' + labelOf(child.name));
+      return true;
+    };
+    const pullKids = (host, depth) => {
+      if (depth > 2) return;
+      const kids = HOST_CHILDREN[host.name];
+      if (!kids) return;
+      for (const { child: cname, role } of kids) {
+        for (const p of this.placed.slice()) {
+          if (p === host || p.name !== cname || p.assembled) continue;
+          if (Math.hypot(p.x - host.x, p.z - host.z) > ASSEMBLE_RANGE) continue;
+          if (attach(host, p, role)) pullKids(p, depth + 1);
+        }
+      }
+    };
+    if (!item.assembled) {
+      const rules = ASSEMBLY[item.name];
+      if (rules) {
+        for (const rule of rules) {
+          let best = null, bestD = Infinity;
+          for (const hname of rule.hosts) {
+            for (const p of this.placed) {
+              if (p === item || p.name !== hname) continue;
+              const d = Math.hypot(p.x - item.x, p.z - item.z);
+              if (d > ASSEMBLE_RANGE || d >= bestD) continue;
+              best = p; bestD = d;
+            }
+          }
+          if (best && attach(best, item, rule.role)) break;
+        }
+      }
+    }
+    pullKids(item, 0);
+    if (item.assembled) {
+      const host = this.placed.find((p) => p.id === item.assembled.hostId);
+      if (host) pullKids(host, 0);
+    }
+    if (this.links.length) this._refreshLinks();
+    return out;
   }
 
   /**
@@ -2284,6 +2602,7 @@ export class LabScene {
         m.position.x = Math.cos(m.userData.ph + ud.t * 3) * rr;
       }
     }
+    if (this._pour) this._pour.update(dt);
     this._updateBursts(dt);
   }
 
@@ -2324,6 +2643,7 @@ export class LabScene {
       if (b.group.parent) b.group.parent.remove(b.group);
     }
     this._bursts.length = 0;
+    if (this._pour) { this._pour.dispose(); this._pour = null; }
     this.scene.remove(this.root);
     // 自建的房间几何 / 材质：按 mesh 逐个释放（克隆体与原型共享资源，单独处理）
     const seenGeo = new Set();

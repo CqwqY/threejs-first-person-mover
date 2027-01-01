@@ -1,4 +1,4 @@
-// 实验沙盒 · 准星交互（对准仪器 → 高亮 → F 操作 / G 拾取·放下）
+// 实验沙盒 · 准星交互（对准仪器 → 高亮 → E 使用 / Q 取 / F 组装·放下 / T 专注）
 // ---------------------------------------------------------------------------
 // 和搭建工具（LabBuildTool，按 B 开关）是两条互斥的路径：
 //   - 搭建模式：鼠标自由，左键放置/右键删除（LabBuildTool 管）
@@ -20,6 +20,11 @@ const MAX_DIST = 4.0;                 // 准星能瞄准的最远距离（米）
 const GRID = 0.05;                    // 放置吸附网格（与 LabBuildTool 一致）
 const CENTER = new THREE.Vector2(0, 0);
 const HOVER_COLOR = 0x35c7b8;         // 高亮自发光色（与预览青色同色系）
+// 手持模型跟随相机用的临时向量（避免每帧 new）
+const TMP_R = new THREE.Vector3();
+const TMP_U = new THREE.Vector3();
+const TMP_F = new THREE.Vector3();
+const TMP_P = new THREE.Vector3();
 
 const BURNERS = new Set(['alcohol_burner', 'bunsen_burner']);
 // F 操作的一行说明（加热器具与容器走各自分支，其余给静态说明）
@@ -29,7 +34,7 @@ const INFO = {
   iron_clamp: '铁夹：夹住试管、烧瓶或冷凝管，固定在铁架台上',
   tripod: '三脚架：垫上石棉网，给烧杯或烧瓶加热',
   wire_gauze: '石棉网：让受热均匀，防止玻璃局部过热炸裂',
-  'test_tube rack': '试管架：插放试管的架子',
+  'test_tube rack': '试管架：把试管放到架子附近会自动插进孔位（一排 5 个孔）',
   funnel_glass: '漏斗：过滤时架在锥形瓶/烧杯上，或放在铁圈上',
   separatory_funnel: '分液漏斗：分离互不相溶的液体，夹在铁架台上',
   condenser: '直形冷凝管：蒸馏时通冷水冷凝蒸气，夹在铁架台上',
@@ -42,6 +47,8 @@ const INFO = {
   crucible: '坩埚：高温灼烧固体，放在铁圈或三脚架上',
   combustion_spoon: '燃烧匙：盛放可燃物伸入集气瓶中燃烧',
   spatula: '药匙：取用固体粉末药品',
+  tweezers: '镊子：夹取块状 / 颗粒固体药品（锌粒、铁钉、铜片……）',
+  wash_bottle: '洗瓶：盛蒸馏水，冲洗内壁或定容时加水',
   volumetric_flask: '容量瓶：配制一定物质的量浓度的溶液',
 };
 
@@ -53,16 +60,20 @@ export class LabInteract {
     this.camera = camera;
     this.onToast = typeof onToast === 'function' ? onToast : () => {};
     this.onOpenChem = typeof onOpenChem === 'function' ? onOpenChem : () => {};
-    // 对准玻璃容器按 F → 打开「实验面板」（加药品 / 反应）；没挂这个回调时退回旧的化学分析面板
+    // 对准玻璃容器按 E → 打开「实验面板」（加药品 / 反应）；没挂这个回调时退回旧的化学分析面板
     this.onOpenExp = typeof onOpenExp === 'function' ? onOpenExp : null;
-    // 对准电学元件（电池盒/灯泡/开关/电阻）按 F → 打开「电学实验面板」（接线柱连导线 / 读数）
+    // 对准电学元件（电池盒/灯泡/开关/电阻）按 E → 打开「电学实验面板」（接线柱连导线 / 读数）
     this.onOpenCircuit = typeof onOpenCircuit === 'function' ? onOpenCircuit : null;
     // 对准仪器按 T / 点「专注」→ 相机移到仪器近旁环绕观察（LabFocus）
     this.onFocus = typeof onFocus === 'function' ? onFocus : null;
     this.onPickItem = typeof onPickItem === 'function' ? onPickItem : null;
     this.enabled = false;
-    this.bag = [];                        // 拾取但不在地图上的仪器：[{ name, lit }]
-    // 触屏：提示条里显示可点的「操作 / 拾取 / 放下」按钮（手机没有 F / G 键）
+    this.bag = [];                        // 旧字段（已弃用，保留空数组避免旧引用报错）
+    // 手持：最多一件「组合仪器」（取起时连整组组装件一起拿，显示在画面右下）
+    this.held = null;                     // { name, rotY, parts:[...], ... }，见 LabScene.collectAssembly
+    this._heldView = null;                // 画面里的手持模型（挂在 scene 上，每帧跟随相机）
+    this._heldSwayT = 0;                  // 手持晃动相位
+    // 触屏：提示条里显示可点的「使用 / 取 / 组装」按钮（手机没有 Q / E / F 键）
     this._coarse = isCoarsePointer();
     this._ray = new THREE.Raycaster();
     this._ray.far = MAX_DIST;
@@ -119,10 +130,13 @@ export class LabInteract {
   // 每帧
   // ---------------------------------------------------------------------
   update(dt = 0.016) {
+    const lab = this.lab;
+    // 手持模型只在正常准星模式下显示（搭建模式 / 专注视角 / 面板里不显示）
+    if (this._heldView) this._heldView.visible = !!this.enabled && !!lab && !!lab.root;
     if (!this.enabled) return;
     this._t += dt;
-    const lab = this.lab;
     if (!lab || !lab.root) { this._setHover(null); this._showHint(''); return; }
+    if (this._heldView) this._updateHeldView(dt);
 
     // 火焰抖动（点着的酒精灯/本生灯）
     for (const p of lab.placed) {
@@ -136,33 +150,28 @@ export class LabInteract {
     this._setHover(item);
     if (item) this._tickHighlight();
 
-    // 没瞄到仪器、背包里又有东西 → 看准星是不是对着桌面（可以放下）
-    let placeAt = null;
-    if (!item && this.bag.length) placeAt = this._surfacePoint();
-
+    const held = this.held;
     if (item) {
       const label = this._esc(this._label(item.name));
       this._showHint(
         '<b>' + label + '</b>' +
         (this._coarse
-          ? this._hintBtn('use', '操作') + this._hintBtn('focus', '专注') + this._hintBtn('pick', '拾取')
-          : '<span class="lab-use-k"><kbd>F</kbd> 操作</span>' +
+          ? this._hintBtn('use', '使用') + this._hintBtn('focus', '专注') +
+            (held ? this._hintBtn('assemble', '组装', 'is-primary') : this._hintBtn('pick', '取'))
+          : '<span class="lab-use-k"><kbd>E</kbd> 使用</span>' +
             '<span class="lab-use-k"><kbd>T</kbd> 专注</span>' +
-            '<span class="lab-use-k"><kbd>G</kbd> 拾取</span>') +
-        (this.bag.length ? '<span class="lab-use-bag">背包 ' + this.bag.length + '</span>' : '')
+            (held ? '<span class="lab-use-k"><kbd>F</kbd> 组装</span>' : '<span class="lab-use-k"><kbd>Q</kbd> 取</span>')) +
+        (held ? '<span class="lab-use-bag">手持 ' + this._esc(this._label(held.name)) + '</span>' : '')
       );
-    } else if (placeAt) {
-      const last = this.bag[this.bag.length - 1];
-      const label = this._esc(this._label(last.name));
+    } else if (held) {
+      const label = this._esc(this._label(held.name));
+      const n = held.parts ? held.parts.length : 1;
       this._showHint(
+        '<span class="lab-use-bag">手持「' + label + '」' + (n > 1 ? '（组合 ' + n + ' 件）' : '') + '</span>' +
         (this._coarse
-          ? this._hintBtn('drop', '放下「' + label + '」', 'is-primary')
-          : '<span class="lab-use-k"><kbd>G</kbd> 放下「' + label + '」</span>') +
-        '<span class="lab-use-bag">背包 ' + this.bag.length + '</span>'
+          ? this._hintBtn('assemble', '组装 / 放下', 'is-primary')
+          : '<span class="lab-use-k"><kbd>F</kbd> 组装 / 放下</span>')
       );
-    } else if (this.bag.length) {
-      this._showHint('<span class="lab-use-bag">背包 ' + this.bag.length + ' 件 · ' +
-        (this._coarse ? '对准桌面点「放下」' : '对准桌面按 G 放下') + '</span>');
     } else {
       this._showHint('');
     }
@@ -269,11 +278,14 @@ export class LabInteract {
   }
 
   // ---------------------------------------------------------------------
-  // 操作 / 拾取
+  // 使用（E）/ 取（Q）/ 组装（F）/ 手持（显示在画面里）
+  // ---------------------------------------------------------------------
+  // ---------------------------------------------------------------------
+  // 操作（E）/ 取（Q）/ 组装（F，由 Game 统一互动键分派）/ 专注（T）
   // ---------------------------------------------------------------------
   _handleKey(ev) {
     if (!this.enabled) return;
-    if (ev.code !== 'KeyG' && ev.code !== 'KeyT') return;
+    if (ev.code !== 'KeyQ' && ev.code !== 'KeyE' && ev.code !== 'KeyT') return;
     if (ev.repeat) return;
     if (isEditableTarget(ev.target)) return;
     ev.preventDefault();
@@ -281,7 +293,8 @@ export class LabInteract {
       if (this._hover && this.onFocus) this.onFocus(this._hover);
       return;
     }
-    this.pickOrPlace();
+    if (ev.code === 'KeyE') { this.activate(); return; }
+    this.pickUp();
   }
 
   /** 触屏「专注」按钮 / 对外入口 */
@@ -289,59 +302,143 @@ export class LabInteract {
     if (this.enabled && this._hover && this.onFocus) this.onFocus(this._hover);
   }
 
-  /** 拾取 / 放下（G 键与触屏按钮共用） */
-  pickOrPlace() {
+  /** Q 取：把准星指的仪器（连同组装在上面的整组部件）取到手里；最多只能拿一件 */
+  pickUp() {
     if (!this.enabled) return;
+    if (this.held) {
+      this.onToast('手里已有「' + this._label(this.held.name) + '」，按 F 先放下 / 组装才能再取');
+      return;
+    }
     const hover = this._hover;
-    if (hover) {
-      // 容器里的药品随仪器一起进背包（放下时还原），不然一拿起来内容物就没了
-      const entry = {
-        name: hover.name, lit: !!hover.lit,
-        contents: Array.isArray(hover.contents) ? hover.contents.map((c) => ({ ...c })) : [],
-      };
-      if (hover.flame) this._removeFlame(hover);
-      const label = this._label(hover.name);
-      const id = hover.id;
-      this.lab.removeItem(hover.id);
-      // 先清悬停引用再入包：removeItem 之后这件的 object 已经摘出场景树，
-      // 不换引用的话下一帧高亮还挂在一件已删除的物品上
-      this._hover = null;
-      this._swaps.length = 0;
-      this.bag.push(entry);
-      if (this.onPickItem) this.onPickItem(hover, id);
-      this.onToast('已拾取：' + label + '（背包 ' + this.bag.length + ' 件）');
+    if (!hover) {
+      this.onToast('先用准星对准一件仪器，再按 Q 取');
       return;
     }
-    if (!this.bag.length) {
-      this.onToast('先用准星对准一件仪器再按 G 拾取');
+    const combo = typeof this.lab.collectAssembly === 'function' ? this.lab.collectAssembly(hover) : null;
+    if (!combo || !combo.parts || !combo.parts.length) {
+      this.onToast('取起失败：无法打包这件仪器');
       return;
     }
-    const p = this._surfacePoint();
-    if (!p) {
-      this.onToast('准星对准实验桌，再按 G 放下');
+    // 先摘子件再摘根件（避免拆根时把子件放回桌面）
+    for (let i = combo.parts.length - 1; i >= 0; i--) this.lab.removeItem(combo.parts[i].id);
+    this._unhighlight();
+    this._swaps.length = 0;
+    this._hover = null;
+    this.held = combo;
+    this._buildHeldView();
+    if (this.onPickItem) this.onPickItem(hover, hover.id);
+    const n = combo.parts.length;
+    this.onToast('已取起：' + this._label(combo.name) + (n > 1 ? '（组合仪器 ' + n + ' 件）' : '') + ' · 按 F 组装 / 放下');
+  }
+
+  /** F 组装键（Game 统一互动键分派进来）：手里有东西 → 放到准星处（兼容仪器上自动吸附组装）；空手 → 就近组装准星指的仪器 */
+  assembleKey() {
+    if (!this.enabled) return;
+    if (this.held) { this.placeHeld(); return; }
+    const hover = this._hover;
+    if (!hover) {
+      this.onToast('按 Q 取起仪器后按 F 组装 / 放下；或对准一台仪器按 F 就近组装');
       return;
     }
-    const entry = this.bag[this.bag.length - 1];
-    const item = this.lab.placeItem(entry.name, p.x, p.z, 0);
-    if (!item) {
-      this.onToast('放置失败：' + this._label(entry.name));
+    const added = typeof this.lab.assembleNearby === 'function' ? this.lab.assembleNearby(hover) : [];
+    if (added && added.length) {
+      this.onToast('已组装：' + added.join('、'));
+    } else {
+      this.onToast('附近没有可以组装到「' + this._label(hover.name) + '」上的仪器');
+    }
+  }
+
+  /** 放出手持仪器：对准仪器 → 以它为中心吸附/让位；对准桌面 → 落在桌上 */
+  placeHeld() {
+    const combo = this.held;
+    if (!combo) return;
+    let x = null, z = null;
+    if (this._hover) {
+      x = this._hover.x; z = this._hover.z;
+    } else {
+      const p = this._surfacePoint();
+      if (p) { x = p.x; z = p.z; }
+    }
+    if (x == null) {
+      this.onToast('准星对准桌面或兼容仪器，再按 F 组装 / 放下');
       return;
     }
-    this.bag.pop();
-    if (entry.lit && BURNERS.has(entry.name)) this._setFlame(item, true);
-    if (entry.contents && entry.contents.length) this.lab.restoreContents(item, entry.contents);
-    this.onToast('已放下：' + this._label(entry.name) + '（背包剩余 ' + this.bag.length + ' 件）');
+    const res = typeof this.lab.restoreCombo === 'function' ? this.lab.restoreCombo(combo, x, z, combo.rotY || 0) : null;
+    if (!res || !res.ok) {
+      this.onToast('放不下：' + ((res && res.reason) || '这里太挤了'));
+      return;
+    }
+    // 还原点燃状态（不重复弹点燃提示）
+    for (let i = 0; i < res.items.length; i++) {
+      const part = combo.parts[i];
+      const it = res.items[i];
+      if (part && part.lit && it && BURNERS.has(it.name)) this._setFlame(it, true, true);
+    }
+    this._disposeHeldView();
+    this.held = null;
+    const n = combo.parts.length;
+    this.onToast((n > 1 ? '已组装放置：' : '已放置：') + this._label(combo.name) + (n > 1 ? '（' + n + ' 件）' : ''));
+  }
+
+  // ---- 手持模型（显示在画面右下角，跟随相机轻微晃动） ----
+  _buildHeldView() {
+    this._disposeHeldView();
+    if (!this.held || !this.lab || !this.lab.scene) return;
+    if (typeof this.lab.buildHeldModel !== 'function') return;
+    let g = null;
+    try {
+      g = this.lab.buildHeldModel(this.held);
+    } catch (e) {
+      console.warn('[LabInteract] 手持模型构建失败:', e);
+    }
+    if (!g) return;
+    this._heldView = g;
+    this._heldSwayT = 0;
+    this.lab.scene.add(g);
+    this._updateHeldView(0);
+  }
+
+  _updateHeldView(dt) {
+    const g = this._heldView;
+    if (!g) return;
+    this._heldSwayT += dt || 0;
+    const cam = this.camera;
+    cam.updateMatrixWorld();
+    const e = cam.matrixWorld.elements;
+    const t = this._heldSwayT;
+    TMP_R.set(e[0], e[1], e[2]).normalize();
+    TMP_U.set(e[4], e[5], e[6]).normalize();
+    TMP_F.set(-e[8], -e[9], -e[10]).normalize();
+    TMP_P.set(e[12], e[13], e[14]);
+    // 右下角手持位：略低于视线中心，不挡准星；走动/呼吸带一点晃动
+    const bob = Math.sin(t * 1.7) * 0.006;
+    const sway = Math.sin(t * 0.9) * 0.004;
+    TMP_P.addScaledVector(TMP_F, 0.52)
+      .addScaledVector(TMP_R, 0.24 + sway)
+      .addScaledVector(TMP_U, -0.16 + bob);
+    g.position.copy(TMP_P);
+    g.quaternion.copy(cam.quaternion);
+    g.rotateZ(Math.sin(t * 1.3) * 0.03);
+    g.rotateX(Math.sin(t * 1.1 + 0.6) * 0.025);
+  }
+
+  _disposeHeldView() {
+    const g = this._heldView;
+    if (!g) return;
+    if (g.parent) g.parent.remove(g);
+    // 克隆体与原型共享几何/材质，只摘下来不 dispose（资源随 LabScene 统一释放）
+    this._heldView = null;
   }
 
   // ---------------------------------------------------------------------
   // 火焰（酒精灯 / 本生灯）
   // ---------------------------------------------------------------------
-  _setFlame(item, on) {
+  _setFlame(item, on, silent) {
     const label = this._label(item.name);
     if (!on) {
       this._removeFlame(item);
       item.lit = false;
-      this.onToast(label + '已熄灭');
+      if (!silent) this.onToast(label + '已熄灭');
       return;
     }
     if (item.flame) { item.lit = true; return; }
@@ -368,7 +465,7 @@ export class LabInteract {
     item.object.add(g);
     item.flame = g;
     item.lit = true;
-    this.onToast(label + '已点燃（再按 F 熄灭）');
+    if (!silent) this.onToast(label + '已点燃（再按 E 熄灭）');
   }
 
   _removeFlame(item) {
@@ -407,7 +504,7 @@ export class LabInteract {
     el.style.display = html ? 'flex' : 'none';
   }
 
-  /** 触屏提示条按钮点击：操作 / 拾取 / 放下 */
+  /** 触屏提示条按钮点击：使用 / 专注 / 取 / 组装 / 放下 */
   _onHintClick(ev) {
     const t = ev.target;
     const btn = t && t.closest ? t.closest('[data-lab-act]') : null;
@@ -417,7 +514,9 @@ export class LabInteract {
     const act = btn.dataset.labAct;
     if (act === 'use') this.activate();
     else if (act === 'focus') this.focusHover();
-    else if (act === 'pick' || act === 'drop') this.pickOrPlace();
+    else if (act === 'pick') this.pickUp();
+    else if (act === 'assemble') this.assembleKey();
+    else if (act === 'drop') this.placeHeld();
   }
 
   _esc(s) {
@@ -430,6 +529,8 @@ export class LabInteract {
     this._unhighlight();
     if (this._hint) { this._hint.remove(); this._hint = null; }
     this._hover = null;
+    this._disposeHeldView();
+    this.held = null;
     this.bag.length = 0;
     this.lab = null;
   }
