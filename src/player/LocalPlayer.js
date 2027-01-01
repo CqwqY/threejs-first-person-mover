@@ -11,6 +11,20 @@ function wrapPi(a) {
   return v - Math.PI;
 }
 
+// 空输入：所有移动/跳跃查询都返回「没按」。给 movementLocked 时喂给 PlayerPhysics，
+// 这样重力、地面检测、碰撞照常跑，只是玩家推不动自己（实验沙盒搭建模式用）。
+const NULL_INPUT = {
+  forwarded: () => false,
+  backwarded: () => false,
+  strafeRight: () => false,
+  strafeLeft: () => false,
+  isDown: () => false,
+  sprinting: () => false,
+  consumeJump: () => false,
+  joyX: 0,
+  joyY: 0,
+};
+
 export class LocalPlayer {
   // camera：渲染相机；input：输入实例；state：本玩家的 PlayerState 实例（来自 PlayerManager）
   // colliders：世界空间碰撞体数组 [{cx,cy,cz,hx,hy,hz}]，参与物理碰撞。
@@ -19,6 +33,8 @@ export class LocalPlayer {
     this.input = input;
     this.state = state; // 读写这个 state，便于网络同步
     this.colliders = colliders || [];
+    // 移动锁定：true 时物理读空输入（见 update 里的说明）。默认 false，由外部模式按需开关。
+    this.movementLocked = false;
 
     // 相机旋转顺序固定为 YXZ：先绕 Y（yaw）水平转向，再绕 X（pitch）俯仰，避免万向锁混乱
     this.camera.rotation.order = 'YXZ';
@@ -127,7 +143,9 @@ export class LocalPlayer {
     else { this._vehSpeed = 0; this._vehSteer = 0; }
 
     // ---- 2. 驱动物理：把 yaw、state 与世界碰撞体一并传入，物理直接写 state 的 x/y/z/onGround ----
-    this.physics.update(dt, this.input, this.state.yaw, this.state, this.colliders);
+    // 移动锁定（实验沙盒搭建模式等）：传「空输入」给物理，重力与碰撞照常跑，只是读不到任何按键。
+    // 不能用「跳过 update」实现——那会让玩家悬空、碰撞体失效，退出搭建模式瞬间掉出地图。
+    this.physics.update(dt, this.movementLocked ? NULL_INPUT : this.input, this.state.yaw, this.state, this.colliders);
 
     // ---- 3. 同步相机位置与旋转（从 state 读取） ----
     // 水平朝向用 viewYaw（缓动跟上的车头 + 自由视角偏移）：骑车时能左右转头看而不影响行驶方向。

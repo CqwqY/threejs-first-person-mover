@@ -1,0 +1,258 @@
+/* 实验沙盒 · 数据面板样式。所有类名前缀 lab-，避免污染游戏原有 UI。 */
+.lab-panel {
+  position: fixed;
+  top: 0; right: 0;
+  width: 380px;
+  height: 100vh;
+  background: #1a1d23;
+  color: #e4e6eb;
+  font: 13px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+  border-left: 1px solid #2c313b;
+  box-shadow: -8px 0 28px rgba(0, 0, 0, 0.45);
+  z-index: 9100;
+  display: flex;
+  flex-direction: column;
+  transform: translateX(100%);
+  transition: transform 0.25s ease;
+  overflow: hidden;
+}
+.lab-panel.is-open { transform: translateX(0); }
+
+.lab-panel[data-lab-theme="light"] {
+  background: #f7f8fa;
+  color: #1f2329;
+  border-left-color: #dde1e7;
+}
+.lab-panel[data-lab-theme="light"] .lab-card { background: #fff; border-color: #e3e7ec; }
+.lab-panel[data-lab-theme="light"] .lab-muted { color: #6b7280; }
+.lab-panel[data-lab-theme="light"] .lab-input,
+.lab-panel[data-lab-theme="light"] .lab-select { background: #fff; color: #1f2329; border-color: #d5dae1; }
+
+/* 头部 */
+.lab-head {
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid #2c313b;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+}
+.lab-head h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: 0.3px; }
+.lab-close {
+  width: 26px; height: 26px;
+  border: none; background: transparent; color: #9aa0ab;
+  font-size: 18px; line-height: 1; cursor: pointer; border-radius: 6px;
+}
+.lab-close:hover { background: #2b303b; color: #e4e6eb; }
+
+/* 标签页 */
+.lab-tabs { display: flex; gap: 2px; padding: 8px 12px 0; border-bottom: 1px solid #2c313b; flex: none; }
+.lab-tab {
+  padding: 6px 10px; border: none; background: transparent; color: #9aa0ab;
+  font-size: 12px; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px;
+}
+.lab-tab:hover { color: #c8ccd4; }
+.lab-tab.is-active { color: #4fd1c5; border-bottom-color: #4fd1c5; }
+
+/* 滚动主体 */
+.lab-body { flex: 1; overflow-y: auto; padding: 12px 16px 20px; }
+.lab-body::-webkit-scrollbar { width: 8px; }
+.lab-body::-webkit-scrollbar-track { background: transparent; }
+.lab-body::-webkit-scrollbar-thumb { background: #3a4150; border-radius: 4px; }
+.lab-body::-webkit-scrollbar-thumb:hover { background: #4a5364; }
+
+/* 卡片 */
+.lab-card {
+  background: #242832;
+  border: 1px solid #303642;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+.lab-card--grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; background: transparent; border: none; padding: 0; }
+.lab-muted { color: #9aa0ab; font-size: 12px; }
+.lab-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+/* 输入 */
+.lab-input, .lab-select {
+  width: 100%;
+  box-sizing: border-box;
+  background: #1f232b;
+  color: #e4e6eb;
+  border: 1px solid #3a4150;
+  border-radius: 6px;
+  padding: 7px 10px;
+  font-size: 13px;
+  font-family: inherit;
+}
+.lab-input:focus, .lab-select:focus { outline: none; border-color: #4fd1c5; }
+.lab-input::placeholder { color: #6b7280; }
+.lab-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.lab-row .lab-input { flex: 1; }
+.lab-label { font-size: 12px; color: #9aa0ab; margin-bottom: 4px; display: block; }
+.lab-field { margin-bottom: 10px; }
+.lab-field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+/* 按钮 */
+.lab-btn {
+  padding: 7px 14px;
+  background: #2b303b;
+  color: #e4e6eb;
+  border: 1px solid #3a4150;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.lab-btn:hover { background: #343b48; border-color: #5a6478; }
+.lab-btn--primary { background: #1f6f66; border-color: #4fd1c5; color: #fff; }
+.lab-btn--primary:hover { background: #26857a; }
+.lab-btn--sm { padding: 4px 8px; font-size: 12px; }
+
+/* 徽章 */
+.lab-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+}
+.lab-badge--feasible { background: #2f9e6e; }
+.lab-badge--slow { background: #d98324; }
+.lab-badge--impossible { background: #c0392b; }
+.lab-badge--equilibrium { background: #2d7dd2; }
+.lab-badge--unknown { background: #6b7280; }
+.lab-badge__dot { width: 7px; height: 7px; border-radius: 50%; background: rgba(255, 255, 255, 0.85); }
+
+/* 方程式 */
+.lab-eq {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  color: #e4e6eb;
+  word-break: break-all;
+  line-height: 1.6;
+}
+.lab-eq .coef { color: #4fd1c5; }
+
+/* 热力学卡片 */
+.lab-th {
+  background: #242832;
+  border: 1px solid #303642;
+  border-radius: 8px;
+  padding: 9px 10px;
+}
+.lab-th__k { font-size: 11px; color: #9aa0ab; letter-spacing: 0.4px; }
+.lab-th__v { font-size: 16px; font-weight: 600; margin: 2px 0; font-family: ui-monospace, monospace; }
+.lab-th__u { font-size: 11px; color: #9aa0ab; }
+.lab-th__n { font-size: 11px; color: #6b7280; margin-top: 3px; line-height: 1.4; }
+
+/* 现象列表 */
+.lab-phen { list-style: none; margin: 0; padding: 0; }
+.lab-phen li { position: relative; padding-left: 16px; margin-bottom: 5px; font-size: 13px; }
+.lab-phen li::before {
+  content: "";
+  position: absolute; left: 2px; top: 7px;
+  width: 6px; height: 6px; border-radius: 50%; background: #4fd1c5;
+}
+
+/* 推导步骤 */
+.lab-steps { margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.lab-steps li {
+  counter-increment: step;
+  position: relative;
+  padding: 4px 0 4px 26px;
+  font-size: 12.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #c8ccd4;
+  border-left: 2px solid #303642;
+  margin-left: 8px;
+}
+.lab-steps li::before {
+  content: counter(step);
+  position: absolute; left: -9px; top: 4px;
+  width: 16px; height: 16px; line-height: 16px;
+  background: #2b303b; color: #9aa0ab;
+  border-radius: 50%; text-align: center; font-size: 10px;
+}
+.lab-steps li:first-child { border-left-color: #4fd1c5; }
+
+/* 结果数值 */
+.lab-res { display: flex; flex-direction: column; gap: 6px; }
+.lab-res__row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.lab-res__k { color: #9aa0ab; font-size: 12px; }
+.lab-res__v { font-size: 19px; font-weight: 600; font-family: ui-monospace, monospace; color: #4fd1c5; }
+.lab-res__u { color: #9aa0ab; font-size: 12px; margin-left: 4px; }
+
+/* 表格 */
+.lab-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.lab-table th, .lab-table td { padding: 5px 6px; text-align: right; border-bottom: 1px solid #303642; }
+.lab-table th { color: #9aa0ab; font-weight: 500; font-size: 11px; }
+.lab-table td:first-child, .lab-table th:first-child { text-align: left; }
+.lab-table td { font-family: ui-monospace, monospace; color: #c8ccd4; }
+
+/* 警告 */
+.lab-warn {
+  background: rgba(192, 57, 43, 0.14);
+  border: 1px solid rgba(192, 57, 43, 0.5);
+  color: #f0a8a0;
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 12.5px;
+  margin-bottom: 10px;
+}
+.lab-ok {
+  background: rgba(47, 158, 110, 0.12);
+  border: 1px solid rgba(47, 158, 110, 0.45);
+  color: #8fd8b8;
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 12.5px;
+  margin-bottom: 10px;
+}
+
+/* 公式列表 */
+.lab-formula-list { display: flex; flex-direction: column; gap: 4px; }
+.lab-formula-item {
+  text-align: left;
+  background: #242832;
+  border: 1px solid #303642;
+  border-radius: 6px;
+  padding: 7px 10px;
+  cursor: pointer;
+  color: inherit;
+  font-family: inherit;
+}
+.lab-formula-item:hover { border-color: #5a6478; }
+.lab-formula-item.is-active { border-color: #4fd1c5; background: #223534; }
+.lab-formula-item__n { font-size: 12.5px; color: #e4e6eb; }
+.lab-formula-item__f { font-size: 11.5px; color: #9aa0ab; font-family: ui-monospace, monospace; margin-top: 2px; }
+
+/* 折叠区 */
+.lab-fold { border-top: 1px solid #303642; margin-top: 10px; padding-top: 8px; }
+.lab-fold summary { cursor: pointer; color: #9aa0ab; font-size: 12px; list-style: none; }
+.lab-fold summary::-webkit-details-marker { display: none; }
+.lab-fold summary::before { content: "+ "; }
+.lab-fold[open] summary::before { content: "- "; }
+.lab-fold__body { padding-top: 8px; }
+
+/* 可算提示 */
+.lab-derive { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.lab-derive button {
+  background: #223534; border: 1px solid #2f6b64; color: #8fd8b8;
+  border-radius: 999px; padding: 3px 9px; font-size: 11.5px; cursor: pointer;
+}
+.lab-derive button:hover { background: #2a4a46; }
+
+/* SVG 电路图 */
+.lab-svg { width: 100%; height: 92px; display: block; }
+.lab-svg .wire { stroke: #9aa0ab; stroke-width: 1.5; fill: none; }
+.lab-svg .battery { stroke: #4fd1c5; stroke-width: 2; }
+.lab-svg .resistor { stroke: #d98324; stroke-width: 1.5; fill: none; }
+.lab-svg .arrow { fill: #4fd1c5; }
+.lab-svg text { fill: #c8ccd4; font-size: 10px; font-family: ui-monospace, monospace; }

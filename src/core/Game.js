@@ -44,6 +44,10 @@ import { defaultBoundary, normalizeBoundary, boundaryWallSpecs, BOUNDARY_THICKNE
 import { defaultTrack, normalizeTrack, gateSpecs, isTrackRunnable, startPose, inGate, nextGateIndex } from '../world/Track.js';
 import { buildTrackPath, buildTrackCollision } from '../world/TrackViz.js';
 import { SprintGame, sprintBestKey } from '../world/SprintGame.js';
+import { LabScene } from '../lab/LabScene.js';
+import { LabBuildTool } from '../lab/LabBuildTool.js';
+import { LabPanels } from '../lab/ui/index.js';
+import '../lab/ui/lab-ui.css';
 import { bakeTriMesh } from '../world/collision/trimesh.js';
 import { buildArena } from '../world/CombatArena.js';
 import { buildGrappleArena } from '../world/GrappleArena.js';
@@ -98,6 +102,10 @@ async function _fetchRemoteScene(game, scene, roots, target) {
     game._applyTrack(data.track);       // 赛道（校园狂飙）：没有该字段时保持默认演示赛道
     game._applyMapGround(!!data.noFloor); // 自带地板的地图（教室）隐藏默认大地面
     game._setupGala(data);                // 跨年晚会：场景里的告示牌决定舞台位置
+    // 实验沙盒：lab 地图没有 glb（placed 为空），房间与桌台必须由程序化场景补建，
+    // 否则 ?map=lab 直达会落进空场景（没有地板、没有桌台）。
+    await game._setupLab(game._mapId || '');
+    if (game._mapId === 'lab' && game._lab) game._applyBoundary(game._lab.getBounds());
     if (game.localState) game.localState.map = game._mapId || ''; // 直达 ?map= 时快照也要带地图 id
     if (game.playerManager) game.playerManager._localMap = game._mapId || '';
     // 场景重建了：旧的四时段烘焙阴影图过期（新建筑不在图里），标记失效稍后自动重焙
@@ -469,8 +477,14 @@ export class Game {
       .then(() => {
         if (!this._mapId || !this.boundary) return;
         if (this._tpParam) return; // 调试传送优先
-        const b = this.boundary;
-        this._teleportLocal((b.minX + b.maxX) / 2, 0, (b.minZ + b.maxZ) / 2);
+        if (this._mapId === 'lab' && this._lab) {
+          // 实验室：门内出生点（边界中心正好是中央岛台，落中心会站上/卡进桌台）
+          const sp = this._lab.getSpawnPoint();
+          this._teleportLocal(sp.x, sp.y, sp.z);
+        } else {
+          const b = this.boundary;
+          this._teleportLocal((b.minX + b.maxX) / 2, 0, (b.minZ + b.maxZ) / 2);
+        }
         this._spawn = { x: this.localState.x, y: 0, z: this.localState.z, yaw: this.localState.yaw }; // 重生也用这里
       })
       .then(() => { if (this.mapIndex && this.mapIndex.invalidateBake) this.mapIndex.invalidateBake(); }) // GLB 异步加载完 → 重烘焙俯瞰图（只一次）
@@ -698,6 +712,12 @@ export class Game {
     this._raceHudLast = '';
     // 400 米冲刺：操场跑道上的跨栏计时赛（见 world/SprintGame.js）；null = 还没建过（首次开局时懒建）
     this._sprint = null;
+    // 实验沙盒：独立 lab 地图的程序化场景 + 自由搭建工具（见 lab/LabScene.js、lab/LabBuildTool.js）
+    // null = 还没进过实验室；进图时懒建，切走地图时销毁
+    this._lab = null;
+    this._labTool = null;
+    this._labPanels = null;
+    this._labLockedByTool = false; // 搭建工具是否正握着 movementLocked（只清自己加的那层锁）
     this._vehPool = null;
     // 车速表（骑电动车时才显示）：元素与「上次写进 DOM 的读数」缓存
     this._spdHud = null;
@@ -1289,6 +1309,14 @@ export class Game {
         return;
       }
       this.mapIndex.toggle();
+    });
+
+    // 实验沙盒：B 键开关搭建工具（只在实验室地图内响应，见 _toggleLabTool）
+    window.addEventListener('keydown', (e) => {
+      if (e.code !== 'KeyB') return;
+      if (isEditableTarget(document.activeElement)) return;
+      if (e.repeat) return;
+      this._toggleLabTool();
     });
 
     // 大足球 / 滑索：电脑端都已并入统一互动键 Config.INTERACT_KEY（见 _interactKey 分派），
@@ -2448,7 +2476,7 @@ export class Game {
     this._classroomBar.style.display = '';
   }
   _MAP_ENTRIES() {
-    return { '教室': 'classroom', '操场': 'playground' };
+    return { '教室': 'classroom', '操场': 'playground', '实验室': 'lab' };
   }
   // mapId：'' = 主地图；其它 = 命名地图（规则同服务端：小写字母数字/下划线/连字符，≤32）
   async _switchMap(mapId) {
@@ -2492,6 +2520,11 @@ export class Game {
       // 教室这类「自带地板」的地图：隐藏默认大地面（roots[0] = 地面），切回主地图时恢复
       this._applyMapGround(!!data.noFloor);
       this._setupGala(data);   // 跨年晚会：新地图里的告示牌决定舞台位置（没有告示牌 = 该图没有晚会）
+      // 实验沙盒：lab 地图没有 glb，房间与桌台全部程序化生成，必须在传送之前建好
+      await this._setupLab(id);
+      // ⚠ 房间边界由程序化场景决定（data/scenes/lab.json 没有 boundary 字段）：
+      //   必须在默认大边界之后覆盖，否则玩家能穿墙走出房间（每秒下落，看起来像掉进虚空）。
+      if (id === 'lab' && this._lab) this._applyBoundary(this._lab.getBounds());
       if (this.localPlayer) this.localPlayer.markCollidersDirty();
       // 场景重建了：旧的四时段烘焙阴影图过期（新建筑不在图里），标记失效稍后自动重焙
       this._bakedReady = false;
@@ -2502,11 +2535,18 @@ export class Game {
       if (this.playerManager && typeof this.playerManager.pruneOtherMaps === 'function') {
         this.playerManager.pruneOtherMaps(id);
       }
-      // 传送到地图边界中心（没有边界就回原点）
-      const b = this.boundary;
-      const cx = b ? (b.minX + b.maxX) / 2 : 0;
-      const cz = b ? (b.minZ + b.maxZ) / 2 : 0;
-      this._teleportLocal(cx, 0, cz);
+      // 传送到地图出生点：实验室用场景自带的门内出生点（边界中心正好是 3m 宽的中央岛台，
+      // 直接把玩家放到 (0,0) 会站上/卡进桌台），其余地图继续用边界中心（没有边界就回原点）
+      let tx = 0, ty = 0, tz = 0;
+      if (id === 'lab' && this._lab) {
+        const sp = this._lab.getSpawnPoint();
+        tx = sp.x; ty = sp.y; tz = sp.z;
+      } else {
+        const b = this.boundary;
+        tx = b ? (b.minX + b.maxX) / 2 : 0;
+        tz = b ? (b.minZ + b.maxZ) / 2 : 0;
+      }
+      this._teleportLocal(tx, ty, tz);
       this._toast(id ? ('已进入地图「' + id + '」') : '已返回主地图');
       // 切换后按钮文案要变（非主地图 → 「返回」），通知顶栏刷新
       if (this._onMapChanged) this._onMapChanged(id);
@@ -2518,6 +2558,81 @@ export class Game {
     } finally {
       this._mapSwitching = false;
     }
+  }
+
+  // 实验沙盒：进 lab 地图时建程序化房间与桌台，切走时销毁。
+  // 房间不是 glb（服务器 data/scenes/lab.json 的 placed 是空的），所以必须在这里补建，
+  // 否则玩家会落进一片空白且脚下没有地面。
+  async _setupLab(mapId) {
+    if (mapId !== 'lab') {
+      this._disposeLab();
+      return;
+    }
+    if (this._lab) return;    // 已经建过（同一张图重复进入）
+    this._toast('正在搭建实验室…');
+    this._lab = new LabScene({ scene: this.scene });
+    await this._lab.build();
+    const spawn = this._lab.getSpawnPoint();
+    if (spawn) this._teleportLocal(spawn.x, spawn.y, spawn.z);
+    this._labTool = new LabBuildTool({
+      labScene: this._lab,
+      camera: this.camera,
+      domElement: this.renderer.domElement,
+      onPlace: (it) => this._toast('已放置：' + it.name),
+      onRemove: (it) => this._toast('已移除：' + it.name),
+    });
+    // 数据面板：化学 / 物理 / 电路三个标签，进实验室时挂上
+    this._labPanels = new LabPanels().mount();
+    this._toast('实验室已就绪，按 B 打开搭建工具');
+  }
+
+  _disposeLab() {
+    if (this._labTool) {
+      this._labTool.dispose();
+      this._labTool = null;
+    }
+    if (this._lab) {
+      this._lab.dispose();
+      this._lab = null;
+    }
+    if (this._labPanels) {
+      this._labPanels.unmount();
+      this._labPanels = null;
+    }
+    // 锁定必须在这里解除：否则退出实验室后玩家永远走不动，且没有任何报错（只清自己加的那层锁）
+    if (this._labLockedByTool && this.localPlayer) this.localPlayer.movementLocked = false;
+    this._labLockedByTool = false;
+    // 指针锁标志同样要清：否则离开实验室后点击画布永远进不了指针锁（视角转不动）
+    window.__BUILD_TOOL_ACTIVE__ = false;
+  }
+
+  // 搭建工具开关的统一出口：同步 Input 的指针锁开关 + 玩家移动锁 + toast。
+  // 不能只依赖主循环里的 `movementLocked = isActive()`：Input.setCanvas 的点击回调是事件驱动的，
+  // 而 __BUILD_TOOL_ACTIVE__ 由这里同步置位（否则指针锁吞掉光标，草图面板点不到）。
+  _setLabToolActive(on, silent) {
+    if (!this._labTool) return;
+    this._labTool.setActive(!!on);
+    const active = this._labTool.isActive();
+    window.__BUILD_TOOL_ACTIVE__ = active;
+    if (this.localPlayer) this.localPlayer.movementLocked = active;
+    this._labLockedByTool = active;
+    if (silent) return;
+    this._toast(active ? '搭建工具已开启：左键放置，右键删除，R 旋转' : '搭建工具已关闭');
+  }
+
+  // 从模式面板进实验室：切图 + 开启搭建工具 + 打开数据面板
+  _enterLab() {
+    if (this._mapId === 'lab') { this._toast('已经在实验室里了'); return; }
+    this._switchMap('lab').then((ok) => {
+      if (!ok || !this._labTool) return;
+      this._setLabToolActive(true);
+    });
+  }
+
+  // 搭建工具开关（B 键）。只有进过实验室才响应。
+  _toggleLabTool() {
+    if (!this._labTool) { this._toast('先进入实验室（顶栏地图按钮）'); return; }
+    this._setLabToolActive(!this._labTool.isActive());
   }
 
   // 一天比例（0~1）的最短弧线性插值：处理跨零点（0.95→0.05 应走 +0.1 而非 -0.9）
@@ -7710,6 +7825,31 @@ export class Game {
         c.appendChild(n); c.appendChild(d); c.appendChild(row);
         grid.appendChild(c);
       }
+      // 实验沙盒：独立实验室地图 + 自由搭建仪器 + 化学/物理引擎实时计算
+      {
+        const c = document.createElement('div');
+        c.className = 'hz-card hz-card--img';
+        const img = document.createElement('img');
+        img.className = 'hz-card__img';
+        img.alt = '';
+        img.decoding = 'async';
+        img.src = '/modes/lab.jpg';
+        c.appendChild(img);
+        const n = document.createElement('h3');
+        n.textContent = '实验沙盒';
+        const d = document.createElement('p');
+        d.textContent = '独立实验室里自由搭建仪器：B 键开关搭建工具，左键放置、右键删除、R 旋转。化学方程式实时配平并判定能否反应（热力学 + 电极电势），物理公式逐步推导，电路自动求解。所有结论都由公式算出，不是查表。';
+        const row = document.createElement('div');
+        row.className = 'hz-row';
+        const bGo = document.createElement('button');
+        bGo.type = 'button';
+        bGo.className = 'hz-btn hz-btn--primary';
+        bGo.textContent = '进入实验室';
+        bGo.addEventListener('click', () => { el.classList.remove('is-open'); this._enterLab(); });
+        row.appendChild(bGo);
+        c.appendChild(n); c.appendChild(d); c.appendChild(row);
+        grid.appendChild(c);
+      }
       wrap.appendChild(grid);
 
       el.appendChild(wrap);
@@ -10441,6 +10581,16 @@ export class Game {
         if (this._zip) this._updateZipline(dt);
         else if (this.props && this.props.ridingBall) this._updateBallRide(dt);
         else this.localPlayer.update(dt);
+      }
+      // 实验沙盒搭建工具：每帧刷新鼠标悬浮预览；开启时锁住玩家移动（否则一按 W 人就走出放置点了）
+      if (this._labTool) {
+        this._labTool.update();
+        // 只负责自己加的那层锁：不要每帧无条件写 movementLocked，否则会盖掉别的模式设的锁
+        const lock = this._labTool.isActive();
+        if (this.localPlayer) {
+          if (lock) { this.localPlayer.movementLocked = true; this._labLockedByTool = true; }
+          else if (this._labLockedByTool) { this.localPlayer.movementLocked = false; this._labLockedByTool = false; }
+        }
       }
       this._sanitizeLocalState(); // NaN 防线：坐标坏了会让相机 NaN → 整个场景消失
       // 监控：必须在 localPlayer.update 之后接管相机，否则会被它每帧写回玩家眼位（"切换没反应/镜头没变"）
