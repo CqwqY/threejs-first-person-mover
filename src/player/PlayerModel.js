@@ -441,9 +441,15 @@ function _createFallbackBody() {
   return holder;
 }
 
+// 场景级学生体型倍率：实验室里学生相对仪器显得过大，进 lab 地图时整体缩小，
+// 离开恢复 1。与网络状态 size 相乘，不改协议、不影响其它地图。
+let studentSceneScale = 1;
+export function setStudentSceneScale(s) { studentSceneScale = s > 0 ? s : 1; }
+export function getStudentSceneScale() { return studentSceneScale; }
+
 // 设置玩家模型的体型倍率：只缩放身体（名牌/手持物不跟着放大），并把锚点抬到新的高度
 export function setModelScale(group, s) {
-  const scale = s > 0 ? s : 1;
+  const scale = (s > 0 ? s : 1) * studentSceneScale;
   const bh = group.userData.bodyHolder;
   if (bh) bh.scale.setScalar(scale);
   const ha = group.userData.headAnchor;

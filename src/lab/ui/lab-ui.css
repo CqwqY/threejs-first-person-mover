@@ -469,11 +469,17 @@
   font: 600 12px/1 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
 }
 .lab-focus-exit:hover { background: #26857a; }
+.lab-focus-use {
+  padding: 5px 12px; border-radius: 999px; cursor: pointer;
+  border: 1px solid #4fd1c5; background: rgba(31, 111, 102, 0.92); color: #fff;
+  font: 600 12px/1 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+.lab-focus-use:hover { background: #26857a; }
 /* 横屏手机（矮屏）：信息条更紧凑，提示文字让位 */
 @media (max-height: 480px) {
   .lab-focus-bar { top: calc(env(safe-area-inset-top, 0px) + 6px); padding: 4px 6px 4px 12px; gap: 8px; font-size: 12px; }
   .lab-focus-tip { display: none; }
-  .lab-focus-exit { padding: 4px 10px; }
+  .lab-focus-exit, .lab-focus-use { padding: 5px 12px; min-height: 34px; }
 }
 
 /* 容器实验面板：反应进度条（反应按速率推进，不是瞬间完成） */
@@ -485,4 +491,79 @@
   height: 100%; width: 0; border-radius: 4px;
   background: linear-gradient(90deg, #1f6f66, #4fd1c5 70%, #b9fff4);
   transition: width 0.12s linear;
+}
+.lab-exp-guide { border-color: #2f6b64; background: #1e2c30; }
+.lab-exp-guide .lab-muted { color: #b7dcd5; line-height: 1.65; }
+
+/* 试剂架（ShelfPanel）：药品格 */
+.lab-shelf-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
+  gap: 6px;
+}
+.lab-shelf-item {
+  display: flex; align-items: center; gap: 7px; min-width: 0;
+  padding: 8px 9px; border-radius: 7px; cursor: pointer; text-align: left;
+  background: #22262f; border: 1px solid #343b48; color: #e4e6eb;
+  font: inherit;
+}
+.lab-shelf-item:hover { background: #233534; border-color: #4fd1c5; }
+.lab-shelf-item:active { transform: translateY(1px); }
+.lab-shelf-item-txt { display: flex; flex-direction: column; min-width: 0; }
+.lab-shelf-item-name { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lab-shelf-item-formula { font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #9aa0ab; }
+
+/* =========================================================================
+   手机端 lab UI：底部抽屉面板 + 大触控按钮 + 提示条贴底，避开摇杆/视角区
+   ========================================================================= */
+@media (pointer: coarse) {
+  .lab-panel {
+    top: auto; left: 0; right: 0; bottom: 0;
+    width: 100%; height: min(74%, 430px);
+    border-left: none; border-top: 1px solid #3a4150;
+    border-radius: 14px 14px 0 0;
+    transform: translateY(100%);
+    box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.55);
+  }
+  .lab-panel.is-open { transform: translateY(0); }
+  .lab-head { padding: 10px 14px 9px; }
+  .lab-head h2 { font-size: 16px; }
+  .lab-close { width: 40px; height: 40px; font-size: 24px; }
+  .lab-body { padding: 10px 12px 18px; font-size: 14px; }
+  .lab-card { padding: 10px 11px; margin-bottom: 9px; }
+  .lab-muted, .lab-phen li { font-size: 12.5px; }
+  .lab-btn { min-height: 40px; padding: 8px 14px; font-size: 14px; }
+  .lab-btn--sm { min-height: 36px; padding: 6px 10px; font-size: 13px; }
+  /* 16px 避免 iOS Safari 聚焦输入框时自动放大页面 */
+  .lab-input, .lab-select { font-size: 16px; min-height: 42px; padding: 9px 11px; }
+  .lab-exp-cat { min-height: 34px; padding: 6px 12px; font-size: 13px; }
+  .lab-exp-chip { font-size: 13px; padding: 5px 10px; }
+  .lab-exp-sub { font-size: 13px; }
+  .lab-exp-reagent { min-height: 38px; }
+  .lab-shelf-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 7px; }
+  .lab-shelf-item { min-height: 46px; padding: 8px 10px; }
+  .lab-shelf-item-name { font-size: 13px; }
+  .lab-exp-preview { padding: 9px 11px; }
+  .lab-exp-swatch { width: 30px; height: 30px; }
+  .lab-exp-prev-name { font-size: 14px; }
+  .lab-eq { font-size: 16px; }
+
+  /* 准星提示条：贴底放在物品栏上方，大按钮拇指可点 */
+  .lab-use-hint {
+    top: auto; bottom: calc(env(safe-area-inset-bottom, 0px) + 86px);
+    max-width: 96vw; white-space: normal; flex-wrap: wrap;
+    justify-content: center; gap: 7px; padding: 8px 12px; border-radius: 14px;
+    font-size: 13.5px;
+  }
+  .lab-use-btn { min-width: 68px; height: 40px; padding: 0 14px; font-size: 14px; }
+  .lab-use-hint .lab-use-bag { font-size: 12px; }
+
+  /* 专注视角条：大按钮、名称让位 */
+  .lab-focus-bar { gap: 7px; padding: 5px 7px 5px 11px; }
+  .lab-focus-name { max-width: 28vw; font-size: 13px; }
+  .lab-focus-use, .lab-focus-exit { min-height: 38px; padding: 0 13px; font-size: 13px; }
+}
+@media (pointer: coarse) and (orientation: portrait) {
+  .lab-panel { height: min(78%, 620px); }
+  .lab-use-hint { bottom: calc(env(safe-area-inset-bottom, 0px) + 204px); }
 }

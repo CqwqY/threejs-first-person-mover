@@ -1,7 +1,7 @@
 // 职责：代表一个远程玩家，组合 PlayerState（数据）与 PlayerModel（外观），并对状态做插值渲染。
 import { Config } from '../config.js';
 import { PlayerState, lerpAngle } from './PlayerState.js';
-import { createPlayerModel, updateNameTag, setModelScale, setHeldItem, setHealthBar, applySkinToGroup } from './PlayerModel.js';
+import { createPlayerModel, updateNameTag, setModelScale, setHeldItem, setHealthBar, applySkinToGroup, getStudentSceneScale } from './PlayerModel.js';
 import { getSkin, getUrlSkinId } from './SkinSystem.js';
 import { SnapshotBuffer } from '../net/SnapshotBuffer.js';
 
@@ -63,8 +63,8 @@ export class RemotePlayer {
     //   不如停在上一帧的位置，等下一份全量快照把状态修正回来。
     const nx = this.state.x, ny = this.state.y, nz = this.state.z;
     if (!Number.isFinite(nx + ny + nz)) return;
-    const s = this.state.size || 1;
-    setModelScale(this.model, s);
+    const s = (this.state.size || 1) * getStudentSceneScale();
+    setModelScale(this.model, this.state.size || 1);
     setHeldItem(this.model, this.state.wep || '', this.state.hold || '');
     setHealthBar(this.model, this.state.health, Config.HEALTH_MAX); // 头顶血量条
     this.model.position.set(nx, ny - Config.PLAYER_HEIGHT * s, nz);

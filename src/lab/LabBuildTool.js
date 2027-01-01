@@ -55,6 +55,9 @@ function injectCss() {
   white-space:nowrap;touch-action:pan-x}
 .lab-hot-btn:hover{background:#303744;border-color:#566074;color:#eef1f5}
 .lab-hot-btn.is-active{background:#1f6f66;border-color:#4fd1c5;color:#fff;box-shadow:0 0 0 1px rgba(79,209,197,.3)}
+.lab-hot-cat{flex:0 0 auto;height:28px;padding:0 8px;background:#1b2c2b;border:1px solid #2f6b64;border-radius:6px;
+  color:#8fe3d8;cursor:pointer;font:600 11.5px/1 system-ui,-apple-system,"Segoe UI",sans-serif;white-space:nowrap}
+.lab-hot-cat.is-active{background:#1f6f66;border-color:#4fd1c5;color:#fff}
 .lab-hot-actions{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 44px);
   display:none;gap:6px;z-index:9000}
 .lab-hot-actions.is-on{display:flex}
@@ -71,14 +74,15 @@ function injectCss() {
 .lab-pal-hint b{color:#e4e6eb;font-weight:600}
 .lab-pal-hint .is-bad{color:#ff8b80}
 .lab-pal-hint .is-good{color:#8fe3d8}
-/* 触屏：默认（横屏）贴底一条、按钮更小；竖屏才上移让开左下摇杆 */
-.lab-hotbar.is-touch{bottom:calc(env(safe-area-inset-bottom,0px) + 8px);max-width:min(62vw,560px);padding:3px 5px;gap:3px}
-.lab-hotbar.is-touch .lab-hot-btn{height:30px;padding:0 8px;font-size:11.5px}
-.lab-hot-actions.is-touch{bottom:calc(env(safe-area-inset-bottom,0px) + 44px);gap:5px}
-.lab-hot-actions.is-touch .lab-act-btn{min-width:46px;height:30px;padding:0 8px;font-size:12px}
+/* 触屏（横屏）：贴底一条分类筛选 + 仪器横向滚动，避开左下摇杆与右下跳跃键 */
+.lab-hotbar.is-touch{bottom:calc(env(safe-area-inset-bottom,0px) + 8px);max-width:min(64vw,560px);padding:4px;gap:3px}
+.lab-hotbar.is-touch .lab-hot-btn{height:34px;padding:0 9px;font-size:12px}
+.lab-hotbar.is-touch .lab-hot-cat{height:34px;padding:0 8px;font-size:12px}
+.lab-hot-actions.is-touch{bottom:calc(env(safe-area-inset-bottom,0px) + 50px);gap:5px}
+.lab-hot-actions.is-touch .lab-act-btn{min-width:54px;height:36px;padding:0 10px;font-size:13px}
 @media (orientation: portrait) {
   .lab-hotbar.is-touch{bottom:calc(env(safe-area-inset-bottom,0px) + 126px);max-width:92vw}
-  .lab-hot-actions.is-touch{bottom:calc(env(safe-area-inset-bottom,0px) + 162px)}
+  .lab-hot-actions.is-touch{bottom:calc(env(safe-area-inset-bottom,0px) + 170px)}
 }
 `;
   document.head.appendChild(style);
@@ -108,6 +112,8 @@ export class LabBuildTool {
     this._ndc = new THREE.Vector2(-2, -2); // 画布外：未移动鼠标前不显示预览
     this._bar = null;             // 底部物品栏（常显）
     this._barBtns = new Map();    // name -> button
+    this._catBtns = new Map();    // 触屏分类筛选按钮：cat -> button
+    this._catFilter = CATS[0][0]; // 触屏当前分类（减少一屏塞 36 个按钮）
     this._actions = null;         // 触屏动作按钮行（专注 / 旋转 / 移动 / 拆除 / 放置）
     this._barVisible = false;
     this._hintEl = null;
@@ -210,6 +216,29 @@ export class LabBuildTool {
     // 当前选中项不在清单里时退到第一项，避免「选了不存在的仪器放不出来」
     if (!items.some((i) => i.name === this._selected)) this._selected = items[0] ? items[0].name : null;
 
+    // 触屏：顶部加分类筛选（玻璃仪器 / 设备器具 / 电学元件），一次只显示一类，拇指更好找
+    if (this._coarse) {
+      for (const [cat, title] of CATS) {
+        const cb = document.createElement('button');
+        cb.type = 'button';
+        cb.className = 'lab-hot-cat' + (cat === this._catFilter ? ' is-active' : '');
+        cb.textContent = title.replace('仪器', '').replace('器具', '').replace('元件', '');
+        cb.title = title;
+        cb.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          this._catFilter = cat;
+          this._applyCatFilter();
+          bar.scrollLeft = 0;
+        });
+        bar.appendChild(cb);
+        this._catBtns.set(cat, cb);
+      }
+      const sep = document.createElement('div');
+      sep.className = 'lab-hot-sep';
+      bar.appendChild(sep);
+    }
+
     let firstGroup = true;
     for (const [cat, title] of CATS) {
       const list = items.filter((i) => i.category === cat);
@@ -217,6 +246,7 @@ export class LabBuildTool {
       if (!firstGroup) {
         const sep = document.createElement('div');
         sep.className = 'lab-hot-sep';
+        sep.dataset.labCatSep = cat;
         bar.appendChild(sep);
       }
       firstGroup = false;
@@ -225,6 +255,7 @@ export class LabBuildTool {
         b.type = 'button';
         b.className = 'lab-hot-btn' + (this._active && it.name === this._selected ? ' is-active' : '');
         b.dataset.labItem = it.name;
+        b.dataset.labCat = cat;
         b.textContent = it.label;
         b.title = title + ' · ' + it.label;
         b.addEventListener('click', (ev) => {
@@ -236,7 +267,6 @@ export class LabBuildTool {
         this._barBtns.set(it.name, b);
       }
     }
-
     // 鼠标滚轮 → 横向滚动物品栏（竖向 delta 映射到 scrollLeft）。不需要滚动时不拦截，避免吞掉页面滚轮。
     bar.addEventListener('wheel', (ev) => {
       const raw = Math.abs(ev.deltaY) >= Math.abs(ev.deltaX) ? ev.deltaY : ev.deltaX;
@@ -253,6 +283,7 @@ export class LabBuildTool {
 
     document.body.appendChild(bar);
     this._bar = bar;
+    if (this._coarse) this._applyCatFilter();
 
     // 触屏动作按钮：专注 / 旋转 / 移动 / 拆除 / 放置（手机没有 R、右键与鼠标点击落点）
     if (this._coarse) {
@@ -285,6 +316,19 @@ export class LabBuildTool {
     if (this._bar) { this._bar.remove(); this._bar = null; }
     if (this._actions) { this._actions.remove(); this._actions = null; }
     this._barBtns.clear();
+    this._catBtns.clear();
+  }
+
+  /** 触屏只显示当前分类的仪器按钮（其余隐藏，避免 36 个按钮挤成一条） */
+  _applyCatFilter() {
+    if (!this._coarse || !this._bar) return;
+    for (const [cat, btn] of this._catBtns) btn.classList.toggle('is-active', cat === this._catFilter);
+    for (const [name, btn] of this._barBtns) {
+      btn.style.display = btn.dataset.labCat === this._catFilter ? '' : 'none';
+    }
+    for (const sep of this._bar.querySelectorAll('[data-lab-cat-sep]')) {
+      sep.style.display = sep.dataset.labCatSep === this._catFilter ? '' : 'none';
+    }
   }
 
   _syncBarActive() {

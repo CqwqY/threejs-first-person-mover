@@ -301,6 +301,7 @@ export class LabScene {
     this.root = null;              // 本场景所有物件的父节点（dispose 时整棵摘掉）
     this.prototypes = { glassware: null, equipment: null, physics: null };   // glb 原型（按节点名索引）
     this.placed = [];              // [{ id, name, object, preset, x, y, z, rotY, contents, phenomena, collider, assembled }]
+    this.fixtures = [];            // 房间固定可交互装置（如试剂架）：参与准星射线，但不可移动/拆除/打包
     this._nextId = 1;
     this._lodMode = 'high';
     this._loaded = false;
@@ -656,6 +657,22 @@ export class LabScene {
     }
     const shelfBottles = mergedColored(bottleParts, 'lab-shelf-bottles');
     if (shelfBottles) R.add(shelfBottles);
+    // 试剂架交互代理：不渲染，但参与准星射线（对准货架即可选瓶 / 手输化学式配制新试剂瓶）
+    const shelfProxy = new THREE.Group();
+    shelfProxy.name = 'lab-reagent-shelf';
+    shelfProxy.userData.labId = 'lab-shelf';
+    shelfProxy.position.set(shelfX - 0.02, 1.72, shelfZc);
+    const shelfHit = new THREE.Mesh(
+      new THREE.BoxGeometry(0.44, 1.05, shelfLen),
+      new THREE.MeshBasicMaterial({ visible: false }),
+    );
+    shelfHit.userData.noHighlight = true;
+    shelfProxy.add(shelfHit);
+    R.add(shelfProxy);
+    this.fixtures = [{
+      id: 'lab-shelf', name: 'reagent_shelf', label: '试剂架', fixed: true,
+      object: shelfProxy, x: shelfX - 0.02, y: 1.72, z: shelfZc, rotY: 0, contents: [],
+    }];
 
     // ---------- 实验凳（岛台两侧各三张，合并成 1 个 mesh） ----------
     const stoolParts = [];
@@ -1867,6 +1884,51 @@ export class LabScene {
     return this._pour.pour(item, reagent, opts);
   }
 
+  /** 从桌上取回一个已摆出的试剂瓶：移除桌上瓶并返回药品对象 */
+  takeBottle(b) {
+    if (!this._pour || !b || !b.userData || !b.userData.reagent) return null;
+    const r = b.userData.reagent;
+    this._pour._removeBottle(b);
+    return r;
+  }
+
+  /** 手持试剂瓶的模型（给 LabInteract 画面右下角显示，不占桌上瓶位） */
+  buildHeldBottle(reagent) {
+    if (!this._pour) this._pour = new ReagentPourSystem({ lab: this });
+    const g = this._pour.makeBottleModel(reagent);
+    if (!g) return null;
+    const holder = new THREE.Group();
+    holder.name = 'lab-held-holder';
+    const s = 1.55; // 手持近景放大一点，瓶身与标签看得清
+    g.scale.setScalar(s);
+    holder.add(g);
+    holder.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = false;
+      o.receiveShadow = false;
+      o.frustumCulled = false;
+    });
+    return holder;
+  }
+
+  /**
+   * 加药后自动判定并启动反应（化学变化直接开始，不要求点面板按钮）。
+   * 返回 reaction 对象或 null；面板进度条与 toast 都读它。
+   */
+  autoReact(item) {
+    if (!item || item.reaction) return null;
+    const formulas = (item.contents || []).map((c) => c.formula).filter(Boolean);
+    if (!formulas.length) return null;
+    const heat = this.isHeated(item);
+    let hit = null;
+    try { hit = predictReaction(formulas, heat ? { T: 373.15, forceFast: true, heat: true } : {}); }
+    catch (e) { hit = null; }
+    if (!hit || !hit.result || !hit.result.ok) return null;
+    const v = hit.result.verdict;
+    if (v !== 'feasible' && v !== 'equilibrium') return null;
+    return this.startReaction(item, hit);
+  }
+
   /** 往容器里加一份药品（记 contents + 质量/摩尔质量/物质的量 + 重画视觉；是否反应由上层判断） */
   contentsAdd(item, reagent, mass) {
     if (!item || !reagent) return;
@@ -2670,6 +2732,7 @@ export class LabScene {
       }
     }
     this.placed.length = 0;
+    this.fixtures.length = 0;
     this._surfaces.length = 0;
     // 电路：导线网格在 root 里会随 traverse 一起释放；这里只清引用（避免下次进实验室拿到脏状态）
     this.wires.length = 0;

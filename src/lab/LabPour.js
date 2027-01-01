@@ -198,6 +198,7 @@ export class ReagentPourSystem {
     group.rotation.y = Math.atan2(-spot.x, -spot.z) + (Math.random() - 0.5) * 0.4;
     group.userData = {
       key: (reagent.formula || reagent.name) + '|' + kind,
+      reagent,
       busy: false, uses: 0, stopper, inner, kind, wide,
       mouthY: H, radius: R,
       spot: { x: spot.x, y: spot.y, z: spot.z, rotY: group.rotation.y },
@@ -211,6 +212,14 @@ export class ReagentPourSystem {
     const i = this.bottles.indexOf(b);
     if (i >= 0) this.bottles.splice(i, 1);
     if (b.parent) b.parent.remove(b);
+  }
+
+  /** 手持试剂瓶模型：共享几何/材质，不登记到桌上瓶位，供 LabInteract 挂在相机前 */
+  makeBottleModel(reagent) {
+    if (!reagent) return null;
+    const g = this._buildBottle(reagent, { x: 0, y: 0, z: 0 });
+    if (g.parent) g.parent.remove(g);
+    return g;
   }
 
   _blockedAt(x, z, skipItem) {
@@ -295,6 +304,8 @@ export class ReagentPourSystem {
       this._queue.push({
         id: ++this._seq, item, reagent,
         mass: Number(opts && opts.mass) > 0 ? Number(opts.mass) : 0,
+        // hand: 试剂瓶从玩家手里出发、倒完回到手里（{ getHandPose() }），不走桌上瓶位
+        hand: opts && opts.hand ? opts.hand : null,
         resolve, applied: false, phases: null, t: 0,
       });
       this._pump();
@@ -322,10 +333,23 @@ export class ReagentPourSystem {
       return;
     }
     const info = reagentToolOf(task.reagent, task.item.name);
-    const spot = this._spotFor(task.item);
+    // 手持模型若不可用，退回桌上试剂瓶流程，别把瓶子摆到世界原点
+    if (task.hand && (!task.hand.getHandPose || !task.hand.getHandPose())) task.hand = null;
     let bottle;
+    let ownBottle = false;
     try {
-      bottle = this._ensureBottle(task.reagent, spot);
+      if (task.hand) {
+        // 手持试剂瓶：临时造一个动画瓶，从手里出发，倒完回手，不占桌上瓶位
+        bottle = this._buildBottle(task.reagent, { x: 0, y: 0, z: 0 });
+        ownBottle = true;
+        const hp = task.hand.getHandPose ? task.hand.getHandPose() : null;
+        if (hp && hp.pos) {
+          bottle.position.copy(hp.pos);
+          if (hp.quat) bottle.quaternion.copy(hp.quat);
+        }
+      } else {
+        bottle = this._ensureBottle(task.reagent, this._spotFor(task.item));
+      }
     } catch (e) {
       console.warn('[LabPour] 创建试剂瓶失败:', e);
       if (task.resolve) { const r = task.resolve; task.resolve = null; r(false); }
@@ -335,6 +359,7 @@ export class ReagentPourSystem {
     task.toolKind = info.tool;
     task.toolLabel = info.label;
     task.bottle = bottle;
+    task.ownBottle = ownBottle;
     task.bottleFrom = {
       x: bottle.position.x, y: bottle.position.y, z: bottle.position.z,
       q: bottle.quaternion.clone(),
@@ -445,7 +470,11 @@ export class ReagentPourSystem {
     if (task.particles) for (const p of task.particles) rm(p.mesh);
     task.stream = null; task.tool = null; task.chunkFly = null;
     task.drops = null; task.particles = null;
-    if (task.bottle) {
+    if (task.ownBottle && task.bottle) {
+      // 手持动画瓶：直接摘走（几何/材质是共享缓存，不能 dispose）
+      if (task.bottle.parent) task.bottle.parent.remove(task.bottle);
+      task.bottle = null;
+    } else if (task.bottle) {
       const s = task.bottle.userData.spot;
       if (s) task.bottle.position.set(s.x, s.y, s.z);
       if (task.bottleFrom) task.bottle.quaternion.copy(task.bottleFrom.q);
@@ -499,6 +528,41 @@ export class ReagentPourSystem {
     }
   }
 
+  /**
+   * 手持模式（滴管 / 药匙 / 镊子）：先把瓶从手里移到容器旁的桌面并竖直放好，
+   * 工具取药后瓶子再回到手里。返回 { bm, bring, back }；非手持返回 null。
+   */
+  _handTransfer(task, mouth, H) {
+    if (!task.hand) return null;
+    const bottle = task.bottle;
+    const hp = task.hand.getHandPose ? task.hand.getHandPose() : null;
+    const startP = hp && hp.pos ? hp.pos.clone() : bottle.position.clone();
+    const startQ = hp && hp.quat ? hp.quat.clone() : bottle.quaternion.clone();
+    const d = new THREE.Vector3(startP.x - mouth.x, 0, startP.z - mouth.z);
+    if (d.lengthSq() < 1e-6) d.set(1, 0, 0);
+    d.normalize();
+    const rim = Math.max(mouth.rx, mouth.rz);
+    const hoverP = new THREE.Vector3(mouth.x + d.x * (rim + 0.095), mouth.minY, mouth.z + d.z * (rim + 0.095));
+    const standQ = new THREE.Quaternion();
+    const bm = hoverP.clone().add(new THREE.Vector3(0, H, 0));
+    return {
+      bm,
+      bring: { d: 0.22, run: (k) => {
+        const e = ease(k);
+        bottle.position.lerpVectors(startP, hoverP, e);
+        bottle.quaternion.copy(startQ).slerp(standQ, e);
+      } },
+      back: { d: 0.20, run: (k) => {
+        const e = ease(k);
+        const cur = (task.hand.getHandPose && task.hand.getHandPose()) || null;
+        const p = cur && cur.pos ? cur.pos : startP;
+        const q = cur && cur.quat ? cur.quat : startQ;
+        bottle.position.lerpVectors(hoverP, p, e);
+        bottle.quaternion.copy(standQ).slerp(q, e);
+      } },
+    };
+  }
+
   // =========================================================================
   // 动效：倾倒（液体 / 气体）
   // =========================================================================
@@ -545,15 +609,23 @@ export class ReagentPourSystem {
       off.set(0, H, 0).applyQuaternion(q);
       bottle.position.copy(mPoint).sub(off);
     };
+    const rest = () => {
+      if (task.hand && task.hand.getHandPose) {
+        const hp = task.hand.getHandPose();
+        if (hp && hp.pos) return { p: hp.pos, q: hp.quat || standQ };
+      }
+      return { p: fromP, q: standQ };
+    };
     const flowOn = reagent.kind === 'gas' ? 0.62 : 0.56;
     task.phases = [
       { d: D.lift, run: (k) => {
         const e = ease(k);
-        bottle.quaternion.copy(standQ);
+        const r0 = rest();
+        bottle.quaternion.copy(r0.q);
         bottle.position.set(
-          lerp(fromP.x, hoverP.x, e),
-          lerp(fromP.y, hoverP.y, e) + Math.sin(k * Math.PI) * 0.035,
-          lerp(fromP.z, hoverP.z, e),
+          lerp(r0.p.x, hoverP.x, e),
+          lerp(r0.p.y, hoverP.y, e) + Math.sin(k * Math.PI) * 0.035,
+          lerp(r0.p.z, hoverP.z, e),
         );
       } },
       { d: D.tilt, run: (k) => {
@@ -580,12 +652,13 @@ export class ReagentPourSystem {
       } },
       { d: D.back, run: (k) => {
         const e = ease(k);
+        const r1 = rest();
         stream.visible = false;
-        bottle.quaternion.copy(standQ).slerp(task.bottleFrom.q, e);
+        bottle.quaternion.copy(standQ).slerp(r1.q, e);
         bottle.position.set(
-          lerp(hoverP.x, fromP.x, e),
-          lerp(hoverP.y, fromP.y, e) + Math.sin(k * Math.PI) * 0.03,
-          lerp(hoverP.z, fromP.z, e),
+          lerp(hoverP.x, r1.p.x, e),
+          lerp(hoverP.y, r1.p.y, e) + Math.sin(k * Math.PI) * 0.03,
+          lerp(hoverP.z, r1.p.z, e),
         );
       } },
     ];
@@ -608,7 +681,8 @@ export class ReagentPourSystem {
   _setupDropper(task) {
     const { reagent, mouth, bottle } = task;
     const H = bottle.userData.mouthY || 0.11;
-    const bm = new THREE.Vector3(bottle.position.x, bottle.position.y + H, bottle.position.z);
+    const tr = this._handTransfer(task, mouth, H);
+    const bm = tr ? tr.bm : new THREE.Vector3(bottle.position.x, bottle.position.y + H, bottle.position.z);
     const tm = new THREE.Vector3(mouth.x, mouth.y, mouth.z);
     const side = new THREE.Vector3(bottle.position.x - mouth.x, 0, bottle.position.z - mouth.z);
     if (side.lengthSq() > 1e-6) { side.normalize(); task.side = side; }
@@ -652,6 +726,7 @@ export class ReagentPourSystem {
     let emitted = 0;
     const emitAt = [0.12, 0.42, 0.72];
     task.phases = [
+      ...(tr ? [tr.bring] : []),
       { d: D.inn, run: (k) => {
         const e = ease(k);
         tool.rotation.set(0, 0, 0);
@@ -696,6 +771,7 @@ export class ReagentPourSystem {
         tool.rotation.z = 0;
         tool.position.set(tipOver.x, lerp(tipOver.y, tipOver.y + 0.09, e), tipOver.z);
       } },
+      ...(tr ? [tr.back] : []),
     ];
   }
 
@@ -705,7 +781,8 @@ export class ReagentPourSystem {
   _setupSpatula(task) {
     const { reagent, mouth, bottle } = task;
     const H = bottle.userData.mouthY || 0.088;
-    const bm = new THREE.Vector3(bottle.position.x, bottle.position.y + H, bottle.position.z);
+    const tr = this._handTransfer(task, mouth, H);
+    const bm = tr ? tr.bm : new THREE.Vector3(bottle.position.x, bottle.position.y + H, bottle.position.z);
     const tm = new THREE.Vector3(mouth.x, mouth.y, mouth.z);
     const tool = new THREE.Group();
     tool.name = 'lab-tool-spatula';
@@ -756,6 +833,7 @@ export class ReagentPourSystem {
       heap.scale.set(1.02 * Math.max(0.05, k), 0.55 * Math.max(0.05, k), 0.82 * Math.max(0.05, k));
     };
     task.phases = [
+      ...(tr ? [tr.bring] : []),
       { d: D.dip, run: (k) => {
         const e = ease(k);
         tool.rotation.set(0, 0, 0);
@@ -793,6 +871,7 @@ export class ReagentPourSystem {
         tool.position.set(overTarget.x, overTarget.y + e * 0.08, overTarget.z);
         setHeap(0);
       } },
+      ...(tr ? [tr.back] : []),
     ];
   }
 
@@ -802,7 +881,8 @@ export class ReagentPourSystem {
   _setupTweezers(task) {
     const { reagent, mouth, bottle } = task;
     const H = bottle.userData.mouthY || 0.088;
-    const bm = new THREE.Vector3(bottle.position.x, bottle.position.y + H, bottle.position.z);
+    const tr = this._handTransfer(task, mouth, H);
+    const bm = tr ? tr.bm : new THREE.Vector3(bottle.position.x, bottle.position.y + H, bottle.position.z);
     const tm = new THREE.Vector3(mouth.x, mouth.y, mouth.z);
     const tool = new THREE.Group();
     tool.name = 'lab-tool-tweezers';
@@ -833,6 +913,7 @@ export class ReagentPourSystem {
     const gape = (g) => { tool.scale.set(1 + g, 1, 1); };
     let released = false;
     task.phases = [
+      ...(tr ? [tr.bring] : []),
       { d: D.dip, run: (k) => {
         const e = ease(k);
         gape(0.5);
@@ -883,6 +964,7 @@ export class ReagentPourSystem {
         gape(0.3);
         tool.position.set(tipOver.x, tipOver.y + e * 0.08, tipOver.z);
       } },
+      ...(tr ? [tr.back] : []),
     ];
   }
 

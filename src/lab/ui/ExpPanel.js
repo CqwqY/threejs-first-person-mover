@@ -166,64 +166,10 @@ export class LabExpPanel {
       }),
       el('div', 'lab-exp-actions', null, heatBtn)));
 
-    // ---- 加入药品：按分类（酸 / 碱 / 盐 / 单质 / 氧化物 / 有机物 / 指示剂）----
-    const catRow = el('div', 'lab-exp-cats');
-    for (const [cat, title] of REAGENT_CATEGORIES) {
-      const n = REAGENTS.filter((r) => r.category === cat).length;
-      if (!n) continue;
-      const b = el('button', 'lab-exp-cat' + (cat === this._cat ? ' is-active' : ''), {
-        type: 'button', text: title,
-      });
-      b.title = title + '（' + n + ' 种）';
-      b.addEventListener('click', () => { this._cat = cat; this.render(); });
-      catRow.appendChild(b);
-    }
-    const list = REAGENTS.filter((r) => r.category === this._cat);
-    const wrap = el('div', 'lab-exp-reagents');
-    for (const r of list) {
-      const b = el('button', 'lab-btn lab-btn--sm lab-exp-reagent', { type: 'button' });
-      b.appendChild(el('span', 'lab-exp-dot', { style: { background: r.color } }));
-      b.appendChild(document.createTextNode(r.name));
-      b.title = r.name + '（' + r.formula + '）' + (r.note ? '：' + r.note : '');
-      b.addEventListener('click', () => this._add(r));
-      wrap.appendChild(b);
-    }
-    if (!list.length) wrap.appendChild(el('span', 'lab-muted', { text: '这一分类暂时没有药品' }));
-    body.appendChild(el('div', 'lab-card', null,
-      el('div', 'lab-exp-sub', { text: '加入药品' }),
-      catRow,
-      wrap));
-
-    // ---- 手输化学式（点按钮没列出来的药：直接写 H2SO4 / CuSO4 / KMnO4 …），实时显示外观预览 ----
-    const fInput = el('input', 'lab-input lab-exp-formula', {
-      type: 'text', placeholder: '输入化学式，如 H2SO4、CuSO4、Fe2O3', maxLength: 40,
-      autocomplete: 'off', spellcheck: false,
-      value: this._formulaText || '',
-    });
-    const preview = el('div', 'lab-exp-preview');
-    const updatePreview = () => this._renderPreview(preview, fInput.value);
-    fInput.addEventListener('input', () => {
-      this._formulaText = fInput.value;
-      updatePreview();
-    });
-    fInput.addEventListener('keydown', (ev) => {
-      if (ev.key !== 'Enter') return;
-      ev.preventDefault();
-      ev.stopPropagation(); // 别让回车穿透到游戏输入
-      this._addFormula(fInput);
-    });
-    const fBtn = el('button', 'lab-btn lab-btn--primary lab-btn--sm', { type: 'button', text: '加入' });
-    fBtn.addEventListener('click', () => this._addFormula(fInput));
-    body.appendChild(el('div', 'lab-card', null,
-      el('div', 'lab-exp-sub', { text: '手输化学式' }),
-      el('div', 'lab-exp-formula-row', null, fInput, fBtn),
-      preview,
-      el('div', 'lab-muted', { text: '下标可直接写数字（H₂SO₄ 也行）。外观按化学式匹配真实颜色 / 物态；数据表没收的物种也能加，只是不参与反应演算。' })));
-    updatePreview();
-    if (this._focusFormula) {
-      this._focusFormula = false;
-      setTimeout(() => { if (fInput.isConnected) { fInput.focus(); fInput.setSelectionRange(fInput.value.length, fInput.value.length); } }, 0);
-    }
+    // ---- 加药入口提示（真实流程：试剂架取瓶 → 手持倾倒，不在面板里凭空加药）----
+    body.appendChild(el('div', 'lab-card lab-exp-guide', null,
+      el('div', 'lab-exp-sub', { text: '加药品' }),
+      el('div', 'lab-muted', { text: '去东墙试剂架：选已有试剂瓶或输入化学式配制，拿到手里后再对准本容器按 E 倾倒；反应会自动开始。' })));
 
     // ---- 仪器互联（导气管连接附近容器，气体产物沿连接送过去）----
     body.appendChild(this._renderLinks(item));

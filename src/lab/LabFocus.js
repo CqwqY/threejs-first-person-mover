@@ -6,6 +6,7 @@
 //       拖动 / 缩放只改轨道参数（yaw / pitch / zoom），相机位置围绕仪器包围盒中心实时重算。
 //       进入时释放指针锁并置 window.__LAB_FOCUS_ACTIVE__，避免点击画布重新锁指针 / 误触操作。
 import * as THREE from 'three';
+import { isEditableTarget } from '../core/Input.js';
 import { LAB_ITEMS } from './LabScene.js';
 
 const LABELS = new Map(LAB_ITEMS.map((i) => [i.name, i.label]));
@@ -15,13 +16,15 @@ const MIN_ZOOM = 0.55;
 const MAX_ZOOM = 2.2;
 
 export class LabFocus {
-  constructor({ camera, domElement, labScene, onToast, onEnter, onExit } = {}) {
+  constructor({ camera, domElement, labScene, onToast, onEnter, onExit, onUse } = {}) {
     this.camera = camera;
     this.dom = domElement;
     this.lab = labScene;
     this.onToast = typeof onToast === 'function' ? onToast : () => {};
     this.onEnter = typeof onEnter === 'function' ? onEnter : null;
     this.onExit = typeof onExit === 'function' ? onExit : null;
+    // 专注视角下照样要能操作当前仪器（打开实验面板 / 往容器倒试剂）
+    this.onUse = typeof onUse === 'function' ? onUse : null;
     this._active = false;
     this._item = null;
     this._center = new THREE.Vector3();
@@ -113,10 +116,22 @@ export class LabFocus {
 
   _handleKey(ev) {
     if (!this._active) return;
+    if (isEditableTarget(ev.target)) return; // 在输入框里打字不要退出专注 / 触发使用
     if (ev.code === 'Escape' || ev.code === 'KeyT') {
       ev.preventDefault();
       this.exit();
+    } else if (ev.code === 'KeyE' && !ev.repeat) {
+      ev.preventDefault();
+      this.use();
     }
+  }
+
+  /** 对专注中的仪器执行「使用」（与准星模式 E 同一条分派） */
+  use() {
+    if (!this._active || !this._item) return false;
+    if (!this.onUse) return false;
+    this.onUse(this._item);
+    return true;
   }
 
   _handleDown(ev) {
@@ -217,6 +232,12 @@ export class LabFocus {
     const tip = document.createElement('span');
     tip.className = 'lab-focus-tip';
     tip.textContent = this._coarse ? '单指拖动环绕 · 双指缩放' : '拖动环绕 · 滚轮缩放';
+    const useBtn = document.createElement('button');
+    useBtn.type = 'button';
+    useBtn.className = 'lab-focus-use';
+    useBtn.textContent = this._coarse ? '使用' : '使用 (E)';
+    useBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    useBtn.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); this.use(); });
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'lab-focus-exit';
@@ -225,6 +246,7 @@ export class LabFocus {
     btn.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); this.exit(); });
     bar.appendChild(nameEl);
     bar.appendChild(tip);
+    if (this.onUse) bar.appendChild(useBtn);
     bar.appendChild(btn);
     bar.addEventListener('pointerdown', (ev) => ev.stopPropagation());
     document.body.appendChild(bar);

@@ -12,6 +12,7 @@ import * as THREE from 'three';
 import { isEditableTarget } from '../core/Input.js';
 import { isCoarsePointer } from '../util/isCoarse.js';
 import { LAB_ITEMS, CONTAINERS } from './LabScene.js';
+import { reagentToolOf } from './LabPour.js';
 import { isCircuitItem } from './physics/circuitLab.js';
 
 const LABELS = new Map(LAB_ITEMS.map((i) => [i.name, i.label]));
@@ -50,16 +51,19 @@ const INFO = {
   tweezers: '镊子：夹取块状 / 颗粒固体药品（锌粒、铁钉、铜片……）',
   wash_bottle: '洗瓶：盛蒸馏水，冲洗内壁或定容时加水',
   volumetric_flask: '容量瓶：配制一定物质的量浓度的溶液',
+  reagent_shelf: '试剂架：点「使用」选已有试剂瓶，或输入化学式配制新试剂瓶',
 };
 
 const DEG = Math.PI / 180;
 
 export class LabInteract {
-  constructor({ labScene, camera, onToast, onOpenChem, onOpenExp, onOpenCircuit, onFocus, onPickItem } = {}) {
+  constructor({ labScene, camera, onToast, onOpenChem, onOpenExp, onOpenCircuit, onOpenShelf, onFocus, onPickItem, onContentsChanged } = {}) {
     this.lab = labScene;
     this.camera = camera;
     this.onToast = typeof onToast === 'function' ? onToast : () => {};
     this.onOpenChem = typeof onOpenChem === 'function' ? onOpenChem : () => {};
+    // 对准试剂架按 E → 打开试剂架面板（选已有试剂瓶 / 输入化学式配制）
+    this.onOpenShelf = typeof onOpenShelf === 'function' ? onOpenShelf : null;
     // 对准玻璃容器按 E → 打开「实验面板」（加药品 / 反应）；没挂这个回调时退回旧的化学分析面板
     this.onOpenExp = typeof onOpenExp === 'function' ? onOpenExp : null;
     // 对准电学元件（电池盒/灯泡/开关/电阻）按 E → 打开「电学实验面板」（接线柱连导线 / 读数）
@@ -67,12 +71,15 @@ export class LabInteract {
     // 对准仪器按 T / 点「专注」→ 相机移到仪器近旁环绕观察（LabFocus）
     this.onFocus = typeof onFocus === 'function' ? onFocus : null;
     this.onPickItem = typeof onPickItem === 'function' ? onPickItem : null;
+    this.onContentsChanged = typeof onContentsChanged === 'function' ? onContentsChanged : null;
     this.enabled = false;
     this.bag = [];                        // 旧字段（已弃用，保留空数组避免旧引用报错）
-    // 手持：最多一件「组合仪器」（取起时连整组组装件一起拿，显示在画面右下）
+    // 单手持：最多一件「组合仪器」或一瓶试剂（显示在画面右下）
     this.held = null;                     // { name, rotY, parts:[...], ... }，见 LabScene.collectAssembly
+    this.heldBottle = null;               // 手上拿着的试剂瓶（reagent 对象），来自试剂架
     this._heldView = null;                // 画面里的手持模型（挂在 scene 上，每帧跟随相机）
     this._heldSwayT = 0;                  // 手持晃动相位
+    this._pouring = false;                // 正在播放手持瓶倾倒动效（临时隐藏手持模型）
     // 触屏：提示条里显示可点的「使用 / 取 / 组装」按钮（手机没有 Q / E / F 键）
     this._coarse = isCoarsePointer();
     this._ray = new THREE.Raycaster();
@@ -103,6 +110,16 @@ export class LabInteract {
     if (!this.enabled || !this._hover) return;
     const item = this._hover;
     const label = this._label(item.name);
+    if (item.name === 'reagent_shelf') {
+      if (this.onOpenShelf) this.onOpenShelf();
+      else this.onToast('试剂架面板未就绪');
+      return;
+    }
+    if (this.heldBottle) {
+      if (CONTAINERS.has(item.name)) { this.pourHeldBottle(item); return; }
+      this.onToast('手里拿着「' + (this.heldBottle.name || this.heldBottle.formula) + '」：对准容器按 E 倾倒，按 F 放回试剂架');
+      return;
+    }
     if (isCircuitItem(item.name)) {
       if (this.onOpenCircuit) {
         this.onOpenCircuit(item);
@@ -116,7 +133,7 @@ export class LabInteract {
     if (CONTAINERS.has(item.name)) {
       if (this.onOpenExp) {
         this.onOpenExp(item);
-        this.onToast('「' + label + '」：在实验面板里加药品，做反应');
+        this.onToast('「' + label + '」：看内容物 / 加热 / 连导气管；加药请去试剂架取瓶后倾倒');
       } else {
         this.onOpenChem();
         this.onToast('「' + label + '」：在「化学」面板输入反应式，做配平与可行性分析');
@@ -126,13 +143,24 @@ export class LabInteract {
     this.onToast(INFO[item.name] || (label + '：暂时没有可执行的操作'));
   }
 
+  /** 专注视角下的「使用」：把指定仪器当作当前目标执行同一条分派 */
+  activateFor(item) {
+    if (!item) return;
+    const prev = this._hover;
+    const was = this.enabled;
+    this._hover = item;
+    this.enabled = true;
+    try { this.activate(); }
+    finally { this.enabled = was; this._hover = prev; }
+  }
+
   // ---------------------------------------------------------------------
   // 每帧
   // ---------------------------------------------------------------------
   update(dt = 0.016) {
     const lab = this.lab;
-    // 手持模型只在正常准星模式下显示（搭建模式 / 专注视角 / 面板里不显示）
-    if (this._heldView) this._heldView.visible = !!this.enabled && !!lab && !!lab.root;
+    // 手持模型只在正常准星模式下显示（搭建模式 / 专注视角 / 面板 / 倾倒动效中不显示）
+    if (this._heldView) this._heldView.visible = !!this.enabled && !!lab && !!lab.root && !this._pouring;
     if (!this.enabled) return;
     this._t += dt;
     if (!lab || !lab.root) { this._setHover(null); this._showHint(''); return; }
@@ -151,26 +179,43 @@ export class LabInteract {
     if (item) this._tickHighlight();
 
     const held = this.held;
+    const bottle = this.heldBottle;
+    const bLabel = bottle ? (bottle.name || bottle.formula) : '';
     if (item) {
       const label = this._esc(this._label(item.name));
+      const canPour = bottle && CONTAINERS.has(item.name);
+      const isShelf = item.name === 'reagent_shelf';
+      const primaryAct = canPour ? '倾倒' : (bottle ? '使用' : '使用');
+      const primary = bottle && !canPour ? '' : (this._coarse
+        ? this._hintBtn('use', primaryAct, 'is-primary')
+        : '<span class="lab-use-k"><kbd>E</kbd> ' + primaryAct + '</span>');
       this._showHint(
         '<b>' + label + '</b>' +
-        (this._coarse
-          ? this._hintBtn('use', '使用') + this._hintBtn('focus', '专注') +
-            (held ? this._hintBtn('assemble', '组装', 'is-primary') : this._hintBtn('pick', '取'))
-          : '<span class="lab-use-k"><kbd>E</kbd> 使用</span>' +
-            '<span class="lab-use-k"><kbd>T</kbd> 专注</span>' +
-            (held ? '<span class="lab-use-k"><kbd>F</kbd> 组装</span>' : '<span class="lab-use-k"><kbd>Q</kbd> 取</span>')) +
-        (held ? '<span class="lab-use-bag">手持 ' + this._esc(this._label(held.name)) + '</span>' : '')
+        primary +
+        (isShelf ? '' : (this._coarse
+          ? this._hintBtn('focus', '专注')
+          : '<span class="lab-use-k"><kbd>T</kbd> 专注</span>')) +
+        (bottle
+          ? (this._coarse
+            ? this._hintBtn('assemble', '放回试剂架')
+            : '<span class="lab-use-k"><kbd>F</kbd> 放回试剂架</span>')
+          : (held || isShelf
+            ? ''
+            : (this._coarse
+              ? this._hintBtn('pick', '取')
+              : '<span class="lab-use-k"><kbd>Q</kbd> 取</span>'))) +
+        (held ? '<span class="lab-use-bag">手持 ' + this._esc(this._label(held.name)) + '</span>' : '') +
+        (bottle ? '<span class="lab-use-bag">手持试剂瓶 ' + this._esc(bLabel) + '</span>' : '')
       );
-    } else if (held) {
-      const label = this._esc(this._label(held.name));
-      const n = held.parts ? held.parts.length : 1;
+    } else if (bottle || held) {
+      const txt = bottle
+        ? ('手持试剂瓶「' + this._esc(bLabel) + '」')
+        : ('手持「' + this._esc(this._label(held.name)) + '」' + (held.parts && held.parts.length > 1 ? '（组合 ' + held.parts.length + ' 件）' : ''));
       this._showHint(
-        '<span class="lab-use-bag">手持「' + label + '」' + (n > 1 ? '（组合 ' + n + ' 件）' : '') + '</span>' +
+        '<span class="lab-use-bag">' + txt + '</span>' +
         (this._coarse
-          ? this._hintBtn('assemble', '组装 / 放下', 'is-primary')
-          : '<span class="lab-use-k"><kbd>F</kbd> 组装 / 放下</span>')
+          ? this._hintBtn('assemble', bottle ? '放回试剂架' : '组装 / 放下', 'is-primary')
+          : '<span class="lab-use-k"><kbd>F</kbd> ' + (bottle ? '放回试剂架' : '组装 / 放下') + '</span>')
       );
     } else {
       this._showHint('');
@@ -187,7 +232,7 @@ export class LabInteract {
   // 射线
   // ---------------------------------------------------------------------
   _pickItem() {
-    const items = this.lab.placed;
+    const items = this.lab.placed.concat(Array.isArray(this.lab.fixtures) ? this.lab.fixtures : []);
     if (!items.length) return null;
     this._ray.setFromCamera(CENTER, this.camera);
     this._ray.far = MAX_DIST;
@@ -230,7 +275,7 @@ export class LabInteract {
 
   _highlight(item) {
     item.object.traverse((o) => {
-      if (!o.isMesh || !o.material || !this._isShown(o)) return;
+      if (!o.isMesh || !o.material || o.userData.noHighlight || !this._isShown(o)) return;
       const orig = o.material;
       const arr = Array.isArray(orig) ? orig : [orig];
       const clones = arr.map((m) => {
@@ -305,13 +350,17 @@ export class LabInteract {
   /** Q 取：把准星指的仪器（连同组装在上面的整组部件）取到手里；最多只能拿一件 */
   pickUp() {
     if (!this.enabled) return;
-    if (this.held) {
-      this.onToast('手里已有「' + this._label(this.held.name) + '」，按 F 先放下 / 组装才能再取');
+    if (this.held || this.heldBottle) {
+      this.onToast('手里已有「' + (this.heldBottle ? (this.heldBottle.name || this.heldBottle.formula) : this._label(this.held.name)) + '」，按 F 先放下才能再取');
       return;
     }
     const hover = this._hover;
     if (!hover) {
       this.onToast('先用准星对准一件仪器，再按 Q 取');
+      return;
+    }
+    if (hover.name === 'reagent_shelf') {
+      if (this.onOpenShelf) this.onOpenShelf();
       return;
     }
     const combo = typeof this.lab.collectAssembly === 'function' ? this.lab.collectAssembly(hover) : null;
@@ -334,6 +383,7 @@ export class LabInteract {
   /** F 组装键（Game 统一互动键分派进来）：手里有东西 → 放到准星处（兼容仪器上自动吸附组装）；空手 → 就近组装准星指的仪器 */
   assembleKey() {
     if (!this.enabled) return;
+    if (this.heldBottle) { this.putBackBottle(); return; }
     if (this.held) { this.placeHeld(); return; }
     const hover = this._hover;
     if (!hover) {
@@ -380,14 +430,71 @@ export class LabInteract {
     this.onToast((n > 1 ? '已组装放置：' : '已放置：') + this._label(combo.name) + (n > 1 ? '（' + n + ' 件）' : ''));
   }
 
+  /** 从试剂架取一瓶试剂到手里（单手持：与组合仪器互斥） */
+  takeBottle(reagent) {
+    if (!this.enabled || !reagent) return false;
+    if (this.held || this.heldBottle) {
+      this.onToast('手里已有东西，按 F 先放回才能再取试剂瓶');
+      return false;
+    }
+    this.heldBottle = reagent;
+    this._buildHeldView();
+    this.onToast('已取试剂瓶：' + (reagent.name || reagent.formula) + ' · 对准容器按 E 倾倒');
+    return true;
+  }
+
+  /** 把试剂瓶放回架子（清空手持） */
+  putBackBottle() {
+    if (!this.heldBottle) return;
+    const label = this.heldBottle.name || this.heldBottle.formula;
+    this.heldBottle = null;
+    this._disposeHeldView();
+    this.onToast('已放回试剂架：' + label);
+  }
+
+  /** 手持瓶倾倒时的世界位姿（供 LabPour 从手里出发、倒完回到手里） */
+  getHandPose() {
+    const g = this._heldView;
+    if (!g) return null;
+    g.updateMatrixWorld(true);
+    const e = g.matrixWorld.elements;
+    return {
+      pos: new THREE.Vector3(e[12], e[13], e[14]),
+      quat: g.quaternion.clone(),
+    };
+  }
+
+  /** 对准容器按 E：用手里的试剂瓶真实倾倒（倾倒完成后自动判定反应） */
+  pourHeldBottle(item) {
+    const reagent = this.heldBottle;
+    if (!reagent || !item || !this.lab || typeof this.lab.pourReagent !== 'function') return;
+    this._pouring = true;
+    const tip = reagentToolOf(reagent, item.name);
+    this.onToast('倾倒 ' + (reagent.name || reagent.formula) + '（' + tip.label + '）…');
+    this.lab.pourReagent(item, reagent, { hand: this }).then((ok) => {
+      this._pouring = false;
+      if (!ok) return;
+      const rx = typeof this.lab.autoReact === 'function' ? this.lab.autoReact(item) : null;
+      if (rx) {
+        this.onToast('反应开始：' + (rx.label || reagent.formula) + (rx.duration ? '（约 ' + rx.duration.toFixed(1) + ' 秒）' : ''));
+      } else {
+        this.onToast('已加入：' + (reagent.name || reagent.formula));
+      }
+      if (this.onContentsChanged) this.onContentsChanged(item);
+    }).catch((e) => {
+      this._pouring = false;
+      console.warn('[LabInteract] 手持倾倒失败:', e);
+    });
+  }
+
   // ---- 手持模型（显示在画面右下角，跟随相机轻微晃动） ----
   _buildHeldView() {
     this._disposeHeldView();
-    if (!this.held || !this.lab || !this.lab.scene) return;
-    if (typeof this.lab.buildHeldModel !== 'function') return;
+    if (!this.lab || !this.lab.scene) return;
     let g = null;
     try {
-      g = this.lab.buildHeldModel(this.held);
+      if (this.heldBottle) g = typeof this.lab.buildHeldBottle === 'function' ? this.lab.buildHeldBottle(this.heldBottle) : null;
+      else if (this.held && typeof this.lab.buildHeldModel === 'function') g = this.lab.buildHeldModel(this.held);
     } catch (e) {
       console.warn('[LabInteract] 手持模型构建失败:', e);
     }
@@ -531,6 +638,8 @@ export class LabInteract {
     this._hover = null;
     this._disposeHeldView();
     this.held = null;
+    this.heldBottle = null;
+    this._pouring = false;
     this.bag.length = 0;
     this.lab = null;
   }

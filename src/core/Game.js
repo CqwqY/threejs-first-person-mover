@@ -50,6 +50,7 @@ import { LabInteract } from '../lab/LabInteract.js';
 import { LabFocus } from '../lab/LabFocus.js';
 import { LabPanels } from '../lab/ui/index.js';
 import { LabExpPanel } from '../lab/ui/ExpPanel.js';
+import { LabShelfPanel } from '../lab/ui/ShelfPanel.js';
 import { LabCircuitPanel } from '../lab/ui/CircuitExpPanel.js';
 import '../lab/ui/lab-ui.css';
 import { bakeTriMesh } from '../world/collision/trimesh.js';
@@ -65,7 +66,7 @@ import { PlayerManager } from '../player/PlayerManager.js';
 import { SchoolNpcManager } from '../player/SchoolNpcManager.js';
 import { PlayerState } from '../player/PlayerState.js';
 import { LocalPlayer } from '../player/LocalPlayer.js';
-import { setModelScale, setHeldItem, setNameTagsVisible, setHealthBarsVisible, createHeldWeapon, tickPlayerModels, spinHeldBarrels, setModelDead, applySkinToGroup } from '../player/PlayerModel.js';
+import { setModelScale, setHeldItem, setNameTagsVisible, setHealthBarsVisible, createHeldWeapon, tickPlayerModels, spinHeldBarrels, setModelDead, applySkinToGroup, setStudentSceneScale } from '../player/PlayerModel.js';
 import { SKINS, getUrlSkinId, getSkinId, setSkin, skinIdFromLabel, skinLabelOf } from '../player/SkinSystem.js';
 import { getBagKey, addToBag, loadBag, removeFromBag, setBagAccount, bagCloudEnabled, syncBag, takeGuestBag } from '../player/Inventory.js';
 import { markSaveDirty } from '../player/CloudSave.js';
@@ -722,7 +723,8 @@ export class Game {
     this._labTool = null;
     this._labInteract = null;      // 准星交互（E 使用 / Q 取 / F 组装 / T 专注），与搭建工具互斥
     this._labPanels = null;
-    this._labExp = null;           // 容器实验面板（F 对准玻璃容器打开）
+    this._labExp = null;           // 容器实验面板（E 对准玻璃容器打开）
+    this._labShelf = null;         // 试剂架面板（E 对准试剂架打开：选瓶 / 手输化学式）
     this._labCircuit = null;       // 电学实验面板（F 对准电学元件打开：接线柱连导线 / 读数）
     this._labFocus = null;         // 专注视角（相机飞近某件仪器，拖动环绕 / 滚轮缩放）
     this._labFocusLock = false;    // 专注视角是否正握着 movementLocked（只清自己加的那层锁）
@@ -2602,6 +2604,14 @@ export class Game {
     });
     await this._lab.build();
     const spawn = this._lab.getSpawnPoint();
+    // 实验室仪器尺寸接近真实（试管 15cm、烧杯 7cm），1.7m 学生显得过大 →
+    // 进实验室时把体型缩到 0.62（眼睛与桌面几乎齐平，小玻璃仪器看得清），离开恢复。
+    const LAB_STUDENT_SCALE = 0.62;
+    setStudentSceneScale(LAB_STUDENT_SCALE);
+    if (this.localPlayer && this.localPlayer.physics) {
+      this.localPlayer.physics.sizeScale = LAB_STUDENT_SCALE;
+      this.localPlayer.physics.sizeTarget = LAB_STUDENT_SCALE;
+    }
     if (spawn) this._teleportLocal(spawn.x, spawn.y, spawn.z);
     // 专注视角：相机飞近某件仪器（拖动环绕 / 滚轮或双指缩放）；建造模式与准星交互共用同一个 onFocus
     this._labFocus = new LabFocus({
@@ -2617,6 +2627,7 @@ export class Game {
         if (this._labFocusLock && this.localPlayer) this.localPlayer.movementLocked = false;
         this._labFocusLock = false;
       },
+      onUse: (item) => this._labUseItem(item),
     });
     const focusItem = (item) => { if (this._labFocus) this._labFocus.focus(item); };
     this._labTool = new LabBuildTool({
@@ -2643,10 +2654,23 @@ export class Game {
     this._labTool.setHotbarVisible(true);
     // 数据面板：化学 / 物理 / 电路三个标签，进实验室时挂上（默认全部收起，点左上切换条才开）
     this._labPanels = new LabPanels().mount();
-    // 容器实验面板：F 对准玻璃容器 → 加药品 / 加热 / 开始反应
+    // 容器实验面板：E 对准玻璃容器 → 内容物 / 加热 / 仪器互联 / 反应分析
     this._labExp = new LabExpPanel({
       labScene: this._lab,
       onToast: (msg) => this._toast(msg),
+    }).mount();
+    // 试剂架面板：E 对准东墙试剂架 → 选已有试剂瓶或手输化学式配制，拿到手里
+    this._labShelf = new LabShelfPanel({
+      labScene: this._lab,
+      onToast: (msg) => this._toast(msg),
+      onTakeBottle: (reagent) => {
+        const ok = this._labInteract ? this._labInteract.takeBottle(reagent) : false;
+        if (!ok) return false;
+        if (this._labExp) this._labExp.close();
+        if (this._labCircuit) this._labCircuit.close();
+        if (this._labShelf) this._labShelf.close();
+        return true;
+      },
     }).mount();
     // 电学实验面板：F 对准电池盒 / 灯泡 / 开关 / 电阻 → 接导线、拨开关、看电流电压
     this._labCircuit = new LabCircuitPanel({
@@ -2659,27 +2683,52 @@ export class Game {
       camera: this.camera,
       onToast: (msg) => this._toast(msg),
       onOpenChem: () => { if (this._labPanels) this._labPanels.show('chem'); },
+      onOpenShelf: () => {
+        if (this._labExp) this._labExp.close();
+        if (this._labCircuit) this._labCircuit.close();
+        if (this._labShelf) this._labShelf.open();
+      },
       onOpenExp: (item) => {
         if (this._labCircuit) this._labCircuit.close();
+        if (this._labShelf) this._labShelf.close();
         if (this._labExp) this._labExp.openFor(item);
       },
       onOpenCircuit: (item) => {
         if (this._labExp) this._labExp.close();
+        if (this._labShelf) this._labShelf.close();
         if (this._labCircuit) this._labCircuit.openFor(item);
       },
       onPickItem: (item) => {
         if (this._labExp && this._labExp.getItem() === item) this._labExp.close();
+        if (this._labShelf) this._labShelf.close();
         if (this._labCircuit && this._labCircuit._focus === item) this._labCircuit.close();
         if (this._labFocus && this._labFocus.isActive() && this._labFocus.getItem() === item) this._labFocus.exit(true);
       },
       onFocus: focusItem,
+      onContentsChanged: (item) => {
+        if (this._labExp && this._labExp.isOpen() && this._labExp.getItem() === item) this._labExp.render();
+      },
     });
     this._toast(this._coarsePointer
-      ? '实验室已就绪：底部物品栏选仪器，准星对准容器点「使用」加药做实验'
-      : '实验室已就绪：底部物品栏选仪器放置，准星对准容器 E 使用 / Q 取 / F 组装');
+      ? '实验室已就绪：东墙试剂架取药，对准容器点「使用」倾倒；底部物品栏放仪器'
+      : '实验室已就绪：东墙试剂架选瓶 / 输入化学式配制，手持对准容器 E 倾倒；Q 取 / F 组装 / T 专注');
+  }
+
+  /** 专注视角下的「使用」：与准星 E 共用同一条分派，手持试剂瓶时要求先退出专注再倾倒 */
+  _labUseItem(item) {
+    if (!item || !this._labInteract) return;
+    if (this._labInteract.heldBottle) {
+      this._toast('先退出专注视角（Esc / T），再对准容器倾倒试剂');
+      return;
+    }
+    this._labInteract.activateFor(item);
   }
 
   _disposeLab() {
+    setStudentSceneScale(1);
+    if (this.localPlayer && this.localPlayer.physics) {
+      this.localPlayer.physics.sizeTarget = 1;
+    }
     // 专注视角先拆：它挂着 window 事件与相机覆盖，晚于 labScene.dispose 会读到空 root
     if (this._labFocus) {
       this._labFocus.dispose();
@@ -2696,6 +2745,10 @@ export class Game {
     if (this._labExp) {
       this._labExp.unmount();
       this._labExp = null;
+    }
+    if (this._labShelf) {
+      this._labShelf.unmount();
+      this._labShelf = null;
     }
     if (this._labCircuit) {
       this._labCircuit.unmount();
@@ -2745,8 +2798,8 @@ export class Game {
       // 默认进普通第一人称模式（准星对准仪器 → 高亮 → E 使用 / Q 取 / F 组装 / T 专注），点底部物品栏才切到放置模式
       this._setLabToolActive(false, true);
       this._toast(this._coarsePointer
-        ? '实验室已进入：底部物品栏选仪器，准星对准仪器点「使用 / 取 / 组装」'
-        : '实验室已进入：底部物品栏选仪器放置，准星对准仪器 E 使用 / Q 取 / F 组装');
+        ? '实验室已进入：东墙试剂架取药，手持试剂瓶对准容器点「使用」倾倒；底部物品栏放仪器'
+        : '实验室已进入：东墙试剂架选瓶 / 输入化学式配制，手持对准容器 E 倾倒；Q 取 / F 组装 / T 专注');
     });
   }
 

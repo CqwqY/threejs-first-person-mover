@@ -1,0 +1,95 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>lab shelf / focus / mobile test</title>
+<style>html,body{margin:0;height:100%;background:#05080c;overflow:hidden}canvas{display:block}</style>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { LabScene } from '/src/lab/LabScene.js';
+import { LabInteract } from '/src/lab/LabInteract.js';
+import { LabFocus } from '/src/lab/LabFocus.js';
+import { LabShelfPanel } from '/src/lab/ui/ShelfPanel.js';
+import { LabExpPanel } from '/src/lab/ui/ExpPanel.js';
+import { LabBuildTool } from '/src/lab/LabBuildTool.js';
+import '/src/lab/ui/lab-ui.css';
+
+const W = 1280, H = 720;
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0f16);
+const camera = new THREE.PerspectiveCamera(56, W / H, 0.03, 60);
+camera.position.set(-0.44, 1.35, 0.55);
+camera.lookAt(-0.45, 1.0, -0.32);
+camera.updateMatrixWorld(true);
+
+window.__err = null;
+try {
+  const lab = new LabScene({ scene });
+  await lab.build();
+  window.__lab = lab;
+  window.__toasts = [];
+  window.__lastToast = '';
+  const toast = (m) => { window.__lastToast = m; window.__toasts.push(m); if (window.__toasts.length > 30) window.__toasts.shift(); };
+  const exp = new LabExpPanel({ labScene: lab, onToast: toast }).mount();
+  const shelf = new LabShelfPanel({
+    labScene: lab, onToast: toast,
+    onTakeBottle: (r) => { const ok = interact.takeBottle(r); if (ok) shelf.close(); return ok; },
+  }).mount();
+  const interact = new LabInteract({
+    labScene: lab, camera, onToast: toast,
+    onOpenExp: (it) => exp.openFor(it),
+    onOpenShelf: () => shelf.open(),
+    onFocus: (it) => focus.focus(it),
+  });
+  interact.setEnabled(true);
+  const focus = new LabFocus({
+    camera, domElement: renderer.domElement, labScene: lab, onToast: toast,
+    onUse: (it) => {
+      if (interact.heldBottle) { toast('先退出专注视角再倾倒'); return; }
+      interact.activateFor(it);
+    },
+  });
+  const tool = new LabBuildTool({ labScene: lab, camera, domElement: renderer.domElement, onNotify: toast, onFocus: (it) => focus.focus(it) });
+  tool.setHotbarVisible(true);
+  window.__exp = exp;
+  window.__shelf = shelf;
+  window.__interact = interact;
+  window.__focus = focus;
+  window.__tool = tool;
+  window.__aimItem = (item, dist = 0.55, dy = 0.12) => {
+    const bb = lab.itemBounds(item);
+    const c = bb.getCenter(new THREE.Vector3());
+    camera.position.set(c.x, c.y + dy, c.z + dist);
+    camera.lookAt(c.x, c.y, c.z);
+    camera.updateMatrixWorld(true);
+    interact.update(0.016);
+    return interact._hover ? interact._hover.name + '#' + interact._hover.id : null;
+  };
+  window.__aimShelf = () => {
+    const s = lab.fixtures[0];
+    camera.position.set(s.x - 0.75, 1.55, s.z);
+    camera.lookAt(s.x, 1.72, s.z);
+    camera.updateMatrixWorld(true);
+    interact.update(0.016);
+    return interact._hover ? interact._hover.name : null;
+  };
+  window.__key = (code) => window.dispatchEvent(new KeyboardEvent('keydown', { code, bubbles: true }));
+  window.__step = (dt = 0.016) => { interact.update(dt); focus.update(dt); tool.update(); lab.update(dt); renderer.render(scene, camera); };
+  window.__step();
+  // 持续渲染帧：让 CSS 过渡（底部抽屉滑入）在无头浏览器里也能推进
+  const _tick = () => { renderer.render(scene, camera); requestAnimationFrame(_tick); };
+  requestAnimationFrame(_tick);
+  window.__ready = true;
+} catch (e) {
+  window.__err = String((e && e.stack) || e);
+}
+</script>
+</body>
+</html>
