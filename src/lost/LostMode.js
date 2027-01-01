@@ -262,7 +262,18 @@ const CSS_TEXT = `
   #lost-ui .lv-hudwrap{position:fixed;inset:0;display:none;pointer-events:none;}
   #lost-ui .lv-vig{position:absolute;inset:0;background:radial-gradient(ellipse at center,transparent 56%,rgba(4,10,18,.52) 100%);}
   #lost-ui .lv-lowhp{position:absolute;inset:0;opacity:0;transition:opacity .35s;background:radial-gradient(ellipse at center,transparent 50%,rgba(217,83,79,.55) 100%);}
-  #lost-ui .lv-lowhp.on{opacity:1;}
+  #lost-ui .lv-lowhp.on{opacity:1;animation:lvLowPulse 1.1s ease-in-out infinite;}
+  #lost-ui .lv-wavebanner{position:absolute;left:50%;top:18%;transform:translate(-50%,-8px);opacity:0;pointer-events:none;
+    text-align:center;transition:opacity .28s,transform .28s;}
+  #lost-ui .lv-wavebanner.on{opacity:1;transform:translate(-50%,0);}
+  #lost-ui .lv-wavebanner b{display:block;font:900 30px/1.1 var(--kui-font-num);color:#eafcff;letter-spacing:.06em;
+    text-shadow:0 0 18px rgba(64,196,255,.55),0 2px 6px rgba(0,0,0,.85);}
+  #lost-ui .lv-wavebanner.boss b{color:#ffd0f4;text-shadow:0 0 22px rgba(228,92,255,.7),0 2px 6px rgba(0,0,0,.85);}
+  #lost-ui .lv-wavebanner span{display:inline-block;margin-top:6px;padding:3px 12px;border:1px solid rgba(160,220,255,.45);
+    border-radius:99px;font:700 12px/1.4 var(--kui-font-num);color:#bfefff;background:rgba(8,20,34,.55);}
+  #lost-ui .lv-wavebanner.boss span{border-color:rgba(255,140,240,.55);color:#ffd0f4;background:rgba(40,6,40,.55);}
+  #lost-ui .lv-lowhp.on.is-crit{animation-duration:.62s;}
+  @keyframes lvLowPulse{0%,100%{opacity:.42}42%{opacity:1}}
   #lost-ui .lv-dmgv{position:absolute;inset:0;opacity:0;background:radial-gradient(ellipse at center,rgba(217,83,79,0) 38%,rgba(217,83,79,.62) 100%);}
   #lost-ui .lv-nums{position:absolute;inset:0;overflow:hidden;}
   #lost-ui .dnum{position:absolute;transform:translate(-50%,-50%);font:800 16px/1 var(--kui-font-num);color:#bfefff;
@@ -1357,6 +1368,13 @@ export class LostMode {
     ui.combo.appendChild(ui.comboNum); ui.combo.appendChild(ui.comboTxt);
     hud.appendChild(ui.combo);
 
+    // 波次横幅：大字编号 + 副标题（开局 / 换波时 2.2s，不挡准星）
+    ui.waveBanner = h('div', 'lv-wavebanner');
+    ui.waveBannerB = h('b');
+    ui.waveBannerS = h('span');
+    ui.waveBanner.appendChild(ui.waveBannerB); ui.waveBanner.appendChild(ui.waveBannerS);
+    hud.appendChild(ui.waveBanner);
+
     // 雾能过载槽（底部居中；触屏模式隐藏，改由「过载」按钮显示百分比）
     ui.overWrap = h('div', 'lv-over');
     const overHead = h('div', 'lv-overhead');
@@ -1780,6 +1798,37 @@ export class LostMode {
   _setProgress(p, msg) {
     this.ui.loadFill.style.width = Math.round(clamp(p, 0.04, 1) * 100) + '%';
     if (msg) this.ui.loadStage.textContent = msg;
+  }
+
+  // 波次副标题：点出本波新登场的怪种（按波数递增判断），没有新怪时给通用战术提示
+  _waveHint(w) {
+    if (!w || !w.types || !w.types.length) return '';
+    const seen = new Set();
+    for (let i = 0; i < this.G.waveIdx; i++) {
+      const pw = this._waveDef(i);
+      if (pw && pw.types) for (const t of pw.types) seen.add(t);
+    }
+    const fresh = [];
+    for (const t of w.types) if (!seen.has(t) && fresh.indexOf(t) < 0) fresh.push(t);
+    if (fresh.length) {
+      const nm = (id) => ((MONSTERS[id] && MONSTERS[id].name) || id);
+      return '新敌种 · ' + fresh.slice(0, 2).map(nm).join(' / ');
+    }
+    return w.count >= 48 ? '敌潮涌来 · 省着用过载' : '';
+  }
+
+  // 波次横幅：
+  _waveBanner(title, sub, boss) {
+    const ui = this.ui;
+    if (!ui.waveBanner) return;
+    ui.waveBannerB.textContent = title;
+    ui.waveBannerS.textContent = sub || '';
+    ui.waveBanner.classList.toggle('boss', !!boss);
+    ui.waveBanner.classList.remove('on');
+    void ui.waveBanner.offsetWidth;
+    ui.waveBanner.classList.add('on');
+    clearTimeout(this._waveBannerTimer);
+    this._waveBannerTimer = setTimeout(() => ui.waveBanner.classList.remove('on'), 2200);
   }
 
   _toast(msg, ms = 1600) {
@@ -3611,13 +3660,13 @@ export class LostMode {
       ui.waveLabel.textContent = '无尽 · 第 ' + (idx + 1) + ' 波';
       if (w.boss) {
         musicMode('boss');
-        if (!silent) { this._toast('无尽 · 第 ' + (idx + 1) + ' 波 · 广播怪', 2000); sfx('boss'); }
-      } else { musicMode('calm'); if (!silent) { this._toast('无尽 · 第 ' + (idx + 1) + ' 波', 1300); sfx('wave'); } }
+        if (!silent) { this._waveBanner('无尽 ' + (idx + 1), '广播怪来袭', true); sfx('boss'); }
+      } else { musicMode('calm'); if (!silent) { this._waveBanner('无尽 ' + (idx + 1), '守住阵线'); sfx('wave'); } }
     } else {
       const totalW = this._mode().bossRush ? 8 : WAVES.length;
       ui.waveLabel.textContent = w.boss ? '最终波 · 广播怪' : ('第 ' + (idx + 1) + ' / ' + totalW + ' 波');
-      if (w.boss) { musicMode('boss'); if (!silent) { this._toast('最终波 · 广播怪', 2200); sfx('boss'); } }
-      else { musicMode('calm'); if (!silent) { this._toast('第 ' + w.n + ' 波 来袭', 1500); sfx('wave'); } }
+      if (w.boss) { musicMode('boss'); if (!silent) { this._waveBanner('最终波', '广播怪 · 拆掉三根电线', true); sfx('boss'); } }
+      else { musicMode('calm'); if (!silent) { this._waveBanner('第 ' + w.n + ' 波', this._waveHint(w), false); sfx('wave'); } }
     }
     // 全校广播：每波开始重置 20s 计时
     if (this.P.passives && this.P.passives.broadcast) this.P.broadcastNext = G.time + 20;
@@ -3682,7 +3731,10 @@ export class LostMode {
       return;
     }
     if (G.waveSpawned < w.count) {
-      const interval = w.dur / w.count;
+      // 追杀节奏：场上怪少于本波预期的 35% 时刷怪提速（最高 2.2 倍）——清得快就立刻涌上来，不空场等
+      const expectAlive = Math.max(3, Math.min(MAX_ALIVE, w.count * 0.35));
+      const rush = this.enemies.length < expectAlive ? Math.min(2.2, 1 + (1 - this.enemies.length / expectAlive) * 1.6) : 1;
+      const interval = w.dur / w.count / rush;
       G.waveAcc += dt;
       while (G.waveAcc >= interval && G.waveSpawned < w.count) {
         if (this.enemies.length >= MAX_ALIVE) { G.waveAcc = interval; break; }
@@ -3788,7 +3840,7 @@ export class LostMode {
       const dur = Math.max(1, G.waveTime || 1);
       const q = (p) => log[Math.min(log.length - 1, Math.floor(log.length * p))] || 0;
       let acc = 0, wsum = 0;
-      const put = (kPart, weight) => { acc += clamp(kPart, 0.9, 2.8) * weight; wsum += weight; };
+      const put = (kPart, weight) => { acc += clamp(kPart, 0.9, 4.5) * weight; wsum += weight; };
       if (log.length >= 12) {
         // ① 命中分布：P25 / P50 / P75 各算「几发能死」，目标 4 发
         const shotsOf = (v) => base / Math.max(1, v);
@@ -3806,9 +3858,10 @@ export class LostMode {
       put(1 + clamp(0.30 - hurtRatio, -0.20, 0.30), 0.05);
       const startK = this._mode().dynStart;
       let k = wsum > 0 ? acc / wsum : startK;
-      k = clamp(k, 0.9, 2.8);
+      k = clamp(k, 0.9, 4.5);
       const prev = G.dynHpK || startK;
-      G.dynHpK = clamp(prev * 0.5 + k * 0.5, Math.max(0.9, prev * 0.90), 2.8);
+      // 平滑 0.4/0.6：比原来更快响应玩家火力变化；单波最多 +12%，不会突然跳难
+      G.dynHpK = clamp(prev * 0.4 + k * 0.6, Math.max(0.9, prev * 0.90), Math.min(4.5, prev * 1.12));
       G.dynDmgK = 1 + (G.dynHpK - 1) * 0.40;
     }
     G.hitLog = [];
@@ -3816,8 +3869,23 @@ export class LostMode {
   }
 
   // 玩家等级越高，怪物血量与伤害略微上调（每级 +2% 血 / +1.5% 伤）
-  _dynHp() { return ((this.G && this.G.dynHpK) || 1.25) * (1 + 0.02 * Math.max(0, ((this.P && this.P.level) || 1) - 1)); }
-  _dynDmg() { return ((this.G && this.G.dynDmgK) || 1.10) * (1 + 0.01 * Math.max(0, ((this.P && this.P.level) || 1) - 1)); }
+  // 怪物血量追踪玩家成长：以「玩家实际伤害倍率」为锚（粉笔加量/暴伤/多重弹都算进去），
+  // 而不是固定 2%/级 —— 中期玩家 DPS 翻 3~5 倍时，旧的固定比例完全追不上
+  _dynHp() {
+    const P = this.P;
+    const base = ((this.G && this.G.dynHpK) || 1.25);
+    const dmgK = (P && P.damageMul) || 1;                       // 玩家当前伤害倍率（含升级/被动）
+    const rateK = (P && P.baseFireRate && P.fireRate) ? Math.max(1, P.fireRate / PLAYER_DEF.fireRate) : 1;   // 射速相对开局
+    const multiK = (P && P.bullets) ? Math.max(1, P.bullets) : 1;                         // 多重弹
+    const growth = Math.sqrt(Math.max(1, dmgK) * Math.max(1, rateK) * Math.max(1, multiK));  // 几何平均，避免某一项爆表
+    return base * Math.min(4.2, 0.55 + 0.45 * growth);
+  }
+  _dynDmg() {
+    const P = this.P;
+    const base = ((this.G && this.G.dynDmgK) || 1.10);
+    const lvl = ((P && P.level) || 1) - 1;
+    return base * (1 + 0.035 * Math.max(0, lvl));              // 玩家血量/护盾成长后，怪物伤害也要跟
+  }
 
   // 巨大广播器的发光共鸣核心：绕塔旋转，过载时变金色放大，只有打中它才吃满伤害
   _makeBossCore(scene, e) {
@@ -4012,7 +4080,7 @@ export class LostMode {
   _hitArenaTarget(a, t, dmg, crit, hx, hy, hz) {
     const w = this.world, G = this.G;
     t.hp -= dmg;
-    this._spawnDamageNumber(hx, hy, hz, Math.round(dmg), crit ? 'crit' : '');
+    this._spawnDamageNumber(hx, hy, hz, Math.round(dmg), crit ? 'crit' : '', 't' + (t.id || t.kind || ''));
     if (w) w.vfx.burst(hx, hy, hz, t === a.core ? [1, 0.35, 0.5] : [0.8, 0.55, 1], crit ? 9 : 4, 4, 0.36, 0.28);
     sfx(crit ? 'crit' : 'hit');
     if (t.hp > 0) return;
@@ -4262,7 +4330,7 @@ export class LostMode {
     const dyn = early ? 1 : this._dynHp();
     const modeHp = def.boss ? m.bossHp : m.hp;
     const hpMul = early ? (1 + 0.06 * wv) * modeHp
-      : (def.boss ? (1 + 0.28 * over) : (1 + 0.035 * Math.min(10, wv)) * (1 + 0.16 * over)) * dyn * modeHp;
+      : (def.boss ? (1 + 0.28 * over) : (1 + 0.06 * Math.min(10, wv)) * (1 + 0.16 * over)) * dyn * modeHp;   // 波次基础增幅 6%/波：中期保底压力
     const spdMul = early ? m.speed : (1 + (wv < 7 ? 0.015 : 0.02) * Math.min(10, wv)) * (1 + Math.min(0.18, 0.012 * over)) * m.speed;
     // 精英修饰词：按本波 elite 概率随机套一种（Boss / 分裂出来的小怪不套）
     let elite = null;
@@ -4596,7 +4664,7 @@ export class LostMode {
     if (!G.hitLog) G.hitLog = [];
     if (G.hitLog.length >= 200) G.hitLog.shift();
     G.hitLog.push(dmg);
-    this._spawnDamageNumber(hx, hy, hz, Math.round(dmg), crit ? 'crit' : '');
+    this._spawnDamageNumber(hx, hy, hz, Math.round(dmg), crit ? 'crit' : '', e.netId ? ('e' + e.netId) : ('e' + e.cid));
     const col = this._enemyCol(e.type, e).rgb;
     this.world.vfx.burst(hx, hy, hz, col, crit ? 9 : 4, crit ? 5 : 3, crit ? 0.42 : 0.28, 0.28);
     sfx(crit ? 'crit' : 'hit');
@@ -4657,8 +4725,11 @@ export class LostMode {
     G.comboT = G.time + 2.6;
     if (G.combo > (G.comboBest || 0)) G.comboBest = G.combo;
     const isBossKill = !!e.def.boss;
+    // 连杀额外充能：前 comboFalloff 连杀全额，之后每多 1 连杀额外收益减半（防滚雪球）
+    const cf = Math.max(0, G.combo - OVERDRIVE.comboFalloff);
+    const comboExtra = Math.min(OVERDRIVE.comboFalloff, G.combo) * OVERDRIVE.comboGain + Math.min(6, cf) * OVERDRIVE.comboGain * 0.5;
     this._overGain(isBossKill ? OVERDRIVE.bossGain
-      : OVERDRIVE.killGain * (e.elite ? OVERDRIVE.eliteMul : 1) + Math.min(10, G.combo) * OVERDRIVE.comboGain);
+      : OVERDRIVE.killGain * (e.elite ? OVERDRIVE.eliteMul : 1) + comboExtra);
     if (isBossKill) this._tryHitstop(0.14); else if (e.elite) this._tryHitstop(0.06);
     if (P.killHeal > 0) {
       P.hp = Math.min(P.maxHp, P.hp + P.killHeal);
@@ -4767,9 +4838,33 @@ export class LostMode {
     el.classList.add('on');
   }
 
-  _spawnDamageNumber(wx, wy, wz, text, cls) {
+  // 伤害数字合并：同一目标 90ms 内连续命中只滚一条数字（密集火力下不再满屏糊字）
+  // key：目标标识（敌人传 'e' + 序号；场景靶传 't' + 序号）；不传 key 时退化为不合并
+  _spawnDamageNumber(wx, wy, wz, text, cls, key) {
     const w = this.world;
     if (!w) return;
+    if (key) {
+      const now = performance.now();
+      let hit = null;
+      for (const el of this.ui.nums.children) {
+        if (el._dkey === key && now - el._dt < 90) { hit = el; break; }
+      }
+      if (hit) {
+        hit._dsum = (hit._dsum || 0) + (Number(text) || 0);
+        hit._dt = now;
+        hit.textContent = String(Math.round(hit._dsum));
+        const isCrit = cls === 'crit' || hit._dcls === 'crit';
+        hit._dcls = isCrit ? 'crit' : '';
+        const big = Number(hit.textContent) >= 120;
+        hit.className = 'dnum' + (isCrit ? ' crit' : (big ? ' big' : ''));
+        const pr = this._v3.set(wx, wy, wz).project(w.camera);
+        if (pr.z <= 1) {
+          hit.style.left = ((pr.x * 0.5 + 0.5) * window.innerWidth + rand(-10, 10)) + 'px';
+          hit.style.top = ((-pr.y * 0.5 + 0.5) * window.innerHeight - 14) + 'px';
+        }
+        return;
+      }
+    }
     this._coopFxPush(['n', Math.round(wx * 10) / 10, Math.round(wy * 10) / 10, Math.round(wz * 10) / 10, String(text), cls || '']);
     this._v3.set(wx, wy, wz).project(w.camera);
     if (this._v3.z > 1) return;
@@ -4778,6 +4873,7 @@ export class LostMode {
     const el = document.createElement('div');
     el.className = 'dnum' + (cls ? ' ' + cls : '') + (!cls && Number(text) >= 120 ? ' big' : '');
     el.textContent = text;
+    if (key) { el._dkey = key; el._dt = performance.now(); el._dsum = Number(text) || 0; el._dcls = cls || ''; }
     el.style.left = ((this._v3.x * 0.5 + 0.5) * window.innerWidth + rand(-10, 10)) + 'px';
     el.style.top = ((-this._v3.y * 0.5 + 0.5) * window.innerHeight - 14) + 'px';
     box.appendChild(el);
@@ -4946,7 +5042,9 @@ export class LostMode {
     const G = this.G;
     if (this.state !== STATE.PLAYING || !(v > 0)) return;
     if ((G.over || 0) >= OVERDRIVE.max) return;
-    G.over = Math.min(OVERDRIVE.max, (G.over || 0) + v);
+    // 边际递减：槽越满充能越慢（前半槽全额，接近满槽约剩一半），中期火力起来后不会一梭子打满
+    const k = 1 - OVERDRIVE.falloff * ((G.over || 0) / OVERDRIVE.max);
+    G.over = Math.min(OVERDRIVE.max, (G.over || 0) + v * k);
   }
 
   // 雾能过载：槽满后手动释放 —— 冲击波清场 + 眩晕击退 + 弹药拉满 + 全技能冷却清零并各放一次 + 5s 增益
@@ -8114,6 +8212,19 @@ export class LostMode {
     if (low !== c.low) {
       c.low = low;
       ui.lowhp.classList.toggle('on', low);
+      if (!low) ui.lowhp.classList.remove('is-crit');
+      this._beatT = 0;
+    }
+    // 低血心跳：约 0.92s 一拍（两声），血量 <15% 加速到 0.56s 一拍
+    if (low) {
+      const hpK = P.hp / P.maxHp;
+      const beatGap = hpK < 0.15 ? 0.56 : 0.92;
+      ui.lowhp.classList.toggle('is-crit', hpK < 0.15);
+      if (this._beatT > 0) this._beatT -= dt;
+      if (this._beatT <= 0) {
+        this._beatT = beatGap;
+        sfx('beat', { hpK });
+      }
     }
     if (c.hp !== Math.ceil(P.hp) || c.maxHp !== P.maxHp) {
       const wasLow = c.hp / Math.max(1, c.maxHp) < 0.3;
@@ -8569,6 +8680,7 @@ export class LostMode {
     G.combo = 0; G.comboT = -9; G.comboBest = 0; G.over = 0;
     P.overT = 0; P.dashT = 0; P.dashCd = 0; P.dashVX = 0; P.dashVZ = 0;
     this._hitstopT = 0; this._slowT = 0; this._hsNext = 0;
+    this._beatT = 0;
     this._overFlash = 0; this._comboShown = false; this._dashCool = false; this._hitKillT = -9; this._overHintT = 0;
     c.over = -1; c.combo = -1;
     if (ui.overfx) ui.overfx.style.opacity = '0';
@@ -8578,6 +8690,7 @@ export class LostMode {
     if (ui.overKey) ui.overKey.textContent = 'Q';
     if (ui.btnDash) { ui.btnDash.classList.remove('is-cool'); ui.btnDash.textContent = '冲刺'; }
     ui.combo.classList.remove('on', 'pop');
+    if (ui.waveBanner) ui.waveBanner.classList.remove('on');
     const ms = this._mode().dynStart;
     G.waveK = 1; G.dynHpK = ms; G.dynDmgK = 1 + (ms - 1) * 0.40; G.runStart = 0;
     G.wvHurt = 0; G.wvHits = 0;

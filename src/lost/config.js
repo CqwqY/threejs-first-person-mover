@@ -198,12 +198,14 @@ export const PLAYER_DEF = {
 // 雾能过载（玩家主动爆发）：粉笔枪直接命中 / 击杀充能，满槽后可手动释放
 export const OVERDRIVE = {
   max: 100,          // 槽满值
-  hitGain: 1.3,      // 直接命中（粉笔枪 / 榴弹直击）
-  critGain: 2.4,     // 暴击命中
-  killGain: 2.2,     // 击杀基础充能（精英 = 基础 × eliteMul，Boss = bossGain）
+  hitGain: 0.35,     // 直接命中（粉笔枪 / 榴弹直击）：只作辅助，主力靠击杀
+  critGain: 0.8,     // 暴击命中
+  killGain: 3.2,     // 击杀基础充能（精英 = 基础 × eliteMul，Boss = bossGain）
   eliteMul: 4,
   bossGain: 20,
-  comboGain: 0.25,   // 连杀额外充能 / 每 1 连杀（上限 10 连杀）
+  comboGain: 0.35,   // 连杀额外充能 / 每 1 连杀（上限 10 连杀）
+  falloff: 0.55,     // 边际递减：槽每满 10%，充能 × (1 - falloff × 0.1)，接近满槽时约剩一半
+  comboFalloff: 6,   // 连杀充能从第几连杀开始递减（防滚雪球）
   buffTime: 5.0,     // 爆发后的增益持续秒数
   fireMul: 1.55,     // 增益：射速倍率
   speedMul: 1.22,    // 增益：移速倍率

@@ -178,6 +178,15 @@ export function sfx(name, arg) {
       [523, 784, 1046].forEach((f, i) => os({ type: 'triangle', f0: f, f1: f * 1.5, dur: 0.34, vol: 0.15, glide: 0.5, t: 0.03 + i * 0.045, send: 0.45 }));
       break;
     }
+    case 'beat': {
+      // 低血心跳：两声闷响（咚-咚），血量越低越急（间隔由调用方控制）
+      const k = Math.max(0, Math.min(1, (arg && arg.hpK) || 0.3));
+      const v = 0.34 - k * 0.12;
+      os({ type: 'sine', f0: 88, f1: 40, dur: 0.16, vol: v, glide: 0.6, send: 0.1 });
+      os({ type: 'sine', f0: 76, f1: 36, dur: 0.2, vol: v * 0.78, glide: 0.6, send: 0.08, t: 0.17 });
+      nz({ dur: 0.05, vol: 0.05, type: 'lowpass', f0: 260, f1: 120, q: 0.7, send: 0.05 });
+      break;
+    }
     case 'dash': {
       nz({ dur: 0.16, vol: 0.24, type: 'bandpass', f0: 900, f1: 2600, q: 1.8, send: 0.18 });
       os({ type: 'sine', f0: 320, f1: 520, dur: 0.1, vol: 0.08, send: 0.15 });

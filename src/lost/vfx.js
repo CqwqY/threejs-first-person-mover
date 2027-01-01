@@ -287,9 +287,18 @@ export function createVFX(scene) {
 
   // 弹道拖尾：面向相机的贴图光带（替代 1px Line）
   const tracers = [];
+  // trace.png 是竖向电弧：光带沿 X 轴拉伸，把 UV 转 90° 让电弧顺着光带方向
+  const quadTrace = new THREE.PlaneGeometry(1, 1);
+  {
+    const uv = quadTrace.attributes.uv;
+    for (let i = 0; i < uv.count; i++) {
+      const u = uv.getX(i), v = uv.getY(i);
+      uv.setXY(i, v, 1 - u);
+    }
+  }
   for (let i = 0; i < 20; i++) {
-    const mat = texMaterial(texMist, 0x8ef6ff);
-    const mesh = new THREE.Mesh(quad, mat);
+    const mat = texMaterial(texTrace, 0x8ef6ff);
+    const mesh = new THREE.Mesh(quadTrace, mat);
     mesh.frustumCulled = false;
     mesh.visible = false;
     mesh.renderOrder = 6;
@@ -330,6 +339,9 @@ export function createVFX(scene) {
   const tmpA = new THREE.Vector3();
   const tmpB = new THREE.Vector3();
   const tmpC = new THREE.Vector3();
+  const tmpD = new THREE.Vector3();
+  const tmpE = new THREE.Vector3();
+  const tmpM = new THREE.Matrix4();
   const tmpQ = new THREE.Quaternion();
 
   function orientRibbon(a) {
@@ -354,9 +366,20 @@ export function createVFX(scene) {
     a.geo.attributes.position.needsUpdate = true;
   }
 
+  // 粒子预算：池越满，新发的装饰粒子越少（危险预警圈/冲击环走独立对象池，不受影响）
+  function particleBudget() {
+    let worst = 0;
+    for (const p of [glow, smoke, spark]) worst = Math.max(worst, p.alive / p.max);
+    if (worst < 0.55) return 1;
+    if (worst > 0.92) return 0.25;
+    return 1 - (worst - 0.55) / 0.37 * 0.75;
+  }
+
   return {
     glow, smoke, spark,
+    _budget: particleBudget,
     setCamera(c) { camera = c; },
+    _tracers,
     setFloorY(y) { floorY = Number.isFinite(y) ? y : 0; },
     getFloorY() { return floorY; },
     // 贴图书面光柱：Boss 锁定激光用，交叉贴图片替代圆柱模型
@@ -460,6 +483,7 @@ export function createVFX(scene) {
       flashLife = 0.055;
     },
     burst(x, y, z, color, count = 8, speed = 4, size = 0.45, life = 0.45) {
+      count = Math.max(1, Math.round(count * this._budget()));
       const sparkCount = Math.max(1, Math.round(count * 0.42));
       for (let i = 0; i < count; i++) {
         const a = Math.random() * Math.PI * 2;
@@ -474,6 +498,7 @@ export function createVFX(scene) {
       }
     },
     puff(x, y, z, color, count = 6, size = 1.1, life = 0.8) {
+      count = Math.max(1, Math.round(count * this._budget()));
       const rgb = color || [0.16, 0.24, 0.32];
       for (let i = 0; i < count; i++) {
         const a = Math.random() * Math.PI * 2;
@@ -495,65 +520,23 @@ export function createVFX(scene) {
         if (t.life <= 0) { t.life = 0; t.mesh.visible = false; continue; }
         t.mat.opacity = Math.max(0, t.life / t.maxLife) * t.opacity;
         if (camera) {
-          tmpA.copy(t.from).add(t.to).multiplyScalar(0.5);
-          tmpB.copy(t.to).sub(t.from);
-          const len = tmpB.length() || 0.01;
-          t.mesh.position.copy(tmpA);
-          tmpQ.copy(camera.quaternion).invert();
-          tmpB.applyQuaternion(tmpQ);
-          t.mesh.quaternion.copy(camera.quaternion);
-          t.mesh.rotateZ(Math.atan2(tmpB.y, tmpB.x));
-          t.mesh.scale.set(len, 0.18, 1);
+          // 真正贴合弹道：mesh 的 X 轴对齐 from→to，平面法线取「弹道 × 视线」，
+          // 光带两端严格落在 from/to 的屏幕投影上；宽度随距离缩放（近粗远细，屏幕上始终是细线）
+          tmpA.copy(t.to).sub(t.from);
+          const len = tmpA.length() || 0.01;
+          tmpA.multiplyScalar(1 / len);                     // X：弹道方向
+          tmpB.copy(t.from).add(t.to).multiplyScalar(0.5);  // 中点
+          tmpC.copy(camera.position).sub(tmpB);             // 中点 → 相机
+          tmpD.copy(tmpA).cross(tmpC);
+          if (tmpD.lengthSq() < 1e-6) tmpD.set(0, 1, 0);    // 弹道正对相机时随便给个垂直轴
+          tmpD.normalize();                                 // Y：屏幕上的"宽"方向
+          tmpE.copy(tmpA).cross(tmpD).normalize();          // Z：平面法线
+          tmpM.makeBasis(tmpA, tmpD, tmpE);
+          t.mesh.quaternion.setFromRotationMatrix(tmpM);
+          t.mesh.position.copy(tmpB);
+          t.mesh.scale.set(len, Math.max(0.03, tmpC.length() * 0.011), 1);
         }
       }
-      for (const r of rings) {
-        if (r.life <= 0) continue;
-        r.life -= dt;
-        if (r.life <= 0) { r.life = 0; r.group.visible = false; continue; }
-        const k = 1 - r.life / r.dur;
-        const rad = r.r0 + (r.r1 - r.r0) * (1 - (1 - k) * (1 - k));
-        r.group.scale.setScalar(rad * 2);
-        // 细环：10% 内快速亮起，随后按 1-k 指数衰减
-        const ringFade = Math.min(1, k * 10) * Math.pow(1 - k, 1.35);
-        r.ringMat.opacity = ringFade * 0.92;
-        // 星芒：只在前 40% 闪现，且随环一起放大但永远小于环（读得出方向，不糊满屏）
-        const bk = k / 0.4;
-        r.burstMat.opacity = bk < 1 ? (1 - bk) * (1 - bk) * 0.42 : 0;
-        r.burstMesh.scale.setScalar(0.55 + k * 0.55);
-        // 中心闪光：前 22% 一记白核
-        const ck = k / 0.22;
-        r.coreMat.opacity = ck < 1 ? (1 - ck) * 0.42 : 0;
-        r.core.scale.setScalar(0.35 + k * 0.3);
-        r.group.rotation.y += dt * 0.9;
-      }
-      if (flashLife > 0) {
-        flashLife -= dt;
-        if (flashLife <= 0) { flash.visible = false; flashStar.visible = false; }
-        else {
-          const k = flashLife / 0.055;
-          flash.material.opacity = k;
-          flashStar.material.opacity = k * 0.9;
-        }
-      }
-      for (const m of marks) {
-        if (!m.active) continue;
-        m.t -= dt;
-        if (m.t <= 0) { m.active = false; m.group.visible = false; continue; }
-        const k = 1 - m.t / m.dur;
-        m.ring.scale.setScalar(m.radius * (1.18 - 0.16 * k + 0.04 * Math.sin(m.t * 22)) * 2);
-        m.ringMat.opacity = 0.74 + 0.24 * Math.sin(m.t * 18);
-        m.fill.scale.setScalar(m.radius * (0.16 + 0.84 * k) * 2);
-        m.fillMat.opacity = 0.07 + 0.17 * k;
-        m.group.rotation.y += dt * 1.2;
-      }
-      for (const a of arcs) {
-        if (a.life <= 0) continue;
-        a.life -= dt;
-        if (a.life <= 0) { a.life = 0; a.mesh.visible = false; }
-        else { a.mat.opacity = (a.life / a.maxLife) * a.opacity; orientRibbon(a); }
-      }
-    },
-    flush() {
       for (const t of tracers) { t.life = 0; t.mesh.visible = false; }
       for (const r of rings) { r.life = 0; r.group.visible = false; }
       for (const m of marks) { m.active = false; m.t = 0; m.group.visible = false; }
