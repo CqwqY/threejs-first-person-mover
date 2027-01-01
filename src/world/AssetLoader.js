@@ -191,6 +191,40 @@ export function instantiate(url) {
   return loadGLB(url).then((gltf) => gltf.scene.clone(true));
 }
 
+// 「原型集」模型：同一个 GLB 里装了多个独立小件（如 8 道菜各一个空节点 CL_Dish_<id>），
+// 调用方要按节点名单独取出来克隆，所以**绝不能走 optimizeLoadedModel 的同材质合并** ——
+// 合并把不同节点下同材质的网格烘成一批，之后按名字取到的就只剩「恰好落在该节点下的那一块」，
+// 克隆出来是几片碎渣而不是一件完整的东西（静默失效：不报错、数量也对、就是样子不对）。
+// 与 instantiate 一样走缓存与字节缓存（同一 GLB 只下载一次），区别仅在于跳过合并。
+export function instantiateRaw(url) {
+  return loadGLBRaw(url).then((gltf) => gltf.scene.clone(true));
+}
+
+// 不合并的加载：与 loadGLB 同一套缓存/字节缓存/失败重试，只是 resolve 前不调 optimizeLoadedModel。
+const rawCache = new Map();
+function loadGLBRaw(rawUrl) {
+  const url = resolveUrl(rawUrl);
+  if (rawCache.has(url)) return rawCache.get(url);
+  if (!_loader) _loader = new GLTFLoader();
+  const promise = new Promise((resolve, reject) => {
+    const bad = (err) => { console.warn('[AssetLoader] 加载失败(原型集):', url, err); reject(err); };
+    const ok = (gltf) => { registerUnlitTrees(gltf, url); resolve(gltf); };
+    if (!isCacheable(url)) { _loader.load(url, ok, undefined, bad); return; }
+    fetchAsset(url).then(({ buf }) => _loader.parse(buf, '', ok, bad)).catch(bad);
+  });
+  const tracked = track(promise);
+  tracked.catch(() => { if (rawCache.get(url) === tracked) rawCache.delete(url); });
+  rawCache.set(url, tracked);
+  // 同 loadGLB：站点同源没有（只在服务端）时再走一次 API_BASE，命中后记住。
+  if (canTryRemote(rawUrl)) {
+    const retry = tracked.catch(() => { remoteOnly.add(rawUrl); rawCache.delete(url); return loadGLBRaw(rawUrl); });
+    rawCache.set(url, retry);
+    retry.catch(() => { if (rawCache.get(url) === retry) rawCache.delete(url); });
+    return retry;
+  }
+  return tracked;
+}
+
 // 带骨骼的模型（boy/girl 的人物模型）：返回 { root, animations }。
 // ⚠ 必须用 SkeletonUtils.clone：Object3D.clone() 不会复制 SkinnedMesh 与骨架的绑定关系，
 // 克隆出来的网格会共用原模型的骨头（动画一播，所有玩家一起动，甚至形变错乱）。

@@ -43,6 +43,7 @@ import { defaultBoundary, normalizeBoundary, boundaryWallSpecs, BOUNDARY_THICKNE
 import { defaultTrack, normalizeTrack, gateSpecs, isTrackRunnable, startPose, inGate, nextGateIndex } from '../world/Track.js';
 import { buildTrackPath, buildTrackCollision } from '../world/TrackViz.js';
 import { SprintGame, sprintBestKey } from '../world/SprintGame.js';
+import { Canteen, canteenBestKey } from '../world/Canteen.js';
 import { bakeTriMesh } from '../world/collision/trimesh.js';
 import { buildArena } from '../world/CombatArena.js';
 import { buildGrappleArena } from '../world/GrappleArena.js';
@@ -1294,6 +1295,7 @@ export class Game {
       // 扣分已改为 F 长按（见 _beginFineCharge），左键不再扣分 —— 避免"想攻击却先扣了分"。
       // 抱着课桌时左键砸人（优先于枪/踢道具）
       if (this._sprint && this._sprint.active) return; // 400 米冲刺：左键所有攻击/踢道具分支一律不响应
+      if (this._canteen && this._canteen.active) { this._canteen.fire(); return; } // 食堂经营：左键=打菜
       if (this.toys && this.toys.smash()) return;
       if (this._gatlingOn) { this._gatlingHeld = true; return; }
       if (this._ctrlOn) { this._fireCtrlGun(); return; }
@@ -2289,6 +2291,7 @@ export class Game {
     // 死了就立刻收掉「抓钩无视碰撞」，别让倒地后的这一帧还穿墙
     if (this.localPlayer && this.localPlayer.physics) this.localPlayer.physics.noClip = false;
     if (this._sprint && this._sprint.active) this._sprint.stop(false); // 冲刺中阵亡 = 弃赛
+    if (this._canteen && this._canteen.active) this._stopCanteen(false); // 经营中阵亡 = 歇业
     this._setChatLock(true); // 名字叫「聊天锁」，实际锁的是移动（physics.controlLock）
     if (this._soul) this._soul = null; // 死亡先收回灵魂，避免相机卡在自由飞行
     if (this._zip) this._exitZipline(true); // 挂在滑索上死掉：先松手（静默），否则复活流程会被挂索状态接管
@@ -2433,6 +2436,7 @@ export class Game {
   // mapId：'' = 主地图；其它 = 命名地图（规则同服务端：小写字母数字/下划线/连字符，≤32）
   async _switchMap(mapId) {
     if (this._sprint && this._sprint.active) this._sprint.stop(false); // 换地图时收掉冲刺
+    if (this._canteen && this._canteen.active) this._stopCanteen(false); // 换地图时收掉食堂
     const id = String(mapId == null ? '' : mapId).trim().toLowerCase();
     if (id && !/^[a-z0-9_-]{1,32}$/.test(id)) { this._toast('地图 id 不合法'); return false; }
     if (this._mapSwitching) { this._toast('正在切换地图…'); return false; }
@@ -3320,6 +3324,7 @@ export class Game {
 
   _toggleVehicle() {
     if (this._sprint && this._sprint.active) { this._toast('冲刺中不能上车'); return; }
+    if (this._canteen && this._canteen.active) { this._toast('经营中不能上车'); return; }
     if (this.localState.ride) { this._dismountVehicle(); return; }
     if (!this._nearVehicle()) return;
     const seats = this._vehicleSeats();
@@ -3550,6 +3555,7 @@ export class Game {
       e.stopPropagation();
       if (this._isBuildActive()) { this._buildTool.place(); return; } // 建造模式：攻击键=放置
       if (this._sprint && this._sprint.active) return; // 400 米冲刺：手机攻击键不响应
+      if (this._canteen && this._canteen.active) { this._canteen.fire(); return; } // 食堂经营：攻击键=打菜
       // 开了加特林就改成按住持续扫射（松手停火）
       if (this._gatlingOn) { this._gatlingHeld = true; return; }
       if (this._ctrlOn) { this._fireCtrlGun(); return; }
@@ -4524,6 +4530,7 @@ export class Game {
     if (this._soul) return; // 灵魂出窍时肉身不可攻击
     if (this._sprint && this._sprint.active) return; // 400 米冲刺：只准跑步，不准开火
     if (this._combat) { this._combatAttack(); return; }
+    if (this._canteen && this._canteen.active) { this._canteen.fire(); return; } // 食堂经营：左键=打菜
     this._attackBoss();
   }
 
@@ -5614,6 +5621,7 @@ export class Game {
 
   _toggleGatling() {
     if (this._sprint && this._sprint.active) { this._toast('冲刺中不能使用加特林'); return; }
+    if (this._canteen && this._canteen.active) { this._toast('经营中不能使用加特林'); return; }
     this._gatlingOn = !this._gatlingOn;
     this._gatlingHeld = false;
     this._updateGatlingUI();
@@ -6893,6 +6901,7 @@ export class Game {
   // 背包「使用」：指定槽位则先装备到该槽，再触发效果（与技能槽同源）。
   _useItem(item, slotIndex) {
     if (this._sprint && this._sprint.active) { this._toast('冲刺中不能使用道具'); return; }
+    if (this._canteen && this._canteen.active) { this._toast('经营中不能使用道具'); return; }
     if (slotIndex != null && slotIndex >= 0) this._setSlot(slotIndex, item);
     const eff = this._effectForItem(item);
     eff.run();
@@ -7392,6 +7401,7 @@ export class Game {
   _enterLost() {
     if (this._lost && this._lost.active) return;
     if (this._sprint && this._sprint.active) this._sprint.stop(false); // 进落失前先收掉冲刺（互斥）
+    if (this._canteen && this._canteen.active) this._stopCanteen(false); // 进落失前先收掉食堂（互斥）
     if (this._combat) { this._toast('对战中不能进入落失校园'); return; }
     if (!this._lost) {
       this._lost = new LostMode({
@@ -7597,6 +7607,34 @@ export class Game {
         c.appendChild(n); c.appendChild(d); c.appendChild(row);
         grid.appendChild(c);
       }
+      // 食堂经营：第一人称打饭经营（见 world/Canteen.js）
+      {
+        const c = document.createElement('div');
+        c.className = 'hz-card hz-card--img';
+        const img = document.createElement('img');
+        img.className = 'hz-card__img';
+        img.alt = '';
+        img.decoding = 'async';
+        img.src = '/modes/canteen.jpg';
+        c.appendChild(img);
+        const n = document.createElement('h3');
+        n.textContent = '食堂经营';
+        const d = document.createElement('p');
+        d.textContent = '站上打饭台给学生打菜：瞄准菜盆按左键打菜，订单齐了按空格递餐收钱。打错菜、让学生等太久都会掉满意度，满意度归零就歇业。每波结束三选一升级，看你能赚多少。';
+        const row = document.createElement('div');
+        row.className = 'hz-row';
+        const bGo = document.createElement('button');
+        bGo.type = 'button';
+        bGo.className = 'hz-btn hz-btn--gold';
+        bGo.textContent = '开始经营';
+        bGo.addEventListener('click', () => { el.classList.remove('is-open'); this._startCanteen(); });
+        row.appendChild(bGo);
+        this._canteenBestEl = document.createElement('div');
+        this._canteenBestEl.className = 'hz-sub';
+        row.appendChild(this._canteenBestEl);
+        c.appendChild(n); c.appendChild(d); c.appendChild(row);
+        grid.appendChild(c);
+      }
       wrap.appendChild(grid);
 
       el.appendChild(wrap);
@@ -7646,6 +7684,17 @@ export class Game {
         ? ('最好成绩 ' + best.time.toFixed(2) + ' 秒 · 完美 ' + (best.perfects || 0))
         : '还没有成绩，来跑第一局';
     }
+    if (this._canteenBestEl) {
+      let b = null;
+      try {
+        const raw = localStorage.getItem(canteenBestKey(this._profile));
+        const v = raw ? JSON.parse(raw) : null;
+        if (v && Number.isFinite(v.money)) b = v;
+      } catch (e) { b = null; }
+      this._canteenBestEl.textContent = b
+        ? ('最好收入 ¥' + b.money + ' · 出餐 ' + b.served + ' 份')
+        : '还没有营业记录，来开第一天班';
+    }
     // 入场动效：逐卡错峰上浮（关掉再开要重放，所以先移除 is-open 之外的动效类再按帧加回）
     {
       const cards = this._modePicker.querySelectorAll('.hz-card');
@@ -7677,6 +7726,7 @@ export class Game {
   _startRace() {
     if (this._combat) { this._toast('对战中开不了狂飙'); return; }
     const t = this.track;
+    if (this._canteen && this._canteen.active) this._stopCanteen(false);
     if (!isTrackRunnable(t)) { this._toast('还没有赛道：先去「编辑器 → 赛道」画一条（至少 2 个门）'); return; }
     const sp = startPose(t);
     if (!sp) return;
@@ -7791,6 +7841,7 @@ export class Game {
 
   _startSprint() {
     if (this._combat) { this._toast('对战中开不了冲刺'); return; }
+    if (this._canteen && this._canteen.active) this._stopCanteen(false);
     if (this._lost && this._lost.active) return;
     if (this._race) this._exitRace(null);
     if (this.localState.ride) this._dismountVehicle();
@@ -7806,6 +7857,42 @@ export class Game {
   _stopSprint(finished) {
     if (!this._sprint || !this._sprint.active) return null;
     const r = this._sprint.stop(finished);
+    this._updateSkillBarVisibility();
+    return r;
+  }
+
+  // ---------- 食堂经营（第一人称打饭，见 world/Canteen.js）----------
+  // 与冲刺同一套接入：懒建 + 开局互斥检查 + 退出还原视角。
+  _canteenGame() {
+    if (!this._canteen) {
+      this._canteen = new Canteen({
+        game: this,
+        scene: this.scene,
+        onFinish: () => { this._updateSkillBarVisibility(); },
+      });
+    }
+    return this._canteen;
+  }
+
+  _startCanteen() {
+    if (this._canteen && this._canteen.active) return;
+    if (this._combat) { this._toast('对战中开不了食堂'); return; }
+    if (this._lost && this._lost.active) return;
+    if (this._race) this._exitRace(null);
+    if (this._sprint && this._sprint.active) this._stopSprint(false);
+    if (this.localState.ride) this._dismountVehicle();
+    if (this._dead || this._soul) { this._toast('现在不能开店'); return; }
+    if (this._isBuildActive() && this._buildTool) this._buildTool.setActive(false);
+    if (this._gatlingOn) this._toggleGatling();
+    this._ctrlOn = false; this._ctrl = null;
+    this._canteenGame().start();
+    this._markTeleport();
+    this._updateSkillBarVisibility();
+  }
+
+  _stopCanteen(finished) {
+    if (!this._canteen || !this._canteen.active) return null;
+    const r = this._canteen.stop(finished);
     this._updateSkillBarVisibility();
     return r;
   }
@@ -8006,7 +8093,7 @@ export class Game {
   // —— 这些场景里技能栏无意义或已被别的操控顶替
   _updateSkillBarVisibility() {
     if (!this.skillSlots || typeof this.skillSlots.setVisible !== 'function') return;
-    this.skillSlots.setVisible(!this._combat && !this._soul && !this._isBuildActive() && !this.localState.ride && !this._isClassroomMap() && !(this._sprint && this._sprint.active));
+    this.skillSlots.setVisible(!this._combat && !this._soul && !this._isBuildActive() && !this.localState.ride && !this._isClassroomMap() && !(this._sprint && this._sprint.active) && !(this._canteen && this._canteen.active));
     // 显隐翻转后位置可能要变（攻击键显示/隐藏会改变技能键的挂靠对象）
     this._relayoutSkillBtn();
   }
@@ -8076,6 +8163,7 @@ export class Game {
     // 一进竞技场就结束狂飙：_updateRace 在对战中不再跑，不在这里收掉的话，
     // 跑圈 HUD 与赛道可视化（路面 + 门框）会一路留到竞技场里。
     if (this._race) this._exitRace(null);
+    if (this._canteen && this._canteen.active) this._stopCanteen(false); // 进竞技场前先收掉食堂（互斥）
 
     // 隐藏主世界景物；碰撞体先快照再原地替换为竞技场
     if (this._cityRoots) for (const r of this._cityRoots) r.visible = false;
@@ -9335,6 +9423,7 @@ export class Game {
   _interactKey() {
     if (this._soul || this._dead) return;
     if (this._sprint && this._sprint.active) return; // 400 米冲刺：只准跑步，场景交互一律不响应
+    if (this._canteen && this._canteen.active) return; // 食堂经营：场景交互不响应（空格递餐 / 左键打菜）
     // 扣分已统一走 F 长按（多目标横排/滚轮切换），此处只处理非扣分的场景互动兜底。
     // ⚠ 0) 载具优先（2026-12-12）：电动车停在 (-7,144) 旁 3m 内就有消火栓/监控终端，
     //   旧版 toys.interact() 先 return → F 永远被玩具抢走、轮不到第 7 步上车。
@@ -10307,6 +10396,8 @@ export class Game {
       // 否则人会卡在空中、且 exit 动画播不完 → phase 永远卡 exiting → 再也飞不起来。
       const gliderPhase = this.glider ? this.glider.getPhase() : 'idle';
       // 投篮蓄力/持球时空格归投篮，不触发纸飞机（同一次按键不能既投篮又起飞）
+      // 食堂经营：空格=递餐。先于 PlayerPhysics 消费跳跃请求（否则人会在配餐台后跳起来）
+      if (this._canteen && this._canteen.active && this.input && this.input.consumeJump()) this._canteen.serve();
       const basketBusy = this.basketball && (this.basketball.isCharging() || this.basketball.activeCount() > 0);
       const gliderRiding = this.glider && (gliderPhase === 'entering' || gliderPhase === 'gliding'
         || (gliderPhase === 'idle' && !basketBusy && this.glider.tryStart()));
@@ -10343,6 +10434,7 @@ export class Game {
       this._updateVehicle(dt);
       this._updateRace(); // 校园狂飙：按顺序过门计圈（不在对战中才跑）
       if (this._sprint && this._sprint.active) this._sprint.update(dt); // 400 米冲刺：体力/跨栏/完赛判定
+      if (this._canteen && this._canteen.active) this._canteen.update(dt); // 食堂经营：学生/订单/波次
       this._updatePickups(dt);
       // 投篮：球场内按住跳键蓄力（减慢下落）/ 松手出手 + 判定条游标
       if (this.basketball) this.basketball.update(dt);
