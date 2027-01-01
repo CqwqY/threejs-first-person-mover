@@ -1,0 +1,67 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>lab build test</title>
+<style>html,body{margin:0;height:100%;background:#05080c;overflow:hidden}canvas{display:block}</style>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { LabScene } from '/src/lab/LabScene.js';
+import { LabBuildTool } from '/src/lab/LabBuildTool.js';
+import { LabPanels } from '/src/lab/ui/index.js';
+import { isCoarsePointer } from '/src/util/isCoarse.js';
+import '/src/lab/ui/lab-ui.css';
+
+const W = window.innerWidth, H = window.innerHeight;
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H);
+renderer.shadowMap.enabled = true;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0f16);
+const camera = new THREE.PerspectiveCamera(56, W / H, 0.03, 60);
+
+const logDir = document.createElement('div');
+logDir.id = 'toastlog';
+logDir.style.cssText = 'position:fixed;left:12px;top:52px;color:#9fe;font:12px monospace;z-index:9;white-space:pre';
+document.body.appendChild(logDir);
+const say = (m) => { logDir.textContent += m + '\n'; };
+
+window.__err = null;
+try {
+  const lab = new LabScene({ scene });
+  await lab.build();
+  const tool = new LabBuildTool({
+    labScene: lab,
+    camera,
+    domElement: renderer.domElement,
+    onPlace: (it) => say('placed:' + it.name),
+    onRemove: (it) => say('removed:' + it.name),
+    onRequestActive: (on) => { say('active:' + on); tool.setActive(on); },
+    onNotify: (m) => say('note:' + m),
+  });
+  tool.setHotbarVisible(true);
+  const panels = new LabPanels().mount();
+
+  // 站在岛台前正对桌面
+  camera.position.set(-0.44, 1.35, 0.55);
+  camera.lookAt(-0.45, 1.0, -0.32);
+  camera.updateMatrixWorld(true);
+
+  window.__h = { renderer, scene, camera, lab, tool, panels, coarse: isCoarsePointer() };
+  window.__step = () => { tool.update(); renderer.render(scene, camera); };
+  window.__step();
+  window.__labBuildReady = true;
+} catch (e) {
+  window.__err = String((e && e.stack) || e);
+}
+</script>
+</body>
+</html>

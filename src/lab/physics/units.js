@@ -242,8 +242,8 @@ export const UNITS = {
 
 /** 常用别名 → 表内规范名 */
 const ALIAS = {
-  'm/s²': 'm/s',  'm/s2': 'm/s',
-  'm/s^2': 'm/s^2', 'm/s²': 'm/s^2',
+  'm/s²': 'm/s^2',  'm/s2': 'm/s^2',
+  'm/s^2': 'm/s^2',
   'N·m': 'J', 'N*m': 'J', 'J/s': 'W', 'N·m/s': 'W', 'N*m/s': 'W', 'C/s': 'A', 'V/A': 'Ω',
   'J/C': 'V', 'J/K': 'J/(kg·K)',
   'W·s': 'J', 'W*s': 'J', 'V·s': 'Wb', 'V*s': 'WWb',

@@ -3,7 +3,7 @@
   position: fixed;
   top: 0; right: 0;
   width: 380px;
-  height: 100vh;
+  height: var(--app-vh, 100vh); /* iOS 100vh 含地址栏会顶出屏幕，统一走 --app-vh（由布局层实时写） */
   background: #1a1d23;
   color: #e4e6eb;
   font: 13px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -294,3 +294,63 @@
   text-align: center;
 }
 .lab-use-hint .lab-use-bag { color: #9aa0ab; font-size: 12px; }
+
+/* 数据面板切换条（LabPanels）：左上角，避开右上「退出教室/操作」条 */
+.lab-tabbar {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 12px);
+  left: calc(env(safe-area-inset-left, 0px) + 12px);
+  z-index: 9600;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.lab-tabbtn {
+  font: 600 13px/1 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  padding: 9px 13px;
+  border-radius: 8px;
+  background: rgba(26, 29, 35, 0.86);
+  border: 1px solid #3a4150;
+  color: #c8ccd4;
+  cursor: pointer;
+}
+.lab-tabbtn:hover { color: #e4e6eb; border-color: #5a6478; }
+.lab-tabbtn.is-active { background: #1f6f66; border-color: #4fd1c5; color: #fff; }
+
+/* 触屏提示条里的「操作 / 拾取 / 放下」按钮（容器本身 pointer-events:none，按钮自己打开） */
+.lab-use-btn {
+  pointer-events: auto;
+  min-width: 58px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid #4fd1c5;
+  background: rgba(31, 111, 102, 0.92);
+  color: #fff;
+  font: 600 13px/1 system-ui, "Microsoft YaHei", sans-serif;
+  cursor: pointer;
+}
+.lab-use-btn:active { transform: translateY(1px); }
+
+/* 手机：数据面板占满整屏（竖屏 390px 宽时 380px 面板几乎盖满，不如铺满好读好点） */
+@media (max-width: 680px) {
+  .lab-panel { width: 100vw; border-left: none; }
+}
+
+/* 容器实验面板（LabExpPanel）：已添加药品 / 可加入药品 / 反应判定 */
+.lab-exp-sub { font-size: 12px; font-weight: 600; color: #9aa0ab; letter-spacing: 0.4px; margin-bottom: 6px; }
+.lab-exp-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.lab-exp-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 9px; border-radius: 999px;
+  background: #2b3440; border: 1px solid #3d4a5c;
+  font-size: 12px; color: #dbe3ec; white-space: nowrap;
+}
+.lab-exp-dot {
+  width: 10px; height: 10px; border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.25); flex: 0 0 auto;
+}
+.lab-exp-reagents { display: flex; flex-wrap: wrap; gap: 6px; }
+.lab-exp-reagent { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; font-size: 12px; }
+.lab-exp-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.lab-btn.is-disabled { opacity: 0.45; }

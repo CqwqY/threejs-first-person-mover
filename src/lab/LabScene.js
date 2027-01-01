@@ -20,6 +20,9 @@ import {
   floorTexture, dadoTexture, wallTexture, skyTexture, boardTexture,
   posterTexture, periodicTexture, plaqueTexture, exitTexture, scheduleTexture,
 } from './labTextures.js';
+import { bakeTriMesh } from '../world/collision/trimesh.js';
+import { SPECIES_DATA, SPECIES_DATA_AQ } from './chem/data.js';
+import { parseProducts, SPECIES_COLOR } from './chem/predict.js';
 
 const DEG = Math.PI / 180; // rotY 全项目单位是「度」（AGENTS.md 静默失效第 9 条），写进 rotation.y 前必须乘 DEG
 const SHADOW_MAP = 2048;   // 主方向光 shadow map 尺寸（全场唯一一盏投影灯）
@@ -105,19 +108,52 @@ function box(w, h, d, mat, x, y, z) {
   return m;
 }
 
+// 容器可以叠在谁上面（放上去就自动吸附到对方顶部中心）
+const ON_TOP_HOSTS = {
+  wire_gauze: ['tripod'],
+  beaker_100: ['wire_gauze', 'tripod'],
+  beaker_250: ['wire_gauze', 'tripod'],
+  flask_conical: ['wire_gauze', 'tripod'],
+  alcohol_burner: ['tripod'],
+  bunsen_burner: ['tripod'],
+};
+// 铁架台夹持（放到旁边就吸附到杆侧夹持位）
+const CLAMP_HOSTS = {
+  test_tube: ['iron_stand'],
+  flask_round: ['iron_stand'],
+};
+const ASSEMBLE_RANGE = 0.3; // 水平距离阈值（米）：超过就不算「放到它附近」
+
+// 液体颜色取最深的那个（淡色溶液盖不过有色溶液）
+function pickLiquidColor(liquids) {
+  let best = null;
+  let bestLum = 1;
+  for (const c of liquids) {
+    const col = new THREE.Color(c.color || '#cfe8ff');
+    const lum = 0.299 * col.r + 0.587 * col.g + 0.114 * col.b;
+    if (lum < bestLum) { bestLum = lum; best = c.color || '#cfe8ff'; }
+  }
+  return best || '#cfe8ff';
+}
+
 export class LabScene {
-  constructor({ scene, assetBaseUrl = '/modes/' } = {}) {
+  constructor({ scene, assetBaseUrl = '/modes/', colliders = null, onCollidersChanged = null } = {}) {
     this.scene = scene;
     this.assetBaseUrl = assetBaseUrl;
     this.root = null;              // 本场景所有物件的父节点（dispose 时整棵摘掉）
     this.prototypes = { glassware: null, equipment: null };   // glb 原型（按节点名索引）
-    this.placed = [];              // [{ id, name, object, preset, x, y, z, rotY }]
+    this.placed = [];              // [{ id, name, object, preset, x, y, z, rotY, contents, phenomena, collider, assembled }]
     this._nextId = 1;
     this._lodMode = 'high';
     this._loaded = false;
     this._surfaces = [];           // 可放置仪器的桌面网格（射线检测用，build 时填）
     this._itemRoot = null;         // 仪器专用父节点（与房间几何分开，搭建工具删仪器时不误伤房间）
     this._buildPromise = null;     // build() 幂等：重复调用返回同一个 Promise
+    // 复杂碰撞（trimesh）：Game 的 colliders 数组直接传进来，房间 + 每件仪器各烘一份 push 进去。
+    // 不传就退化为无碰撞（单独用 LabScene 画预览图时不需要物理）。
+    this._colliders = Array.isArray(colliders) ? colliders : null;
+    this._onCollidersChanged = typeof onCollidersChanged === 'function' ? onCollidersChanged : null;
+    this._roomCollider = null;
   }
 
   /** build() 幂等入口：重复调用不会重复建房间 */
@@ -141,6 +177,8 @@ export class LabScene {
 
     const counts = await this._loadPrototypes();
     this._placePresets();
+    // 房间静态几何烘成一份 trimesh 碰撞体（仪器在 _itemRoot 里，烘焙时临时隐藏、单独烘）
+    this._bakeRoomCollider();
     console.log('[LabScene] 实验室已建成，仪器原型', counts);
     return this;
   }
@@ -681,9 +719,19 @@ export class LabScene {
     object.position.set(px, y, pz);
     object.rotation.y = r * DEG; // 度 → 弧度（全项目 rotY 单位是度）
     (this._itemRoot || this.root).add(object);
-    const item = { id: this._nextId++, name, object, preset: !!opts.preset, x: px, y, z: pz, rotY: r };
+    const item = {
+      id: this._nextId++, name, object, preset: !!opts.preset, x: px, y, z: pz, rotY: r,
+      contents: [],      // 容器里的药品：[{ id, name, formula, kind: 'liquid'|'solid', color }]
+      phenomena: [],     // 最近一次反应的现象（gas / precipitate / exothermic …）
+      collider: null,    // 这件仪器的 trimesh 碰撞体（push 在 colliders 里）
+      assembled: null,   // 组装关系：{ hostId, role: 'onTop' | 'under' | 'clamp' }
+      heated: false,
+    };
     object.userData.labId = item.id;
     this.placed.push(item);
+    // 组装吸附：放到三脚架 / 石棉网 / 铁架台附近时吸附上去（在烘碰撞之前，烘的就是吸附后的位置）
+    try { this._tryAssemble(item); } catch (e) { console.warn('[LabScene] 组装吸附失败:', e); }
+    this._bakeItemCollider(item);
     return item;
   }
 
@@ -691,10 +739,413 @@ export class LabScene {
     const i = this.placed.findIndex((p) => p.id === id);
     if (i < 0) return false;
     const [item] = this.placed.splice(i, 1);
+    // 有别的仪器组装在它上面 → 先拆下来放回桌面（否则悬空/碰撞留在原地）
+    this._detachChildren(item);
+    this._removeCollider(item.collider);
+    item.collider = null;
+    this._disposeFx(item);
     (this._itemRoot || this.root).remove(item.object);
     // 注意：不能 dispose 克隆体的 geometry / material：它们与 glb 原型共享，dispose 一次全体仪器都消失。
     // 资源统一在 LabScene.dispose() 里释放一次。
     return true;
+  }
+
+  // =========================================================================
+  // 复杂碰撞（trimesh）：房间烘一份、每件仪器各烘一份，都 push 进 Game.colliders
+  // =========================================================================
+  _notifyColliders() {
+    if (this._onCollidersChanged) this._onCollidersChanged();
+  }
+
+  _addCollider(c) {
+    if (!this._colliders || !c) return;
+    if (this._colliders.indexOf(c) >= 0) return;
+    this._colliders.push(c);
+    this._notifyColliders();
+  }
+
+  _removeCollider(c) {
+    if (!this._colliders || !c) return;
+    const i = this._colliders.indexOf(c);
+    if (i >= 0) { this._colliders.splice(i, 1); this._notifyColliders(); }
+  }
+
+  /** 房间静态几何烘成一份 trimesh（临时隐藏仪器子树，只烘房间） */
+  _bakeRoomCollider() {
+    if (!this._colliders || !this.root || this._roomCollider) return;
+    const prev = this._itemRoot ? this._itemRoot.visible : true;
+    if (this._itemRoot) this._itemRoot.visible = false;
+    this.root.updateMatrixWorld(true);
+    let c = null;
+    try {
+      c = bakeTriMesh(this.root, { force: true });
+    } catch (e) {
+      console.warn('[LabScene] 房间 trimesh 烘焙失败:', e);
+    }
+    if (this._itemRoot) this._itemRoot.visible = prev;
+    if (c && c.triCount > 0) {
+      this._roomCollider = c;
+      this._addCollider(c);
+    } else {
+      console.warn('[LabScene] 房间 trimesh 烘焙结果为空，实验室将没有静态碰撞');
+    }
+  }
+
+  /** 单件仪器烘一份 trimesh（只含当前可见的 LOD 变体） */
+  _bakeItemCollider(item) {
+    if (!this._colliders || !item || !item.object || !this.root) return;
+    this.root.updateMatrixWorld(true);
+    let c = null;
+    try {
+      c = bakeTriMesh(item.object, { force: true });
+    } catch (e) {
+      console.warn('[LabScene] 仪器 trimesh 烘焙失败:', item.name, e);
+      return;
+    }
+    if (!c || c.triCount === 0) return;
+    item.collider = c;
+    this._addCollider(c);
+  }
+
+  /** 仪器移动/组装后重烘它的碰撞体（旧的撤掉换新的） */
+  rebakeItem(item) {
+    if (!this._colliders || !item || !item.object) return;
+    this._removeCollider(item.collider);
+    item.collider = null;
+    this._bakeItemCollider(item);
+  }
+
+  // =========================================================================
+  // 仪器组装（三脚架 / 石棉网 / 容器 / 酒精灯 / 铁架台 之间的吸附）
+  // =========================================================================
+  _itemBox(obj) {
+    if (!obj || !this.root) return null;
+    this.root.updateMatrixWorld(true);
+    const b = new THREE.Box3().setFromObject(obj);
+    return b.isEmpty() ? null : b;
+  }
+
+  /** 把 child 吸附到 host 上（role: onTop / under / clamp），host 上原有的子件一起跟着平移 */
+  _attachTo(host, child, role) {
+    const hb = this._itemBox(host.object);
+    if (!hb) return false;
+    const hp = host.object.position;
+    const ox = child.object.position.x, oy = child.object.position.y, oz = child.object.position.z;
+    if (role === 'onTop') {
+      child.x = hp.x; child.z = hp.z;
+      child.object.position.set(hp.x, hb.max.y, hp.z);
+    } else if (role === 'under') {
+      child.x = hp.x; child.z = hp.z;
+      child.object.position.set(hp.x, hp.y, hp.z);
+    } else { // clamp：夹在铁架台立杆一侧（留 7.5cm 让开杆子）
+      const hgt = Math.max(0.05, hb.max.y - hb.min.y);
+      child.x = hp.x + 0.075; child.z = hp.z;
+      child.object.position.set(hp.x + 0.075, hb.min.y + hgt * 0.42, hp.z);
+    }
+    child.y = child.object.position.y;
+    child.assembled = { hostId: host.id, role };
+    child.object.updateMatrixWorld(true);
+    // 被移动的是 child：挂在 child 上已有的子件（例如三脚架被吸到别处时它底下的酒精灯）一起跟着挪
+    const dx = child.object.position.x - ox, dy = child.object.position.y - oy, dz = child.object.position.z - oz;
+    if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) > 1e-6) this._shiftChildren(child, dx, dy, dz);
+    return true;
+  }
+
+  _shiftChildren(host, dx, dy, dz) {
+    for (const c of this.placed) {
+      if (!c.assembled || c.assembled.hostId !== host.id) continue;
+      c.x += dx; c.z += dz;
+      c.object.position.x += dx;
+      c.object.position.y += dy;
+      c.object.position.z += dz;
+      c.y = c.object.position.y;
+      c.object.updateMatrixWorld(true);
+      this.rebakeItem(c);
+    }
+  }
+
+  /** 放到兼容仪器附近就吸附上去（三脚架/石棉网/烧瓶/试管/酒精灯/本生灯/铁架台） */
+  _tryAssemble(item) {
+    const name = item.name;
+    // 1) 自己是子件：按 hosts 的先后优先级找兼容的 host（先找「更专门」的，如烧杯优先放石棉网上）
+    const hosts = ON_TOP_HOSTS[name] || CLAMP_HOSTS[name] || null;
+    if (hosts) {
+      for (const hname of hosts) {
+        let best = null, bestD = Infinity;
+        for (const p of this.placed) {
+          if (p === item || p.name !== hname) continue;
+          const d = Math.hypot(p.x - item.x, p.z - item.z);
+          if (d > ASSEMBLE_RANGE || d >= bestD) continue;
+          best = p; bestD = d;
+        }
+        if (!best) continue;
+        const role = CLAMP_HOSTS[name] ? 'clamp'
+          : (name === 'alcohol_burner' || name === 'bunsen_burner') ? 'under' : 'onTop';
+        if (this._attachTo(best, item, role)) { this.rebakeItem(best); return; }
+      }
+    }
+    // 2) 自己是 host（三脚架 / 铁架台）：把附近已放的子件吸过来
+    if (name === 'tripod' || name === 'iron_stand') {
+      const map = name === 'tripod' ? ON_TOP_HOSTS : CLAMP_HOSTS;
+      for (const p of this.placed) {
+        if (p === item || p.assembled) continue;
+        const want = map[p.name];
+        if (!want || !want.includes(name)) continue;
+        const d = Math.hypot(p.x - item.x, p.z - item.z);
+        if (d > ASSEMBLE_RANGE) continue;
+        const role = name === 'iron_stand' ? 'clamp'
+          : (p.name === 'alcohol_burner' || p.name === 'bunsen_burner') ? 'under' : 'onTop';
+        if (this._attachTo(item, p, role)) this.rebakeItem(p);
+      }
+    }
+  }
+
+  /** host 被移除时把挂在它上面的子件拆回桌面 */
+  _detachChildren(host) {
+    for (const p of this.placed.slice()) {
+      if (!p.assembled || p.assembled.hostId !== host.id) continue;
+      p.assembled = null;
+      p.object.position.y = this.getTopSurfaceY(p.x, p.z);
+      p.y = p.object.position.y;
+      p.object.updateMatrixWorld(true);
+      this.rebakeItem(p);
+    }
+  }
+
+  // =========================================================================
+  // 容器内容物（药品 / 反应产物）与现象表现
+  // =========================================================================
+  /** 容器的视觉包围盒：只算可见的 LOD 变体（不含液体/气泡等特效子节点） */
+  _containerBox(item) {
+    const obj = item && item.object;
+    if (!obj || !this.root) return null;
+    this.root.updateMatrixWorld(true);
+    const lods = obj.userData && obj.userData.lods;
+    const box = new THREE.Box3();
+    let any = false;
+    if (Array.isArray(lods)) {
+      for (const v of lods) {
+        if (!v || !v.visible) continue;
+        box.union(new THREE.Box3().setFromObject(v));
+        any = true;
+      }
+    }
+    if (!any) box.setFromObject(obj);
+    return box.isEmpty() ? null : box;
+  }
+
+  _ensureFx(item) {
+    if (item._fx) return item._fx;
+    const g = new THREE.Group();
+    g.name = 'lab-fx';
+    item.object.add(g);
+    item._fx = g;
+    return g;
+  }
+
+  _disposeTree(root) {
+    root.traverse((o) => {
+      if (!o.isMesh) return;
+      if (o.geometry) o.geometry.dispose();
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of mats) { if (m && m.dispose) m.dispose(); }
+    });
+  }
+
+  _clearFx(item) {
+    item._bubbles = null;
+    const g = item._fx;
+    if (!g) return;
+    for (const c of g.children.slice()) { this._disposeTree(c); g.remove(c); }
+  }
+
+  _disposeFx(item) {
+    if (!item) return;
+    this._clearFx(item);
+    const g = item._fx;
+    if (!g) return;
+    if (g.parent) g.parent.remove(g);
+    item._fx = null;
+  }
+
+  /** 重画容器里的液体 / 固体 / 沉淀（按 contents 与 phenomena） */
+  _syncContents(item) {
+    if (!item || !item.object) return;
+    this._clearFx(item);
+    const g = this._ensureFx(item);
+    const box = this._containerBox(item);
+    if (!box) return;
+    const size = box.getSize(new THREE.Vector3());
+    const bottom = box.min.y - item.object.position.y; // 容器内底（局部 y）
+    const height = Math.max(0.004, size.y);
+    const radius = Math.max(0.004, Math.min(size.x, size.z) * 0.5);
+    const liquid = item.contents.filter((c) => c.kind === 'liquid');
+    const solid = item.contents.filter((c) => c.kind === 'solid');
+    const precip = (item.phenomena || []).indexOf('precipitate') >= 0;
+
+    if (liquid.length) {
+      const h = Math.min(height * 0.62, Math.max(height * 0.1, liquid.length * height * 0.12));
+      const mat = new THREE.MeshStandardMaterial({
+        color: pickLiquidColor(liquid), transparent: true, opacity: precip ? 0.88 : 0.62,
+        roughness: 0.15, metalness: 0.0, depthWrite: false,
+      });
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.62, radius * 0.62, h, 16), mat);
+      m.position.set(0, bottom + h / 2 + 0.001, 0);
+      m.renderOrder = 12;
+      m.castShadow = false;
+      m.receiveShadow = false;
+      m.name = 'lab-liquid';
+      g.add(m);
+    }
+    let sy = bottom + 0.002;
+    for (const s of solid.slice(0, 6)) {
+      const mat = new THREE.MeshStandardMaterial({ color: s.color || '#c8ccd4', roughness: 0.78, metalness: 0.05 });
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.5, radius * 0.52, 0.006, 14), mat);
+      m.position.set(0, sy + 0.003, 0);
+      m.castShadow = false;
+      m.receiveShadow = false;
+      m.name = 'lab-solid';
+      g.add(m);
+      sy += 0.006;
+    }
+    if (precip) {
+      const mat = new THREE.MeshStandardMaterial({ color: (solid[0] && solid[0].color) || '#f0f0e8', roughness: 0.92 });
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.58, radius * 0.6, 0.005, 16), mat);
+      m.position.set(0, bottom + 0.0025, 0);
+      m.castShadow = false;
+      m.receiveShadow = false;
+      m.name = 'lab-precip';
+      g.add(m);
+    }
+  }
+
+  /** 往容器里加一份药品（只记 contents + 重画视觉；是否反应由上层判断） */
+  contentsAdd(item, reagent) {
+    if (!item || !reagent) return;
+    if (!Array.isArray(item.contents)) item.contents = [];
+    item.contents.push({
+      id: reagent.id || reagent.formula || reagent.name,
+      name: reagent.name || reagent.formula || reagent.id,
+      formula: reagent.formula,
+      kind: reagent.kind === 'liquid' ? 'liquid' : 'solid',
+      color: reagent.color || '#cfe8ff',
+    });
+    this._syncContents(item);
+  }
+
+  /** 清空容器（内容物与现象一起清） */
+  contentsClear(item) {
+    if (!item) return;
+    item.contents = [];
+    item.phenomena = [];
+    this._syncContents(item);
+  }
+
+  /** 恢复内容物（拾取后放下还原） */
+  restoreContents(item, contents) {
+    if (!item || !Array.isArray(contents)) return;
+    item.contents = contents.map((c) => ({ ...c }));
+    this._syncContents(item);
+  }
+
+  /**
+   * 把一次成功反应的结果落到容器上：contents 换成产物（气体逸出不留），
+   * 记录 phenomena 并重画视觉；有气体就冒气泡。
+   */
+  applyReaction(item, hit) {
+    if (!item || !hit || !hit.result || !hit.result.ok) return;
+    const prods = parseProducts(hit.result.equation);
+    const phen = Array.isArray(hit.result.phenomena) ? hit.result.phenomena.slice() : [];
+    const next = [];
+    for (const f of prods) {
+      const d = SPECIES_DATA[f];
+      const state = d && d.state ? d.state : 'aq';
+      if (state === 'g') continue; // 气体产物逸出，不在容器里留液体/固体
+      // 盐类在溶液里按 aq 看（数据表里 ZnCl2 等默认记的是固态，但 SPECIES_DATA_AQ 有溶液条目）
+      const isAq = Object.prototype.hasOwnProperty.call(SPECIES_DATA_AQ, f);
+      next.push({
+        id: f, name: f, formula: f,
+        kind: state === 's' && !isAq ? 'solid' : 'liquid',
+        color: SPECIES_COLOR[f] || '#dfe9f4',
+      });
+    }
+    item.contents = next;
+    item.phenomena = phen;
+    this._syncContents(item);
+    if (phen.indexOf('gas') >= 0) this._startBubbles(item);
+  }
+
+  /** 容器下方有没有点着的酒精灯/本生灯（同轴近距离） */
+  hasHeatUnder(item) {
+    if (!item) return false;
+    for (const p of this.placed) {
+      if (p === item || !p.lit) continue;
+      if (p.name !== 'alcohol_burner' && p.name !== 'bunsen_burner') continue;
+      const dx = p.x - item.x, dz = p.z - item.z;
+      if (dx * dx + dz * dz <= 0.18 * 0.18) return true;
+    }
+    return false;
+  }
+
+  isHeated(item) {
+    return !!(item && (item.heated || this.hasHeatUnder(item)));
+  }
+
+  // ---- 气泡（产气现象：4 秒内从容器底部冒到液面）----
+  _startBubbles(item) {
+    if (!item || !item.object) return;
+    this._disposeBubbles(item);
+    const g = this._ensureFx(item);
+    const box = this._containerBox(item);
+    if (!box) return;
+    const size = box.getSize(new THREE.Vector3());
+    const bottom = box.min.y - item.object.position.y;
+    const h = Math.max(0.02, size.y * 0.5);
+    const radius = Math.max(0.004, Math.min(size.x, size.z) * 0.5);
+    const grp = new THREE.Group();
+    grp.name = 'lab-bubbles';
+    const geo = new THREE.SphereGeometry(Math.max(0.0025, radius * 0.12), 6, 4);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false });
+    for (let i = 0; i < 9; i++) {
+      const m = new THREE.Mesh(geo, mat);
+      const a = Math.random() * Math.PI * 2;
+      const rr = radius * (0.15 + Math.random() * 0.4);
+      m.position.set(Math.cos(a) * rr, bottom + Math.random() * h, Math.sin(a) * rr);
+      m.userData.v = 0.06 + Math.random() * 0.08;
+      m.userData.ph = Math.random() * 6.28;
+      m.renderOrder = 13;
+      m.castShadow = false;
+      grp.add(m);
+    }
+    grp.userData = { t: 4.0, bottom: bottom + 0.004, top: bottom + h, radius };
+    this._ensureFx(item).add(grp);
+    item._bubbles = grp;
+  }
+
+  _disposeBubbles(item) {
+    const bg = item && item._bubbles;
+    if (!bg) return;
+    this._disposeTree(bg);
+    if (bg.parent) bg.parent.remove(bg);
+    item._bubbles = null;
+  }
+
+  /** 每帧：冒泡动画（Game 主循环在实验室里调用） */
+  update(dt) {
+    if (!this.root) return;
+    for (const item of this.placed) {
+      const bg = item._bubbles;
+      if (!bg) continue;
+      const ud = bg.userData;
+      ud.t -= dt;
+      if (ud.t <= 0) { this._disposeBubbles(item); continue; }
+      for (const m of bg.children) {
+        m.position.y += m.userData.v * dt;
+        if (m.position.y > ud.top) m.position.y = ud.bottom;
+        const rr = ud.radius * 0.35;
+        m.position.x = Math.cos(m.userData.ph + ud.t * 3) * rr;
+      }
+    }
   }
 
   listItems() {
@@ -720,6 +1171,13 @@ export class LabScene {
 
   dispose() {
     if (!this.root) return;
+    // 先把 push 进 Game.colliders 的 trimesh 全部撤掉（切回主地图不能留下实验室碰撞）
+    if (this._colliders) {
+      for (const item of this.placed) this._removeCollider(item.collider);
+      this._removeCollider(this._roomCollider);
+    }
+    this._roomCollider = null;
+    for (const item of this.placed) this._disposeFx(item);
     this.scene.remove(this.root);
     // 自建的房间几何 / 材质：按 mesh 逐个释放（克隆体与原型共享资源，单独处理）
     const seenGeo = new Set();

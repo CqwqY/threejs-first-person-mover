@@ -1,0 +1,76 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>lab exp test</title>
+<style>html,body{margin:0;height:100%;background:#05080c;overflow:hidden}canvas{display:block}</style>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { LabScene } from '/src/lab/LabScene.js';
+import { REAGENTS } from '/src/lab/chem/reagents.js';
+import { predictReaction } from '/src/lab/chem/predict.js';
+import { resolveMove } from '/src/world/collision/characterSolver.js';
+import { Config } from '/src/config.js';
+
+const W = 1280, H = 720;
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H);
+renderer.shadowMap.enabled = true;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0f16);
+const camera = new THREE.PerspectiveCamera(56, W / H, 0.03, 60);
+camera.position.set(-0.44, 1.35, 0.55);
+camera.lookAt(-0.45, 1.0, -0.32);
+camera.updateMatrixWorld(true);
+
+window.__err = null;
+try {
+  const colliders = [];
+  let notifyCount = 0;
+  const lab = new LabScene({
+    scene,
+    colliders,
+    onCollidersChanged: () => { notifyCount++; },
+  });
+  await lab.build();
+  window.__lab = lab;
+  window.__colliders = colliders;
+  window.__notify = () => notifyCount;
+  window.__REAGENTS = REAGENTS;
+  window.__predictReaction = predictReaction;
+  // 用真实角色碰撞解算器走一段：验证 trimesh 碰撞（地板站得住、岛台/墙会挡人）
+  window.__walkTest = () => {
+    const trimeshes = colliders.filter((c) => c && c.type === 'trimesh');
+    const st = { x: 0, y: Config.PLAYER_HEIGHT, z: 2.2, onGround: false };
+    const v = { x: 0, y: 0, z: -1.5 };
+    let minZ = st.z;
+    for (let i = 0; i < 240; i++) { resolveMove(st, v, trimeshes, 1 / 60); minZ = Math.min(minZ, st.z); }
+    const st2 = { x: 0, y: Config.PLAYER_HEIGHT, z: 2.2, onGround: false };
+    const v2 = { x: 0, y: -2, z: 0 };
+    for (let i = 0; i < 120; i++) resolveMove(st2, v2, trimeshes, 1 / 60);
+    const st3 = { x: 0, y: Config.PLAYER_HEIGHT, z: 2.2, onGround: false };
+    const v3 = { x: 2, y: 0, z: 0 };
+    for (let i = 0; i < 300; i++) resolveMove(st3, v3, trimeshes, 1 / 60);
+    return {
+      trimeshes: trimeshes.length, pH: Config.PLAYER_HEIGHT,
+      walkEndZ: +st.z.toFixed(3), walkMinZ: +minZ.toFixed(3), walkOnGround: st.onGround,
+      fallY: +st2.y.toFixed(3), fallGround: st2.onGround,
+      walkX: +st3.x.toFixed(3),
+    };
+  };
+  window.__step = (dt = 0.016) => { lab.update(dt); renderer.render(scene, camera); };
+  window.__step();
+  window.__expReady = true;
+} catch (e) {
+  window.__err = String((e && e.stack) || e);
+}
+</script>
+</body>
+</html>

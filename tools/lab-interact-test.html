@@ -10,6 +10,7 @@
 import * as THREE from 'three';
 import { LabScene } from '/src/lab/LabScene.js';
 import { LabInteract } from '/src/lab/LabInteract.js';
+import { LabExpPanel } from '/src/lab/ui/ExpPanel.js';
 import '/src/lab/ui/lab-ui.css';
 
 const W = 1280, H = 720;
@@ -33,13 +34,19 @@ try {
   toastDir.id = 'toastlog';
   toastDir.style.cssText = 'position:fixed;left:12px;top:12px;color:#9fe;font:12px monospace;z-index:9;white-space:pre';
   document.body.appendChild(toastDir);
+  const exp = new LabExpPanel({
+    labScene: lab,
+    onToast: (m) => { toastDir.textContent += m + '\n'; },
+  }).mount();
   const interact = new LabInteract({
     labScene: lab,
     camera,
     onToast: (m) => { toastDir.textContent += m + '\n'; },
     onOpenChem: () => { toastDir.textContent += '[open chem]\n'; },
+    onOpenExp: (item) => { exp.openFor(item); },
   });
   window.__interact = interact;
+  window.__exp = exp;
   window.__lab = lab;
 
   // 站到岛台前，正对酒精灯 (x=-0.45, z=-0.32, 桌面高 0.9)

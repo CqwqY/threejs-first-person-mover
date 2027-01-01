@@ -48,6 +48,7 @@ import { LabScene } from '../lab/LabScene.js';
 import { LabBuildTool } from '../lab/LabBuildTool.js';
 import { LabInteract } from '../lab/LabInteract.js';
 import { LabPanels } from '../lab/ui/index.js';
+import { LabExpPanel } from '../lab/ui/ExpPanel.js';
 import '../lab/ui/lab-ui.css';
 import { bakeTriMesh } from '../world/collision/trimesh.js';
 import { buildArena } from '../world/CombatArena.js';
@@ -719,6 +720,7 @@ export class Game {
     this._labTool = null;
     this._labInteract = null;      // 准星交互（F 操作 / G 拾取），与搭建工具互斥
     this._labPanels = null;
+    this._labExp = null;           // 容器实验面板（F 对准玻璃容器打开）
     this._labLockedByTool = false; // 搭建工具是否正握着 movementLocked（只清自己加的那层锁）
     this._vehPool = null;
     // 车速表（骑电动车时才显示）：元素与「上次写进 DOM 的读数」缓存
@@ -2461,14 +2463,16 @@ export class Game {
         bar.appendChild(b);
         return b;
       };
-      mkBtn('退出教室', () => this._switchMap(''));
+      this._classroomExitBtn = mkBtn('退出教室', () => this._switchMap(''));
       mkBtn('操作', () => {
         const h = document.querySelector('.kui-classroom-help');
         if (h) h.remove();
         else {
           const help = document.createElement('div');
           help.className = 'kui-classroom-help';
-          help.textContent = 'WASD 移动 / 空格 跳跃 / 鼠标 转视角 / Esc 释放鼠标';
+          help.textContent = this._coarsePointer
+            ? '左摇杆 移动 / 右半屏 转视角 / 跳跃键 跳 · 底部物品栏横滑选仪器'
+            : 'WASD 移动 / 空格 跳跃 / 鼠标 转视角 / Esc 释放鼠标 · 底部物品栏选仪器（滚轮可滚）';
           document.body.appendChild(help);
         }
       });
@@ -2476,6 +2480,14 @@ export class Game {
       this._classroomBar = bar;
     }
     this._classroomBar.style.display = '';
+    this._syncClassroomBar();
+  }
+
+  // 右上浮层按钮文案跟随当前地图（lab 地图进来时按钮叫「退出实验室」更对）
+  _syncClassroomBar() {
+    if (this._classroomExitBtn) {
+      this._classroomExitBtn.textContent = this._mapId === 'lab' ? '退出实验室' : '退出教室';
+    }
   }
   _MAP_ENTRIES() {
     return { '教室': 'classroom', '操场': 'playground', '实验室': 'lab' };
@@ -2532,6 +2544,7 @@ export class Game {
       this._bakedReady = false;
       this._bakeWait = 0;
       this._mapId = id;
+      this._syncClassroomBar(); // 右上「退出教室/操作」按钮文案跟着地图走（lab → 退出实验室）
       if (this.localState) this.localState.map = id; // 快照带上地图 id，别的客户端据此过滤掉不同地图的人
       // 切地图瞬间把「别的地图的人」立即清掉（不等 2 秒兜底），并让直连过滤用上新地图
       if (this.playerManager && typeof this.playerManager.pruneOtherMaps === 'function') {
@@ -2572,7 +2585,16 @@ export class Game {
     }
     if (this._lab) return;    // 已经建过（同一张图重复进入）
     this._toast('正在搭建实验室…');
-    this._lab = new LabScene({ scene: this.scene });
+    // 复杂碰撞（trimesh）：房间 + 每件仪器都烘一份进 colliders，玩家撞得到桌子和玻璃仪器
+    this._lab = new LabScene({
+      scene: this.scene,
+      colliders: this.colliders,
+      onCollidersChanged: () => {
+        if (this.localPlayer && typeof this.localPlayer.markCollidersDirty === 'function') {
+          this.localPlayer.markCollidersDirty();
+        }
+      },
+    });
     await this._lab.build();
     const spawn = this._lab.getSpawnPoint();
     if (spawn) this._teleportLocal(spawn.x, spawn.y, spawn.z);
@@ -2581,18 +2603,35 @@ export class Game {
       camera: this.camera,
       domElement: this.renderer.domElement,
       onPlace: (it) => this._toast('已放置：' + it.name),
-      onRemove: (it) => this._toast('已移除：' + it.name),
+      onRemove: (it) => {
+        this._toast('已移除：' + it.name);
+        // 实验面板正开着这件仪器 → 跟着关掉，避免继续往已移除的容器里加药
+        if (this._labExp && this._labExp.getItem() === it) this._labExp.close();
+      },
+      onRequestActive: (on) => this._setLabToolActive(on),
+      onNotify: (msg) => this._toast(msg),
     });
-    // 数据面板：化学 / 物理 / 电路三个标签，进实验室时挂上
+    // 底部仪器物品栏常显（不按 B 也在）；点一件仪器即进入放置模式
+    this._labTool.setHotbarVisible(true);
+    // 数据面板：化学 / 物理 / 电路三个标签，进实验室时挂上（默认全部收起，点左上切换条才开）
     this._labPanels = new LabPanels().mount();
+    // 容器实验面板：F 对准玻璃容器 → 加药品 / 加热 / 开始反应
+    this._labExp = new LabExpPanel({
+      labScene: this._lab,
+      onToast: (msg) => this._toast(msg),
+    }).mount();
     // 准星交互（正常第一人称模式）：对准仪器 → 高亮 → F 操作 / G 拾取·放下
     this._labInteract = new LabInteract({
       labScene: this._lab,
       camera: this.camera,
       onToast: (msg) => this._toast(msg),
       onOpenChem: () => { if (this._labPanels) this._labPanels.show('chem'); },
+      onOpenExp: (item) => { if (this._labExp) this._labExp.openFor(item); },
+      onPickItem: (item) => { if (this._labExp && this._labExp.getItem() === item) this._labExp.close(); },
     });
-    this._toast('实验室已就绪：准星对准仪器 F 操作 / G 拾取，按 B 打开搭建工具');
+    this._toast(this._coarsePointer
+      ? '实验室已就绪：底部物品栏选仪器，准星对准容器点「操作」加药做实验'
+      : '实验室已就绪：底部物品栏选仪器放置，准星对准容器 F 加药做实验 / G 拾取');
   }
 
   _disposeLab() {
@@ -2600,6 +2639,10 @@ export class Game {
     if (this._labInteract) {
       this._labInteract.dispose();
       this._labInteract = null;
+    }
+    if (this._labExp) {
+      this._labExp.unmount();
+      this._labExp = null;
     }
     if (this._labTool) {
       this._labTool.dispose();
@@ -2627,11 +2670,15 @@ export class Game {
     if (!this._labTool) return;
     this._labTool.setActive(!!on);
     const active = this._labTool.isActive();
+    // 进入放置模式必须释放指针锁：锁着时鼠标坐标是死值，点不到物品栏、也没法用光标瞄准桌面
+    if (active && document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
     window.__BUILD_TOOL_ACTIVE__ = active;
     if (this.localPlayer) this.localPlayer.movementLocked = active;
     this._labLockedByTool = active;
     if (silent) return;
-    this._toast(active ? '搭建工具已开启：左键放置，右键删除，R 旋转' : '搭建工具已关闭');
+    this._toast(active
+      ? (this._coarsePointer ? '已选仪器：准星对准桌面，点「放置」放下去' : '放置模式：左键放置，右键删除，R 旋转，再点仪器退出')
+      : '已切回准星交互：对准仪器 F 操作 / G 拾取');
   }
 
   // 从模式面板进实验室：切图 + 开启搭建工具 + 打开数据面板
@@ -2639,9 +2686,11 @@ export class Game {
     if (this._mapId === 'lab') { this._toast('已经在实验室里了'); return; }
     this._switchMap('lab').then((ok) => {
       if (!ok || !this._labTool) return;
-      // 默认进普通第一人称模式（准星对准仪器 → 高亮 → F 操作 / G 拾取），按 B 才切到搭建模式
+      // 默认进普通第一人称模式（准星对准仪器 → 高亮 → F 操作 / G 拾取），点底部物品栏才切到放置模式
       this._setLabToolActive(false, true);
-      this._toast('实验室已进入：准星对准仪器 F 操作 / G 拾取，按 B 打开搭建工具');
+      this._toast(this._coarsePointer
+        ? '实验室已进入：底部物品栏选仪器，准星对准仪器点「操作 / 拾取」'
+        : '实验室已进入：底部物品栏选仪器放置，准星对准仪器 F 操作 / G 拾取');
     });
   }
 
@@ -10615,6 +10664,8 @@ export class Game {
         this._labInteract.setEnabled(!(this._labTool && this._labTool.isActive()));
         this._labInteract.update(dt);
       }
+      // 实验室特效（产气气泡上升等）
+      if (this._lab) this._lab.update(dt);
       this._sanitizeLocalState(); // NaN 防线：坐标坏了会让相机 NaN → 整个场景消失
       // 监控：必须在 localPlayer.update 之后接管相机，否则会被它每帧写回玩家眼位（"切换没反应/镜头没变"）
       if (this.toys && this.toys.isMonitorOpen()) this.toys.applyMonitorCamera();

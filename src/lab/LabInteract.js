@@ -10,6 +10,7 @@
 // 离开时换回原材质并 dispose 掉借用出来的副本。
 import * as THREE from 'three';
 import { isEditableTarget } from '../core/Input.js';
+import { isCoarsePointer } from '../util/isCoarse.js';
 import { LAB_ITEMS } from './LabScene.js';
 
 const LABELS = new Map(LAB_ITEMS.map((i) => [i.name, i.label]));
@@ -35,13 +36,18 @@ const INFO = {
 const DEG = Math.PI / 180;
 
 export class LabInteract {
-  constructor({ labScene, camera, onToast, onOpenChem } = {}) {
+  constructor({ labScene, camera, onToast, onOpenChem, onOpenExp, onPickItem } = {}) {
     this.lab = labScene;
     this.camera = camera;
     this.onToast = typeof onToast === 'function' ? onToast : () => {};
     this.onOpenChem = typeof onOpenChem === 'function' ? onOpenChem : () => {};
+    // 对准玻璃容器按 F → 打开「实验面板」（加药品 / 反应）；没挂这个回调时退回旧的化学分析面板
+    this.onOpenExp = typeof onOpenExp === 'function' ? onOpenExp : null;
+    this.onPickItem = typeof onPickItem === 'function' ? onPickItem : null;
     this.enabled = false;
     this.bag = [];                        // 拾取但不在地图上的仪器：[{ name, lit }]
+    // 触屏：提示条里显示可点的「操作 / 拾取 / 放下」按钮（手机没有 F / G 键）
+    this._coarse = isCoarsePointer();
     this._ray = new THREE.Raycaster();
     this._ray.far = MAX_DIST;
     this._hover = null;
@@ -72,8 +78,13 @@ export class LabInteract {
     const label = this._label(item.name);
     if (BURNERS.has(item.name)) { this._setFlame(item, !item.lit); return; }
     if (GLASSWARE.has(item.name)) {
-      this.onOpenChem();
-      this.onToast('「' + label + '」：在「化学」面板输入反应式，做配平与可行性分析');
+      if (this.onOpenExp) {
+        this.onOpenExp(item);
+        this.onToast('「' + label + '」：在实验面板里加药品，做反应');
+      } else {
+        this.onOpenChem();
+        this.onToast('「' + label + '」：在「化学」面板输入反应式，做配平与可行性分析');
+      }
       return;
     }
     this.onToast(INFO[item.name] || (label + '：暂时没有可执行的操作'));
@@ -105,23 +116,36 @@ export class LabInteract {
     if (!item && this.bag.length) placeAt = this._surfacePoint();
 
     if (item) {
+      const label = this._esc(this._label(item.name));
       this._showHint(
-        '<b>' + this._esc(this._label(item.name)) + '</b>' +
-        '<span class="lab-use-k"><kbd>F</kbd> 操作</span>' +
-        '<span class="lab-use-k"><kbd>G</kbd> 拾取</span>' +
+        '<b>' + label + '</b>' +
+        (this._coarse
+          ? this._hintBtn('use', '操作') + this._hintBtn('pick', '拾取')
+          : '<span class="lab-use-k"><kbd>F</kbd> 操作</span>' +
+            '<span class="lab-use-k"><kbd>G</kbd> 拾取</span>') +
         (this.bag.length ? '<span class="lab-use-bag">背包 ' + this.bag.length + '</span>' : '')
       );
     } else if (placeAt) {
       const last = this.bag[this.bag.length - 1];
+      const label = this._esc(this._label(last.name));
       this._showHint(
-        '<span class="lab-use-k"><kbd>G</kbd> 放下「' + this._esc(this._label(last.name)) + '」</span>' +
+        (this._coarse
+          ? this._hintBtn('drop', '放下「' + label + '」', 'is-primary')
+          : '<span class="lab-use-k"><kbd>G</kbd> 放下「' + label + '」</span>') +
         '<span class="lab-use-bag">背包 ' + this.bag.length + '</span>'
       );
     } else if (this.bag.length) {
-      this._showHint('<span class="lab-use-bag">背包 ' + this.bag.length + ' 件 · 对准桌面按 G 放下</span>');
+      this._showHint('<span class="lab-use-bag">背包 ' + this.bag.length + ' 件 · ' +
+        (this._coarse ? '对准桌面点「放下」' : '对准桌面按 G 放下') + '</span>');
     } else {
       this._showHint('');
     }
+  }
+
+  /** 触屏提示里的可点按钮（data-lab-act 由 _onHintClick 委托处理） */
+  _hintBtn(act, text, cls) {
+    return '<button type="button" class="lab-use-btn' + (cls ? ' ' + cls : '') +
+      '" data-lab-act="' + act + '">' + text + '</button>';
   }
 
   // ---------------------------------------------------------------------
@@ -227,21 +251,29 @@ export class LabInteract {
     if (ev.repeat) return;
     if (isEditableTarget(ev.target)) return;
     ev.preventDefault();
-    this._pickOrPlace();
+    this.pickOrPlace();
   }
 
-  _pickOrPlace() {
+  /** 拾取 / 放下（G 键与触屏按钮共用） */
+  pickOrPlace() {
+    if (!this.enabled) return;
     const hover = this._hover;
     if (hover) {
-      const entry = { name: hover.name, lit: !!hover.lit };
+      // 容器里的药品随仪器一起进背包（放下时还原），不然一拿起来内容物就没了
+      const entry = {
+        name: hover.name, lit: !!hover.lit,
+        contents: Array.isArray(hover.contents) ? hover.contents.map((c) => ({ ...c })) : [],
+      };
       if (hover.flame) this._removeFlame(hover);
       const label = this._label(hover.name);
+      const id = hover.id;
       this.lab.removeItem(hover.id);
       // 先清悬停引用再入包：removeItem 之后这件的 object 已经摘出场景树，
       // 不换引用的话下一帧高亮还挂在一件已删除的物品上
       this._hover = null;
       this._swaps.length = 0;
       this.bag.push(entry);
+      if (this.onPickItem) this.onPickItem(hover, id);
       this.onToast('已拾取：' + label + '（背包 ' + this.bag.length + ' 件）');
       return;
     }
@@ -262,6 +294,7 @@ export class LabInteract {
     }
     this.bag.pop();
     if (entry.lit && BURNERS.has(entry.name)) this._setFlame(item, true);
+    if (entry.contents && entry.contents.length) this.lab.restoreContents(item, entry.contents);
     this.onToast('已放下：' + this._label(entry.name) + '（背包剩余 ' + this.bag.length + ' 件）');
   }
 
@@ -331,11 +364,24 @@ export class LabInteract {
       if (!html) return;
       el = document.createElement('div');
       el.className = 'lab-use-hint';
+      el.addEventListener('click', (ev) => this._onHintClick(ev));
       document.body.appendChild(el);
       this._hint = el;
     }
     el.innerHTML = html;
     el.style.display = html ? 'flex' : 'none';
+  }
+
+  /** 触屏提示条按钮点击：操作 / 拾取 / 放下 */
+  _onHintClick(ev) {
+    const t = ev.target;
+    const btn = t && t.closest ? t.closest('[data-lab-act]') : null;
+    if (!btn) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const act = btn.dataset.labAct;
+    if (act === 'use') this.activate();
+    else if (act === 'pick' || act === 'drop') this.pickOrPlace();
   }
 
   _esc(s) {
