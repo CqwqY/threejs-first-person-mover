@@ -379,7 +379,6 @@ export function createVFX(scene) {
     glow, smoke, spark,
     _budget: particleBudget,
     setCamera(c) { camera = c; },
-    _tracers,
     setFloorY(y) { floorY = Number.isFinite(y) ? y : 0; },
     getFloorY() { return floorY; },
     // 贴图书面光柱：Boss 锁定激光用，交叉贴图片替代圆柱模型
@@ -537,6 +536,54 @@ export function createVFX(scene) {
           t.mesh.scale.set(len, Math.max(0.03, tmpC.length() * 0.011), 1);
         }
       }
+      for (const r of rings) {
+        if (r.life <= 0) continue;
+        r.life -= dt;
+        if (r.life <= 0) { r.life = 0; r.group.visible = false; continue; }
+        const k = 1 - r.life / r.dur;
+        const rad = r.r0 + (r.r1 - r.r0) * (1 - (1 - k) * (1 - k));
+        r.group.scale.setScalar(rad * 2);
+        // 细环：10% 内快速亮起，随后按 1-k 指数衰减
+        const ringFade = Math.min(1, k * 10) * Math.pow(1 - k, 1.35);
+        r.ringMat.opacity = ringFade * 0.92;
+        // 星芒：只在前 40% 闪现，且随环一起放大但永远小于环（读得出方向，不糊满屏）
+        const bk = k / 0.4;
+        r.burstMat.opacity = bk < 1 ? (1 - bk) * (1 - bk) * 0.42 : 0;
+        r.burstMesh.scale.setScalar(0.55 + k * 0.55);
+        // 中心闪光：前 22% 一记白核
+        const ck = k / 0.22;
+        r.coreMat.opacity = ck < 1 ? (1 - ck) * 0.42 : 0;
+        r.core.scale.setScalar(0.35 + k * 0.3);
+        r.group.rotation.y += dt * 0.9;
+      }
+      if (flashLife > 0) {
+        flashLife -= dt;
+        if (flashLife <= 0) { flash.visible = false; flashStar.visible = false; }
+        else {
+          const k = flashLife / 0.055;
+          flash.material.opacity = k;
+          flashStar.material.opacity = k * 0.9;
+        }
+      }
+      for (const m of marks) {
+        if (!m.active) continue;
+        m.t -= dt;
+        if (m.t <= 0) { m.active = false; m.group.visible = false; continue; }
+        const k = 1 - m.t / m.dur;
+        m.ring.scale.setScalar(m.radius * (1.18 - 0.16 * k + 0.04 * Math.sin(m.t * 22)) * 2);
+        m.ringMat.opacity = 0.74 + 0.24 * Math.sin(m.t * 18);
+        m.fill.scale.setScalar(m.radius * (0.16 + 0.84 * k) * 2);
+        m.fillMat.opacity = 0.07 + 0.17 * k;
+        m.group.rotation.y += dt * 1.2;
+      }
+      for (const a of arcs) {
+        if (a.life <= 0) continue;
+        a.life -= dt;
+        if (a.life <= 0) { a.life = 0; a.mesh.visible = false; }
+        else { a.mat.opacity = (a.life / a.maxLife) * a.opacity; orientRibbon(a); }
+      }
+    },
+    flush() {
       for (const t of tracers) { t.life = 0; t.mesh.visible = false; }
       for (const r of rings) { r.life = 0; r.group.visible = false; }
       for (const m of marks) { m.active = false; m.t = 0; m.group.visible = false; }
