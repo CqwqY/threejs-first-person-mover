@@ -15,10 +15,15 @@ function loadVfxTex(name, fallback, wrap = false) {
   if (wrap) {
     tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   }
-  loader.load(VFX_BASE + name + '.png', (img) => {
+  loader.load(VFX_BASE + name + '.png', (loaded) => {
+    // ⚠ TextureLoader 的 onLoad 回调参数是 THREE.Texture，不是原始图片元素；
+    // 直接 drawImage(texture) 会抛异常，而上面的 clearRect 已经把画布清空 → 贴图变全透明、整套特效消失。
+    const img = loaded && loaded.image;
+    if (!img) return;
     ctx.clearRect(0, 0, c.width, c.height);
     ctx.drawImage(img, 0, 0, c.width, c.height);
     tex.needsUpdate = true;
+    if (loaded.dispose) loaded.dispose();   // 只是临时取像素，别把整张原图长期留在显存
   }, undefined, () => { /* 离线/404 时保留 fallback */ });
   return tex;
 }
@@ -33,6 +38,28 @@ export function makeGlowTexture(size = 64) {
   grad.addColorStop(0.35, 'rgba(255,255,255,0.65)');
   grad.addColorStop(0.7, 'rgba(255,255,255,0.18)');
   grad.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, size, size);
+  const t = new THREE.CanvasTexture(c);
+  t.needsUpdate = true;
+  return t;
+}
+
+// 真正的中空细环（shockwave 专用）：中心完全透明，只有一圈锐利亮边 + 内侧柔光尾
+// 原来的 ring.png 是实心圆斑，叠 burst 星芒后同屏多个就是一团糊，这里程序化画一张干净的环
+export function makeRingTexture(size = 256) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  const h = size / 2;
+  const grad = g.createRadialGradient(h, h, 0, h, h, h);
+  grad.addColorStop(0.00, 'rgba(255,255,255,0)');
+  grad.addColorStop(0.66, 'rgba(255,255,255,0)');
+  grad.addColorStop(0.76, 'rgba(255,255,255,0.10)');
+  grad.addColorStop(0.83, 'rgba(255,255,255,0.42)');
+  grad.addColorStop(0.875, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.915, 'rgba(255,255,255,0.38)');
+  grad.addColorStop(1.00, 'rgba(255,255,255,0)');
   g.fillStyle = grad;
   g.fillRect(0, 0, size, size);
   const t = new THREE.CanvasTexture(c);
@@ -191,13 +218,17 @@ export function createVFX(scene) {
   const texVortex = loadVfxTex('vortex', () => makeGlowTexture(128));
   const texBurst = loadVfxTex('burst', () => makeGlowTexture(128));
   const texTrace = loadVfxTex('trace', () => makeGlowTexture(128));
+  const texThinRing = makeRingTexture(256);   // 中空细环：冲击波/预警圈专用
 
-  const glow = new ParticlePool(scene, 560, texGlow, ADD);
+  // 粒子池用软圆斑：glow.png 是中空光环，做粒子时一叠就是满地"同心圆环"（发花主因之一）
+  const glow = new ParticlePool(scene, 560, makeGlowTexture(128), ADD);
   const smoke = new ParticlePool(scene, 260, texSmoke, NORM);
   const spark = new ParticlePool(scene, 320, texSpark, ADD);
 
   const quad = new THREE.PlaneGeometry(1, 1);
   let camera = null;
+  // 地面基准高度：部分地图（如校园）地面不在 y=0，贴地特效（冲击环/预警圈）统一抬到地面之上
+  let floorY = 0;
 
   // 枪口火光：muzzle 焰形 + flare 星芒双层精灵
   const flashMat = new THREE.SpriteMaterial({ map: texMuzzle, color: 0xa9f7ff, transparent: true, opacity: 0, blending: ADD, depthWrite: false });
@@ -210,32 +241,39 @@ export function createVFX(scene) {
   scene.add(flashStar);
   let flashLife = 0;
 
-  // 冲击波环：柔光环贴图 + 放射爆裂贴图双层平铺
+  // 冲击波：中空细环（主体）+ 短命中心闪光（dot）+ 仅前段闪现的星芒（burst）
+  // 三层职责分离，避免实心圆斑平铺叠成"一团糊"
   const rings = [];
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 12; i++) {
     const g = new THREE.Group();
-    const ringMat = texMaterial(texRing, 0x7df9ff);
+    const ringMat = texMaterial(texThinRing, 0x7df9ff);
     const ring = new THREE.Mesh(quad, ringMat);
     ring.rotation.x = -Math.PI / 2;
     const burstMat = texMaterial(texBurst, 0xffffff);
     const burstMesh = new THREE.Mesh(quad, burstMat);
     burstMesh.rotation.x = -Math.PI / 2;
-    burstMesh.position.y = 0.01;
-    g.add(ring, burstMesh);
+    burstMesh.position.y = 0.012;
+    burstMesh.scale.setScalar(0.62);
+    const coreMat = texMaterial(texRing, 0xffffff);
+    const core = new THREE.Mesh(quad, coreMat);
+    core.rotation.x = -Math.PI / 2;
+    core.position.y = 0.006;
+    core.scale.setScalar(0.5);
+    g.add(ring, burstMesh, core);
     g.visible = false;
     scene.add(g);
-    rings.push({ group: g, ringMat, burstMat, life: 0, dur: 0.5, r0: 0.5, r1: 5 });
+    rings.push({ group: g, ring, burstMesh, core, ringMat, burstMat, coreMat, life: 0, dur: 0.5, r0: 0.5, r1: 5 });
   }
   let ringCur = 0;
 
-  // 地面出生预警圈：外圈柔光环脉冲 + 内圈放射填充随倒计时涨满
+  // 地面出生预警圈：外圈细环脉冲 + 内圈柔光圆斑随倒计时涨满
   const marks = [];
   for (let i = 0; i < 20; i++) {
     const g = new THREE.Group();
-    const ringMat = texMaterial(texRing, 0x8ef6ff);
+    const ringMat = texMaterial(texThinRing, 0x8ef6ff);
     const ring = new THREE.Mesh(quad, ringMat);
     ring.rotation.x = -Math.PI / 2;
-    const fillMat = texMaterial(texBurst, 0x8ef6ff);
+    const fillMat = texMaterial(texRing, 0x8ef6ff);
     const fill = new THREE.Mesh(quad, fillMat);
     fill.rotation.x = -Math.PI / 2;
     fill.position.y = 0.005;
@@ -319,6 +357,8 @@ export function createVFX(scene) {
   return {
     glow, smoke, spark,
     setCamera(c) { camera = c; },
+    setFloorY(y) { floorY = Number.isFinite(y) ? y : 0; },
+    getFloorY() { return floorY; },
     // 贴图书面光柱：Boss 锁定激光用，交叉贴图片替代圆柱模型
     createBeam(x, y, z, radius, height, color = 0x56ffc8) {
       const g = new THREE.Group();
@@ -355,7 +395,7 @@ export function createVFX(scene) {
       const m = marks[markCur];
       markCur = (markCur + 1) % marks.length;
       m.t = dur; m.dur = Math.max(0.05, dur); m.radius = radius; m.active = true;
-      m.group.position.set(x, 0.06, z);
+      m.group.position.set(x, floorY + 0.06, z);
       m.group.visible = true;
       m.ringMat.color.setHex(color);
       m.fillMat.color.setHex(color);
@@ -402,9 +442,11 @@ export function createVFX(scene) {
       const r = rings[ringCur];
       ringCur = (ringCur + 1) % rings.length;
       r.life = dur; r.dur = dur; r.r0 = r0; r.r1 = r1;
-      r.group.position.set(x, y, z);
+      // 贴地环抬到地面之上，避免在抬高地面的地图上整圈被埋
+      r.group.position.set(x, Math.max(y, floorY + 0.035), z);
       r.ringMat.color.setHex(color);
       r.burstMat.color.setHex(color);
+      r.coreMat.color.setHex(color);
       r.group.visible = true;
     },
     muzzle(pos, scale = 0.55) {
@@ -467,13 +509,22 @@ export function createVFX(scene) {
       for (const r of rings) {
         if (r.life <= 0) continue;
         r.life -= dt;
-        const k = 1 - Math.max(0, r.life) / r.dur;
+        if (r.life <= 0) { r.life = 0; r.group.visible = false; continue; }
+        const k = 1 - r.life / r.dur;
         const rad = r.r0 + (r.r1 - r.r0) * (1 - (1 - k) * (1 - k));
         r.group.scale.setScalar(rad * 2);
-        r.ringMat.opacity = Math.max(0, (1 - k) * 0.95);
-        r.burstMat.opacity = Math.max(0, 1 - k * 2.2) * 0.55;
+        // 细环：10% 内快速亮起，随后按 1-k 指数衰减
+        const ringFade = Math.min(1, k * 10) * Math.pow(1 - k, 1.35);
+        r.ringMat.opacity = ringFade * 0.92;
+        // 星芒：只在前 40% 闪现，且随环一起放大但永远小于环（读得出方向，不糊满屏）
+        const bk = k / 0.4;
+        r.burstMat.opacity = bk < 1 ? (1 - bk) * (1 - bk) * 0.42 : 0;
+        r.burstMesh.scale.setScalar(0.55 + k * 0.55);
+        // 中心闪光：前 22% 一记白核
+        const ck = k / 0.22;
+        r.coreMat.opacity = ck < 1 ? (1 - ck) * 0.42 : 0;
+        r.core.scale.setScalar(0.35 + k * 0.3);
         r.group.rotation.y += dt * 0.9;
-        if (r.life <= 0) r.group.visible = false;
       }
       if (flashLife > 0) {
         flashLife -= dt;
@@ -490,9 +541,9 @@ export function createVFX(scene) {
         if (m.t <= 0) { m.active = false; m.group.visible = false; continue; }
         const k = 1 - m.t / m.dur;
         m.ring.scale.setScalar(m.radius * (1.18 - 0.16 * k + 0.04 * Math.sin(m.t * 22)) * 2);
-        m.ringMat.opacity = 0.55 + 0.35 * Math.sin(m.t * 18);
+        m.ringMat.opacity = 0.74 + 0.24 * Math.sin(m.t * 18);
         m.fill.scale.setScalar(m.radius * (0.16 + 0.84 * k) * 2);
-        m.fillMat.opacity = 0.08 + 0.2 * k;
+        m.fillMat.opacity = 0.07 + 0.17 * k;
         m.group.rotation.y += dt * 1.2;
       }
       for (const a of arcs) {

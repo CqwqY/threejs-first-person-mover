@@ -138,7 +138,7 @@ function os(o) {
   osc.stop(t + dur + 0.06);
 }
 
-export function sfx(name) {
+export function sfx(name, arg) {
   if (!ctx || muted) return;
   switch (name) {
     case 'shoot': {
@@ -162,10 +162,27 @@ export function sfx(name) {
       os({ type: 'sine', f0: 2200 * j, f1: 1500, dur: 0.05, vol: 0.08, send: 0.12 });
       break;
     }
-    case 'kill':
-      nz({ dur: 0.2, vol: 0.3, type: 'bandpass', f0: 760, f1: 180, q: 0.8, send: 0.4 });
-      os({ type: 'sine', f0: 150, f1: 46, dur: 0.18, vol: 0.3, glide: 0.8, send: 0.15 });
+    case 'kill': {
+      // 连杀音高爬升：arg.pitch 每连杀 +0.035（上限 20 连杀 ≈ 1.7 倍），越高越尖
+      const k = Math.max(0.6, Math.min(2.2, (arg && arg.pitch) || 1));
+      nz({ dur: 0.2, vol: 0.3, type: 'bandpass', f0: 760 * k, f1: 180 * k, q: 0.8, send: 0.4 });
+      os({ type: 'sine', f0: 150 * k, f1: 46 * k, dur: 0.18, vol: 0.3, glide: 0.8, send: 0.15 });
       break;
+    }
+    case 'over': {
+      // 雾能过载：低频下潜冲击 + 噪声长尾 + 上行和弦亮音
+      nz({ dur: 0.85, vol: 0.62, type: 'lowpass', f0: 5200, f1: 90, q: 0.7, send: 0.55, attack: 0.004 });
+      nz({ dur: 0.2, vol: 0.32, type: 'highpass', f0: 2600, f1: 700, q: 0.6, send: 0.35 });
+      os({ type: 'sine', f0: 180, f1: 30, dur: 0.75, vol: 0.46, glide: 0.8, send: 0.3 });
+      os({ type: 'sawtooth', f0: 62, f1: 28, dur: 0.6, vol: 0.2, lp: 380, send: 0.3 });
+      [523, 784, 1046].forEach((f, i) => os({ type: 'triangle', f0: f, f1: f * 1.5, dur: 0.34, vol: 0.15, glide: 0.5, t: 0.03 + i * 0.045, send: 0.45 }));
+      break;
+    }
+    case 'dash': {
+      nz({ dur: 0.16, vol: 0.24, type: 'bandpass', f0: 900, f1: 2600, q: 1.8, send: 0.18 });
+      os({ type: 'sine', f0: 320, f1: 520, dur: 0.1, vol: 0.08, send: 0.15 });
+      break;
+    }
     case 'hurt':
       nz({ dur: 0.18, vol: 0.36, type: 'lowpass', f0: 700, f1: 180, q: 0.9, send: 0.2 });
       os({ type: 'sawtooth', f0: 135, f1: 58, dur: 0.2, vol: 0.26, lp: 520, send: 0.15 });

@@ -195,6 +195,33 @@ export const PLAYER_DEF = {
   echoCd: 10,
 };
 
+// 雾能过载（玩家主动爆发）：粉笔枪直接命中 / 击杀充能，满槽后可手动释放
+export const OVERDRIVE = {
+  max: 100,          // 槽满值
+  hitGain: 1.3,      // 直接命中（粉笔枪 / 榴弹直击）
+  critGain: 2.4,     // 暴击命中
+  killGain: 2.2,     // 击杀基础充能（精英 = 基础 × eliteMul，Boss = bossGain）
+  eliteMul: 4,
+  bossGain: 20,
+  comboGain: 0.25,   // 连杀额外充能 / 每 1 连杀（上限 10 连杀）
+  buffTime: 5.0,     // 爆发后的增益持续秒数
+  fireMul: 1.55,     // 增益：射速倍率
+  speedMul: 1.22,    // 增益：移速倍率
+  dmgMul: 1.25,      // 增益：伤害倍率
+  radius: 11.0,      // 爆发冲击半径(m)
+  dmgBase: 7.5,      // 爆发伤害 = PLAYER_DEF.damage × dmgBase × P.damageMul
+  bossFactor: 0.6,   // 对 Boss 的爆发伤害折扣
+  stun: 1.6,         // 爆发后眩晕（减速）秒数
+  slow: 0.22,        // 眩晕期间移速倍率
+};
+// 闪避冲刺：短距离爆发位移 + 起手无敌帧（E 键 / 触屏「冲刺」）
+export const DASH = {
+  cd: 1.15,          // 冷却（秒）
+  time: 0.16,        // 位移持续（秒）
+  speed: 22,         // 冲刺速度（米/秒）
+  iframe: 0.24,      // 无敌帧（秒）
+};
+
 // 副武器「榴弹发射器」：按 F 与粉笔枪切换；抛物线弹道 + 范围爆炸
 export const GRENADE_DEF = {
   name: '雾榴弹',

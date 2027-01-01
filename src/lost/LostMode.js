@@ -21,7 +21,7 @@ import { stats, quietFor } from '../world/loadTracker.js';
 import { moveSphereWorld } from '../world/collision/worldQuery.js';
 import { ADAPT, adaptScaleDecision } from '../core/AdaptiveScale.js';
 import { isEditableTarget } from '../core/Input.js';
-import { ZONES, DEFAULT_ZONE, MODES, MODES_BY_ID, PLAYER_DEF, GRENADE_DEF, MONSTERS, LEGACY_MONSTERS, LEGACY_WAVES, WAVES, MAX_ALIVE, UPGRADES, PASSIVES, PASSIVES_BY_ID, RARITY, SKILLS, SKILLS_BY_ID, ELITES, ELITE_IDS } from './config.js';
+import { ZONES, DEFAULT_ZONE, MODES, MODES_BY_ID, PLAYER_DEF, GRENADE_DEF, OVERDRIVE, DASH, MONSTERS, LEGACY_MONSTERS, LEGACY_WAVES, WAVES, MAX_ALIVE, UPGRADES, PASSIVES, PASSIVES_BY_ID, RARITY, SKILLS, SKILLS_BY_ID, ELITES, ELITE_IDS } from './config.js';
 import { createMonster, animateMonster, createWeaponModel, createGrenadeLauncherModel, preloadLostAssets } from './models.js';
 import { LostCoop } from './CoopNet.js';
 import { createVFX, createFogWall } from './vfx.js';
@@ -88,6 +88,41 @@ function xpNeedFor(lv) {
   return 8 + inc * k;
 }
 
+// _fx 软边贴图：把纯色几何体的硬边裁成渐变（加色混合下黑/透明 = 不显示）
+// 纯色加色圆柱/球/圆盘贴脸时会整屏糊白；贴上渐变后只剩柔光核心
+function makeFxGradTex(kind) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  let gr;
+  if (kind === 'disc') {
+    gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    gr.addColorStop(0, 'rgba(255,255,255,1)');
+    gr.addColorStop(0.35, 'rgba(255,255,255,0.7)');
+    gr.addColorStop(0.72, 'rgba(255,255,255,0.18)');
+    gr.addColorStop(1, 'rgba(255,255,255,0)');
+  } else if (kind === 'pillar') {
+    // v=0 底（亮）→ v=1 顶（灭）
+    gr = g.createLinearGradient(0, 128, 0, 0);
+    gr.addColorStop(0, 'rgba(255,255,255,1)');
+    gr.addColorStop(0.4, 'rgba(255,255,255,0.55)');
+    gr.addColorStop(1, 'rgba(255,255,255,0)');
+  } else {
+    // 球/胶囊：中部亮、两极灭
+    gr = g.createLinearGradient(0, 0, 0, 128);
+    gr.addColorStop(0, 'rgba(255,255,255,0)');
+    gr.addColorStop(0.26, 'rgba(255,255,255,0.5)');
+    gr.addColorStop(0.5, 'rgba(255,255,255,1)');
+    gr.addColorStop(0.74, 'rgba(255,255,255,0.5)');
+    gr.addColorStop(1, 'rgba(255,255,255,0)');
+  }
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c);
+  t.needsUpdate = true;
+  return t;
+}
+
 // 辅助瞄准档位（0 关 / 1 弱 / 2 标准 / 3 强）：夹角锥（弧度）与吸附强度
 const AIM_ASSIST = [
   { name: '关闭', cone: 0, k: 0 },
@@ -115,7 +150,8 @@ const TOUCH_SLOTS = [
   ['joy', '摇杆'],
   ['fire', '开火'],
   ['jump', '跳跃'],
-  ['nova', '雾爆'],
+  ['nova', '过载'],
+  ['dash', '冲刺'],
   ['aim', '开镜'],
   ['switch', '切枪'],
   ['reload', '换弹'],
@@ -232,7 +268,33 @@ const CSS_TEXT = `
   #lost-ui .dnum{position:absolute;transform:translate(-50%,-50%);font:800 16px/1 var(--kui-font-num);color:#bfefff;
     text-shadow:0 2px 4px rgba(0,0,0,.8);animation:lvDnum .62s ease-out forwards;white-space:nowrap;}
   #lost-ui .dnum.crit{color:var(--kui-gold-hi-2);font-size:21px;}
+  #lost-ui .dnum.big{color:#9ff6ff;font-size:19px;text-shadow:0 2px 5px rgba(0,0,0,.85),0 0 12px rgba(120,230,255,.55);}
   @keyframes lvDnum{from{opacity:1;transform:translate(-50%,-50%) scale(1.15);}to{opacity:0;transform:translate(-50%,-140%) scale(.85);}}
+  /* 过载爆发全屏脉冲：中心透明，只有边缘发光，不挡视野 */
+  #lost-ui .lv-overfx{position:absolute;inset:0;opacity:0;pointer-events:none;
+    background:radial-gradient(ellipse at center,rgba(140,235,255,0) 36%,rgba(120,225,255,.22) 76%,rgba(255,214,120,.38) 100%);}
+  /* 连杀计数：右侧中段，2 连杀起显示 */
+  #lost-ui .lv-combo{position:absolute;right:calc(env(safe-area-inset-right,0px) + 22px);top:38%;transform:translateY(-50%);
+    display:flex;flex-direction:column;align-items:center;opacity:0;transition:opacity .18s;pointer-events:none;}
+  #lost-ui .lv-combo.on{opacity:1;}
+  #lost-ui .lv-combonum{font:900 34px/1 var(--kui-font-num);color:var(--kui-gold-hi-2);
+    text-shadow:0 2px 10px rgba(0,0,0,.85),0 0 18px rgba(255,200,90,.45);}
+  #lost-ui .lv-combotxt{font-size:11px;letter-spacing:4px;color:var(--kui-paper);text-shadow:0 1px 4px rgba(0,0,0,.85);margin-top:2px;}
+  #lost-ui .lv-combo.pop .lv-combonum{animation:lvComboPop .22s ease-out;}
+  @keyframes lvComboPop{0%{transform:scale(1.55);}100%{transform:scale(1);}}
+  /* 雾能过载槽：底部居中（触屏隐藏，改由「超载」按钮显示百分比） */
+  #lost-ui .lv-over{position:absolute;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 16px);transform:translateX(-50%);
+    width:min(230px,34vw);display:flex;flex-direction:column;gap:4px;pointer-events:none;}
+  #lost-ui .lv-overhead{display:flex;align-items:center;justify-content:space-between;font-size:10.5px;font-weight:800;
+    letter-spacing:2px;color:var(--kui-paper);text-shadow:0 1px 3px rgba(0,0,0,.85);}
+  #lost-ui .lv-overkey{font:800 10px/1 var(--kui-font-num);color:var(--kui-gold-hi-2);letter-spacing:0;}
+  #lost-ui .lv-overbar{height:7px;}
+  #lost-ui .lv-over .kui-bar__fill{background:linear-gradient(90deg,#3a8fd0,#7df9ff);}
+  #lost-ui .lv-over.is-ready .kui-bar__fill{background:linear-gradient(90deg,#ffcf4d,#fff3b0);}
+  #lost-ui .lv-over.is-ready{animation:lvOverReady .7s ease-in-out infinite alternate;}
+  #lost-ui .lv-over.is-ready .lv-overlabel{color:var(--kui-gold-hi-2);}
+  @keyframes lvOverReady{from{filter:brightness(1);}to{filter:brightness(1.4);}}
+  #lost-ui.lv-touch .lv-over{display:none;}
   #lost-ui .lv-wave{position:absolute;left:calc(env(safe-area-inset-left,0px) + 12px);top:calc(env(safe-area-inset-top,0px) + 12px);min-width:178px;padding:7px 12px;}
   #lost-ui .lv-wave .kui-hud__title{font-size:13px;}
   #lost-ui .lv-kills{color:var(--kui-gold-hi-2);}
@@ -301,6 +363,9 @@ const CSS_TEXT = `
   #lost-ui .lv-hit span:nth-child(4){top:17px;right:0;width:11px;height:2px;}
   #lost-ui .lv-hit.crit span{background:var(--kui-gold-hi-2);}
   @keyframes lvHit{0%{opacity:1;transform:rotate(45deg) scale(1.35);}100%{opacity:0;transform:rotate(45deg) scale(.85);}}
+  #lost-ui .lv-hit.kill span{background:var(--kui-danger);box-shadow:0 0 6px rgba(255,90,90,.95);}
+  #lost-ui .lv-hit.kill{animation:lvHitKill .26s ease-out;}
+  @keyframes lvHitKill{0%{opacity:1;transform:rotate(45deg) scale(1.85);}100%{opacity:0;transform:rotate(45deg) scale(.95);}}
   #lost-ui .lv-lockhint{position:absolute;left:50%;bottom:22%;transform:translateX(-50%);display:none;
     padding:6px 14px;border-radius:var(--kui-r-md);background:rgba(11,21,34,.72);border:1px solid rgba(255,255,255,.14);
     font-size:12px;color:var(--kui-paper);white-space:nowrap;}
@@ -362,7 +427,11 @@ const CSS_TEXT = `
   #lost-ui .lv-tbtn:active{filter:brightness(1.15);}
   #lost-ui .lv-tfire{right:calc(env(safe-area-inset-right,0px) + 20px);bottom:calc(env(safe-area-inset-bottom,0px) + 30px);width:78px;height:78px;font-size:16px;}
   #lost-ui .lv-tjump{right:calc(env(safe-area-inset-right,0px) + 110px);bottom:calc(env(safe-area-inset-bottom,0px) + 24px);width:56px;height:56px;font-size:13px;}
-  #lost-ui .lv-tnova{right:calc(env(safe-area-inset-right,0px) + 30px);bottom:calc(env(safe-area-inset-bottom,0px) + 118px);width:56px;height:56px;font-size:13px;}
+  #lost-ui .lv-tnova{right:calc(env(safe-area-inset-right,0px) + 30px);bottom:calc(env(safe-area-inset-bottom,0px) + 118px);width:56px;height:56px;font-size:12px;}
+  #lost-ui .lv-tnova.is-ready{background:color-mix(in srgb,var(--kui-gold) 62%,rgba(11,21,34,.4));border-color:#ffe6a6;
+    box-shadow:0 0 18px rgba(255,214,110,.85);font-size:14px;}
+  #lost-ui .lv-tdash{right:calc(env(safe-area-inset-right,0px) + 176px);bottom:calc(env(safe-area-inset-bottom,0px) + 88px);width:56px;height:56px;font-size:12px;}
+  #lost-ui .lv-tdash.is-cool{filter:saturate(.4);color:var(--kui-ink-mute);}
   #lost-ui .lv-taim{right:calc(env(safe-area-inset-right,0px) + 104px);bottom:calc(env(safe-area-inset-bottom,0px) + 104px);width:56px;height:56px;font-size:13px;}
   #lost-ui .lv-tswitch{right:calc(env(safe-area-inset-right,0px) + 176px);bottom:calc(env(safe-area-inset-bottom,0px) + 22px);width:56px;height:56px;font-size:13px;}
   #lost-ui .lv-treload{right:calc(env(safe-area-inset-right,0px) + 30px);bottom:calc(env(safe-area-inset-bottom,0px) + 184px);width:56px;height:56px;font-size:13px;}
@@ -406,6 +475,7 @@ const CSS_TEXT = `
     #lost-ui .lv-tfire{width:64px;height:64px;right:calc(env(safe-area-inset-right,0px) + 14px);bottom:calc(env(safe-area-inset-bottom,0px) + 14px);}
     #lost-ui .lv-tjump{width:48px;height:48px;right:calc(env(safe-area-inset-right,0px) + 88px);bottom:calc(env(safe-area-inset-bottom,0px) + 12px);}
     #lost-ui .lv-tnova{width:48px;height:48px;right:calc(env(safe-area-inset-right,0px) + 20px);bottom:calc(env(safe-area-inset-bottom,0px) + 88px);}
+    #lost-ui .lv-tdash{width:48px;height:48px;right:calc(env(safe-area-inset-right,0px) + 152px);bottom:calc(env(safe-area-inset-bottom,0px) + 70px);}
     #lost-ui .lv-taim{width:48px;height:48px;right:calc(env(safe-area-inset-right,0px) + 88px);bottom:calc(env(safe-area-inset-bottom,0px) + 76px);}
   }
 
@@ -499,6 +569,8 @@ export class LostMode {
       endless: false, endlessWave: 0,        // 无尽模式：是否已进入 / 已通过的无尽波数
       dynHpK: 1.25, dynDmgK: 1.10,           // 开局温和，随表现平滑加压
       runStart: 0,
+      combo: 0, comboT: -9, comboBest: 0,    // 连杀：2.6s 内连续击杀累加（纯反馈 + 少量过载充能）
+      over: 0,                               // 雾能过载槽 0..OVERDRIVE.max
     };
     this.P = {
       pos: { x: DEFAULT_ZONE.spawnX, y: 1.3, z: DEFAULT_ZONE.spawnZ, vx: 0, vy: 0, vz: 0 },
@@ -516,6 +588,8 @@ export class LostMode {
       pickupBuffT: 0, lampHealAcc: 0,
       ammo: PLAYER_DEF.magSize, magSize: PLAYER_DEF.magSize, reloading: false, reloadEnd: 0,
       weapon: 'chalk', ammoSave: {},
+      // 主动层：过载增益计时 / 冲刺状态
+      overT: 0, dashT: 0, dashCd: 0, dashVX: 0, dashVZ: 0,
       // 技能：默认一个都没有（skillLv 为空），升级三选一解锁；skillOrder=习得顺序（决定 HUD 槽位与 1..N 键位）
       skillLv: {}, skillOrder: [],
       skillNext: Object.fromEntries(SKILLS.map((k) => [k.id, 0])),
@@ -554,6 +628,9 @@ export class LostMode {
     this._bladeGeo = null; this._bladeMat = null;
     this._orbitGroup = null; this._orbitBlades = []; this._orbitPhase = 0;
     this._nextSkillScan = 0;
+    this._hitstopT = 0;      // 顿帧剩余（真实秒）：短暂把模拟步长压到 6%
+    this._slowT = 0;         // 过载慢放剩余（真实秒）
+    this._hsNext = 0;        // 顿帧触发节流（G.time）
     this._fxList = []; this._fxA = null;     // 一次性 mesh 特效池
     this._orbGeo = null; this._orbMat = null; this._projGeo = null;
     this._projMats = new Map();
@@ -606,7 +683,7 @@ export class LostMode {
     this._pauseAt = 0;
     this._toastTimer = 0;
     this._luChoices = [];
-    this.hudCache = { time: '', kills: '', skill: '', low: null, hp: -1, maxHp: -1, ammo: '', reload: null, lowammo: null };
+    this.hudCache = { time: '', kills: '', skill: '', low: null, hp: -1, maxHp: -1, ammo: '', reload: null, lowammo: null, over: -1, combo: -1 };
 
     // 临时向量（热路径零分配）
     this._v1 = new THREE.Vector3();
@@ -760,6 +837,7 @@ export class LostMode {
     put(ui.btnFire, 'fire', 78, 78);
     put(ui.btnJump, 'jump', 56, 56);
     put(ui.btnNova, 'nova', 56, 56);
+    put(ui.btnDash, 'dash', 56, 56);
     put(ui.btnAim, 'aim', 56, 56);
     put(ui.btnSwitch, 'switch', 56, 56);
     put(ui.btnReload, 'reload', 56, 56);
@@ -838,7 +916,7 @@ export class LostMode {
     bar.appendChild(mkBtn('完成调整', 'kui-btn--primary', () => this._setLayoutEdit(false)));
     const sizeWrap = h('div', 'lv-lbsize');
     sizeWrap.appendChild(h('span', '', '', '大小'));
-    const names = { joy: '摇杆', fire: '开火', jump: '跳', nova: '雾爆', aim: '开镜', switch: '切枪', reload: '换弹' };
+    const names = Object.fromEntries(TOUCH_SLOTS);
     for (const id of Object.keys(names)) {
       const row = h('div', 'lv-lsrow');
       row.appendChild(h('span', '', '', names[id]));
@@ -892,6 +970,7 @@ export class LostMode {
     grab(ui.btnFire, 'fire', 'right');
     grab(ui.btnJump, 'jump', 'right');
     grab(ui.btnNova, 'nova', 'right');
+    grab(ui.btnDash, 'dash', 'right');
     grab(ui.btnAim, 'aim', 'right');
     grab(ui.btnSwitch, 'switch', 'right');
     grab(ui.btnReload, 'reload', 'right');
@@ -908,6 +987,7 @@ export class LostMode {
       [ui.btnFire, 'fire', 'right'],
       [ui.btnJump, 'jump', 'right'],
       [ui.btnNova, 'nova', 'right'],
+      [ui.btnDash, 'dash', 'right'],
       [ui.btnAim, 'aim', 'right'],
       [ui.btnSwitch, 'switch', 'right'],
       [ui.btnReload, 'reload', 'right'],
@@ -1209,6 +1289,7 @@ export class LostMode {
     hud.appendChild(h('div', 'lv-vig'));
     ui.lowhp = h('div', 'lv-lowhp'); hud.appendChild(ui.lowhp);
     ui.dmgv = h('div', 'lv-dmgv'); hud.appendChild(ui.dmgv);
+    ui.overfx = h('div', 'lv-overfx'); hud.appendChild(ui.overfx);
     ui.nums = h('div', 'lv-nums'); hud.appendChild(ui.nums);
     ui.rear = h('div', 'lv-rear'); hud.appendChild(ui.rear);
 
@@ -1269,6 +1350,26 @@ export class LostMode {
     ui.passBar = h('div', 'lv-passbar');
     hud.appendChild(ui.passBar);
 
+    // 连杀计数（右侧中段，2 连杀起显示）
+    ui.combo = h('div', 'lv-combo');
+    ui.comboNum = h('b', 'lv-combonum', '', '0');
+    ui.comboTxt = h('span', 'lv-combotxt', '', '连杀');
+    ui.combo.appendChild(ui.comboNum); ui.combo.appendChild(ui.comboTxt);
+    hud.appendChild(ui.combo);
+
+    // 雾能过载槽（底部居中；触屏模式隐藏，改由「过载」按钮显示百分比）
+    ui.overWrap = h('div', 'lv-over');
+    const overHead = h('div', 'lv-overhead');
+    ui.overLabel = h('span', 'lv-overlabel', '', '雾能过载');
+    ui.overKey = h('span', 'lv-overkey', '', 'Q');
+    overHead.appendChild(ui.overLabel); overHead.appendChild(ui.overKey);
+    ui.overWrap.appendChild(overHead);
+    const overBar = h('div', 'kui-bar kui-bar--sm lv-overbar');
+    ui.overFill = h('div', 'kui-bar__fill', 'width:0%;');
+    overBar.appendChild(ui.overFill);
+    ui.overWrap.appendChild(overBar);
+    hud.appendChild(ui.overWrap);
+
     // 布局编辑操作条（仅编辑模式显示）
     ui.layoutBar = h('div', 'lv-layoutbar');
     hud.appendChild(ui.layoutBar);
@@ -1311,11 +1412,13 @@ export class LostMode {
     hud.appendChild(ui.joyBase);
     ui.btnFire = h('div', 'lv-touchonly lv-tbtn lv-tfire', '', '开火');
     ui.btnJump = h('div', 'lv-touchonly lv-tbtn lv-tjump', '', '跳');
-    ui.btnNova = h('div', 'lv-touchonly lv-tbtn lv-tnova is-locked', '', '雾爆');
+    ui.btnNova = h('div', 'lv-touchonly lv-tbtn lv-tnova', '', '超载');
+    ui.btnDash = h('div', 'lv-touchonly lv-tbtn lv-tdash', '', '冲刺');
     ui.btnAim = h('div', 'lv-touchonly lv-tbtn lv-taim', '', '开镜');
     ui.btnSwitch = h('div', 'lv-touchonly lv-tbtn lv-tswitch', '', '切枪');
     ui.btnReload = h('div', 'lv-touchonly lv-tbtn lv-treload', '', '换弹');
-    hud.appendChild(ui.btnFire); hud.appendChild(ui.btnJump); hud.appendChild(ui.btnNova); hud.appendChild(ui.btnAim);
+    hud.appendChild(ui.btnFire); hud.appendChild(ui.btnJump); hud.appendChild(ui.btnNova); hud.appendChild(ui.btnDash);
+    hud.appendChild(ui.btnAim);
     hud.appendChild(ui.btnSwitch); hud.appendChild(ui.btnReload);
     this._buildSkillSlots();
 
@@ -1481,7 +1584,7 @@ export class LostMode {
     lr.appendChild(ui.btnLayoutEdit); lr.appendChild(ui.btnLayoutReset);
     ui.setBody.appendChild(lr);
     ui.setBody.appendChild(h('div', 'lv-soft', 'margin-top:6px;', '点「调整按钮位置」后直接拖动屏幕上的按钮，调好点「完成调整」保存。'));
-    ui.setBody.appendChild(h('div', 'lv-soft', 'margin-top:8px;', '常用操作固定：左键 开火 · 右键 开镜 · 数字键 1-5 技能 · Q 雾爆 · M 静音 · Esc 暂停'));
+    ui.setBody.appendChild(h('div', 'lv-soft', 'margin-top:8px;', '常用操作固定：左键 开火 · 右键 开镜 · Q 雾能过载（满槽爆发）· E 闪避冲刺 · 数字键 1-5 技能 · F 切枪 · M 静音 · Esc 暂停'));
 
     const sRow = h('div', 'lv-row', 'margin-top:12px;');
     ui.btnSetBack = h('button', 'kui-btn kui-btn--primary', 'padding:0 18px;min-height:38px;font-size:13px;', '完成');
@@ -1625,7 +1728,6 @@ export class LostMode {
       el.addEventListener('pointerleave', off);
     };
     bindHold(ui.btnFire, () => { this.touchFire = true; }, () => { this.touchFire = false; });
-    bindHold(ui.btnNova, () => { this._castSkill('nova', true); }, () => {});
     bindHold(ui.btnJump, () => { this.wantJump = true; }, () => {});
     // 触屏开镜：按住开镜，松开收镜
     if (ui.btnAim) {
@@ -1638,6 +1740,8 @@ export class LostMode {
     };
     bindTap(ui.btnSwitch, () => this._switchWeapon());
     bindTap(ui.btnReload, () => this._startReload(false));
+    bindTap(ui.btnNova, () => this._triggerOver());
+    bindTap(ui.btnDash, () => this._dash());
   }
 
   _blurAll() {
@@ -1659,6 +1763,10 @@ export class LostMode {
       ui.lowhp.classList.remove('on');
       ui.dmgv.style.opacity = '0';
       ui.nums.innerHTML = '';
+      ui.combo.classList.remove('on', 'pop');
+      ui.overfx.style.opacity = '0';
+      this._comboShown = false;
+      this._overFlash = 0;
       ui.bossWrap.style.display = 'none';
       ui.bossWrap.classList.remove('is-enraged');
       ui.lockhint.style.display = 'none';
@@ -3146,7 +3254,8 @@ export class LostMode {
         }
       }
       if (e.code === this.cfg.keys.reload) { if (st === STATE.PLAYING) this._startReload(true); return; }
-      if (e.code === 'KeyQ') { if (st === STATE.PLAYING) this._castSkill('nova', true); return; }
+      if (e.code === 'KeyQ') { if (st === STATE.PLAYING) this._triggerOver(); return; }
+      if (e.code === 'KeyE') { if (st === STATE.PLAYING) this._dash(); return; }
       if (e.code === 'KeyF') { if (st === STATE.PLAYING) this._switchWeapon(); return; }
       if (e.code === 'KeyM') { const m = toggleMute(); musicMute(m); this._toast(m ? '已静音' : '已开启音效'); return; }
       if (e.code === 'Escape') {
@@ -4293,7 +4402,7 @@ export class LostMode {
         const cr = h.e.overloadT > 0 ? 2.0 : 1.55;
         coreHit = ct > 0 && (vx * vx + vy * vy + vz * vz - ct * ct) <= cr * cr;
       }
-      this._applyDamage(h.e, dmg, crit, hx, hy, hz, coreHit ? { coreHit: true } : null);
+      this._applyDamage(h.e, dmg, crit, hx, hy, hz, { direct: true, coreHit });
       if (counterHit && !h.e.dead) {
         const kx = h.e.x - origin.x, kz = h.e.z - origin.z;
         const kl = Math.hypot(kx, kz) || 1;
@@ -4479,6 +4588,10 @@ export class LostMode {
     e.flash = 1;
     G.dmgDealt += dmg;
     G.wvDmg = (G.wvDmg || 0) + dmg;
+    // 直接命中充能过载（技能伤害不充能：过载槽靠玩家自己的准头攒）
+    if (o.direct) this._overGain(crit ? OVERDRIVE.critGain : OVERDRIVE.hitGain);
+    // 暴击顿帧：极短（0.03s）+ 0.22s 节流，只让手感"顿一下"不卡流程
+    if (crit) this._tryHitstop(0.03);
     // 命中伤害样本（动态难度用：P50 = 普遍伤，P90 = 最高伤）
     if (!G.hitLog) G.hitLog = [];
     if (G.hitLog.length >= 200) G.hitLog.shift();
@@ -4538,6 +4651,15 @@ export class LostMode {
     const idx = this.enemies.indexOf(e);
     if (idx >= 0) this.enemies.splice(idx, 1);
     G.kills++;
+    // 连杀：2.6s 内连续击杀累加（HUD 显示 + 音高爬升 + 额外过载充能）
+    if (G.time <= (G.comboT || -9)) G.combo = (G.combo || 0) + 1;
+    else G.combo = 1;
+    G.comboT = G.time + 2.6;
+    if (G.combo > (G.comboBest || 0)) G.comboBest = G.combo;
+    const isBossKill = !!e.def.boss;
+    this._overGain(isBossKill ? OVERDRIVE.bossGain
+      : OVERDRIVE.killGain * (e.elite ? OVERDRIVE.eliteMul : 1) + Math.min(10, G.combo) * OVERDRIVE.comboGain);
+    if (isBossKill) this._tryHitstop(0.14); else if (e.elite) this._tryHitstop(0.06);
     if (P.killHeal > 0) {
       P.hp = Math.min(P.maxHp, P.hp + P.killHeal);
       this._updateHpHud();
@@ -4548,13 +4670,19 @@ export class LostMode {
       const jl = plk.jointpunt;
       this._jointSplash(e.x, e.z, (e._lastHitDmg || e.def.hp) * 0.30 * jl, jl >= 5 ? 9 : 6, jl >= 5 ? 2 : 0);
     }
-    sfx('kill');
-    const isBoss = !!e.def.boss;
+    sfx('kill', { pitch: 1 + Math.min(20, G.combo || 1) * 0.035 });
+    this._showHitmark('kill');
+    const isBoss = isBossKill;
     const col = this._enemyCol(e.type, e).rgb;
     const cy = e.def.hover > 0 ? e.def.hover : 1.0;
     if (w) {
-      w.vfx.burst(e.x, cy, e.z, col, isBoss ? 40 : 12, isBoss ? 9 : 5, isBoss ? 1.1 : 0.55, isBoss ? 0.9 : 0.5);
+      w.vfx.burst(e.x, cy, e.z, col, isBoss ? 40 : 14, isBoss ? 9 : 5.5, isBoss ? 1.1 : 0.58, isBoss ? 0.9 : 0.5);
       w.vfx.puff(e.x, cy, e.z, [0.12, 0.2, 0.28], isBoss ? 20 : 6, isBoss ? 3.2 : 1.4, 1.0);
+      if (e.elite && !isBoss) {
+        // 精英击杀：死亡光环 + 轻微震屏，给"这怪值钱"的反馈
+        w.vfx.shockwave(e.x, 0.6, e.z, 3.4, e.elite.color || 0xffd76a, 0.36, 0.4);
+        G.shake = Math.max(G.shake, 0.22);
+      }
     }
     // 废纸篓怪：死亡分裂成 2 只雾尘（带出生预警）
     if (e.def.split && w) {
@@ -4627,11 +4755,15 @@ export class LostMode {
     }
   }
 
-  _showHitmark(crit) {
+  // 准星命中标记：普通 / 暴击（金）/ 击杀（红，优先于同发暴击显示）
+  _showHitmark(kind) {
     const el = this.ui.hit;
-    el.classList.remove('on', 'crit');
+    if (kind === 'kill') this._hitKillT = this.G.time;
+    else if (this.G.time - (this._hitKillT || -9) < 0.05) return;
+    el.classList.remove('on', 'crit', 'kill');
     void el.offsetWidth;
-    if (crit) el.classList.add('crit');
+    if (kind === 'kill') el.classList.add('kill');
+    else if (kind) el.classList.add('crit');
     el.classList.add('on');
   }
 
@@ -4644,7 +4776,7 @@ export class LostMode {
     const box = this.ui.nums;
     if (box.childElementCount > 34) box.firstElementChild.remove();
     const el = document.createElement('div');
-    el.className = 'dnum' + (cls ? ' ' + cls : '');
+    el.className = 'dnum' + (cls ? ' ' + cls : '') + (!cls && Number(text) >= 120 ? ' big' : '');
     el.textContent = text;
     el.style.left = ((this._v3.x * 0.5 + 0.5) * window.innerWidth + rand(-10, 10)) + 'px';
     el.style.top = ((-this._v3.y * 0.5 + 0.5) * window.innerHeight - 14) + 'px';
@@ -4795,8 +4927,111 @@ export class LostMode {
       ui.skillBar.appendChild(btn);
       ui.skillSlots[sid] = { btn, note, cool: false, txt: 'Lv.' + lvNow };
     });
-    // 触屏雾爆键不再保留专属入口：统一走自动释放
-    if (ui.btnNova) ui.btnNova.classList.add('is-locked');
+    // 触屏「过载」键由 _triggerOver 驱动，不再作为雾爆专属入口（雾爆仍由自动释放 / 槽位键触发）
+    if (ui.btnNova) ui.btnNova.classList.remove('is-locked');
+  }
+
+  // ---- 主动层：雾能过载（Q / 触屏「超载」）与闪避冲刺（E / 触屏「冲刺」）----
+  // 顿帧：短暂把模拟步长压到 6%（只缩放 dt，不影响真实时间计时），带 0.22s 节流防止连杀时卡成幻灯片
+  _tryHitstop(sec) {
+    if (this.coopMode === 'guest') return;
+    const G = this.G;
+    if (G.time < (this._hsNext || 0)) return;
+    this._hsNext = G.time + 0.22;
+    this._hitstopT = Math.max(this._hitstopT || 0, sec);
+  }
+
+  // 过载充能：直接命中 / 击杀 / 连杀
+  _overGain(v) {
+    const G = this.G;
+    if (this.state !== STATE.PLAYING || !(v > 0)) return;
+    if ((G.over || 0) >= OVERDRIVE.max) return;
+    G.over = Math.min(OVERDRIVE.max, (G.over || 0) + v);
+  }
+
+  // 雾能过载：槽满后手动释放 —— 冲击波清场 + 眩晕击退 + 弹药拉满 + 全技能冷却清零并各放一次 + 5s 增益
+  _triggerOver() {
+    const P = this.P, G = this.G, w = this.world;
+    if (this.state !== STATE.PLAYING || !w) return false;
+    if (this.coopMode === 'guest') return false;
+    if ((G.over || 0) < OVERDRIVE.max) {
+      if (G.time >= (this._overHintT || 0)) {
+        this._overHintT = G.time + 1.2;
+        this._toast('过载未满 · 命中与击杀充能', 700);
+      }
+      return false;
+    }
+    G.over = 0;
+    P.overT = G.time + OVERDRIVE.buffTime;
+    P.reloading = false; P.ammo = P.magSize;
+    // 全技能冷却清零，并立即各释放一次（已学的主动技能）
+    for (const k of Object.keys(P.skillNext)) P.skillNext[k] = 0;
+    for (const sid of (P.skillOrder || []).slice()) this._castSkill(sid, false);
+    // 中心冲击：范围伤害 + 眩晕减速 + 击退（Boss 不吃击退，也按折扣吃伤害）
+    const px = P.pos.x, pz = P.pos.z;
+    const dmg = PLAYER_DEF.damage * OVERDRIVE.dmgBase * P.damageMul;
+    for (const e of [...this.enemies]) {
+      if (e.dead) continue;
+      const dx = e.x - px, dz = e.z - pz;
+      const d = Math.hypot(dx, dz) || 1e-4;
+      if (d > OVERDRIVE.radius + e.radius) continue;
+      const ey = e.def.boss ? 2.6 : (e.def.hover > 0 ? e.def.hover : 1.0);
+      this._applyDamage(e, dmg * (e.def.boss ? OVERDRIVE.bossFactor : 1), false, e.x, ey, e.z, { noRedo: true });
+      if (!e.dead && !e.def.boss) {
+        e.slowT = G.time + OVERDRIVE.stun;
+        e.slowK = OVERDRIVE.slow;
+        const push = Math.min(4.5, 12 / d + 1.2);
+        const [nx2, nz2] = this._clampToZone(e.x + (dx / d) * push, e.z + (dz / d) * push);
+        e.x = nx2; e.z = nz2;
+      }
+    }
+    // 视觉：三层冲击环 + 环形粒子喷流 + 尘浪
+    w.vfx.shockwave(px, 0.8, pz, OVERDRIVE.radius, 0x9ff6ff, 0.75, 0.5);
+    w.vfx.shockwave(px, 0.95, pz, OVERDRIVE.radius * 0.7, 0xffe08a, 0.55, 0.3);
+    w.vfx.shockwave(px, 1.1, pz, OVERDRIVE.radius * 0.42, 0xffffff, 0.4, 0.2);
+    for (let i = 0; i < 36; i++) {
+      const a = (i / 36) * Math.PI * 2;
+      const sp = 13 + (i % 3) * 4;
+      w.vfx.glow.emit({
+        x: px + Math.cos(a) * 0.6, y: 1.0, z: pz + Math.sin(a) * 0.6,
+        vx: Math.cos(a) * sp, vy: 1.2 + (i % 5) * 0.4, vz: Math.sin(a) * sp,
+        life: 0.55, size0: 0.58, size1: 0.06, color: i % 2 ? [0.6, 0.95, 1] : [1, 0.86, 0.45],
+        alpha: 0.8, drag: 2.4,
+      });
+    }
+    w.vfx.puff(px, 1.0, pz, [0.2, 0.34, 0.44], 16, 2.6, 1.1);
+    this._overFlash = 0.62;
+    this._hitstopT = Math.max(this._hitstopT || 0, 0.16);
+    this._slowT = Math.max(this._slowT || 0, 0.6);
+    this._hsNext = G.time + 0.6;
+    G.shake = Math.max(G.shake, 0.9);
+    sfx('over');
+    this._toast('雾能过载 · 全技能重置', 1400);
+    return true;
+  }
+
+  // 闪避冲刺：朝移动输入方向（无输入则朝准星）短距离爆发位移 + 起手无敌帧
+  _dash() {
+    const P = this.P, G = this.G, w = this.world;
+    if (this.state !== STATE.PLAYING || !w) return false;
+    if (G.time < (P.dashCd || 0)) return false;
+    const K = this.cfg.keys, keys = this.keys, joy = this.joy;
+    let f = (keys.has(K.up) ? 1 : 0) - (keys.has(K.down) ? 1 : 0) - (joy ? joy.y : 0);
+    let st = (keys.has(K.right) ? 1 : 0) - (keys.has(K.left) ? 1 : 0) + (joy ? joy.x : 0);
+    f = clamp(f, -1, 1); st = clamp(st, -1, 1);
+    const sinY = Math.sin(P.yaw), cosY = Math.cos(P.yaw);
+    let dx = f * -sinY + st * cosY, dz = f * -cosY + st * -sinY;
+    const l = Math.hypot(dx, dz);
+    if (l < 0.15) { dx = -sinY; dz = -cosY; } else { dx /= l; dz /= l; }
+    P.dashT = DASH.time;
+    P.dashVX = dx * DASH.speed; P.dashVZ = dz * DASH.speed;
+    P.dashCd = G.time + DASH.cd;
+    P.hurtIframe = Math.max(P.hurtIframe || 0, DASH.iframe);
+    P.stealthT = 0; P.stillT = 0;
+    w.vfx.burst(P.pos.x, 1.0, P.pos.z, [0.65, 0.92, 1], 14, 3.2, 0.34, 0.32);
+    w.vfx.shockwave(P.pos.x, 0.7, P.pos.z, 2.0, 0x8ef6ff, 0.22, 0.3);
+    sfx('dash');
+    return true;
   }
 
   _useNova() { return this._castSkill('nova', true); }
@@ -5241,28 +5476,42 @@ export class LostMode {
     const w = this.world, G = this.G;
     if (!w) return;
     const A = this._fxAssets();
+    const gy = (G && G.groundY) || 0;
+    const pyH = r * 0.85;   // 火柱高度（圆柱几何以中心为原点，位置要抬到 底=地面）
     // 焦痕（不透明贴地圆盘，慢淡）
     const sc = new THREE.Mesh(A.scorch, A.scorchM.clone());
     sc.rotation.x = -Math.PI / 2;
-    sc.position.set(x, 0.04, z);
-    sc.scale.setScalar(r * 1.25);
-    sc.renderOrder = 2;
+    sc.position.set(x, gy + 0.04, z);
+    sc.scale.setScalar(r * 0.95);
+    sc.renderOrder = 0;   // 与预警圈/冲击环同批深度排序：焦痕离相机更远先画，不会盖住贴地提示
     w.scene.add(sc);
-    this._fxList.push({ mesh: sc, kind: 'scorch', x, y: 0.04, z, vx: 0, vy: 0, vz: 0, rx: -Math.PI / 2, ry: 0, rz: 0, spinX: 0, spinY: 0, spinZ: 0, sx: r * 1.25, sy: r * 1.25, sz: r * 1.25, grow: 0, life: 6, t: 6, fadeAt: 0.5, gravity: 0, onEnd: null, ground: null, tick: null, baseOpacity: 0.75 });
-    // 火柱 + 烟盖 + 三重冲击环
-    this._fx({ kind: 'pillar', mat: 'pillarWarm', x, y: 0.1, z, sx: r * 0.55, sy: 0.2, sz: r * 0.55, grow: 2.4, life: 0.55, fadeAt: 0.5 });
-    this._fx({ kind: 'cloud', mat: 'cloudOrange', x, y: 0.8, z, sx: r * 0.8, sy: r * 0.5, sz: r * 0.8, vy: 1.6, grow: 0.9, life: 0.9, fadeAt: 0.4 });
-    this._fx({ kind: 'cloud', mat: 'cloudM', x, y: 1.6, z, sx: r * 0.5, sy: r * 0.4, sz: r * 0.5, vy: 2.4, grow: 1.2, life: 1.2, fadeAt: 0.45 });
-    w.vfx.shockwave(x, 0.32, z, r * 1.4, 0xffb347, 0.5, 0.3);
-    w.vfx.shockwave(x, 0.28, z, r * 0.9, 0xffe6b0, 0.36, 0.2);
-    w.vfx.shockwave(x, 0.24, z, r * 2.0, 0xff8a3a, 0.7, 0.4);
-    w.vfx.burst(x, 0.5, z, [1, 0.6, 0.25], 22, 7, 0.6, 0.55);
-    w.vfx.puff(x, 0.5, z, [0.22, 0.16, 0.12], 9, 2.6, 1.2);
+    this._fxList.push({ mesh: sc, kind: 'scorch', x, y: gy + 0.04, z, vx: 0, vy: 0, vz: 0, rx: -Math.PI / 2, ry: 0, rz: 0, spinX: 0, spinY: 0, spinZ: 0, sx: r * 0.95, sy: r * 0.95, sz: r * 0.95, grow: 0, life: 4.5, t: 4.5, fadeAt: 0.5, gravity: 0, onEnd: null, ground: null, tick: null, baseOpacity: 0.62 });
+    // 地面火池（软边圆盘）+ 低矮火柱 + 三重细环冲击波 + 粒子火球/烟
+    // 不再用整颗加色发光球体做"烟盖"：贴近镜头就是整屏白球，糊掉整个画面；
+    // 加色粒子的总能量也要压住：多发陨石同屏时，单发留白也要小（否则 4 发叠出白屏）
+    this._fx({ kind: 'disc', x, y: gy + 0.09, z, rx: -Math.PI / 2, sx: r * 0.62, sy: r * 0.62, sz: 1, grow: 0.9, life: 0.38, fadeAt: 0.5, mat: 'discWarm' });
+    this._fx({ kind: 'pillar', mat: 'pillarWarm', x, y: gy + 0.05 + pyH * 0.5, z, sx: r * 0.24, sy: pyH, sz: r * 0.24, grow: 0.6, life: 0.36, fadeAt: 0.45 });
+    w.vfx.shockwave(x, gy + 0.2, z, r * 2.0, 0xff8a3a, 0.66, 0.4);
+    w.vfx.shockwave(x, gy + 0.17, z, r * 1.35, 0xffb347, 0.5, 0.3);
+    w.vfx.shockwave(x, gy + 0.14, z, r * 0.85, 0xffe6b0, 0.34, 0.2);
+    w.vfx.burst(x, gy + 0.5, z, [1, 0.6, 0.25], 14, 6.5, 0.46, 0.5);
+    // 粒子火球：亮橙 glow 团（少量、小颗、低透明；多发叠加也留得出层次）
+    for (let k = 0; k < 7; k++) {
+      const a = Math.random() * Math.PI * 2, rr = Math.random() * r * 0.4;
+      w.vfx.glow.emit({
+        x: x + Math.cos(a) * rr, y: gy + 0.4 + Math.random() * 0.8, z: z + Math.sin(a) * rr,
+        vx: Math.cos(a) * 1.4, vy: 1.8 + Math.random() * 2.0, vz: Math.sin(a) * 1.4,
+        life: 0.28 + Math.random() * 0.22, size0: 0.45 + Math.random() * 0.3, size1: 0.08,
+        color: [1, 0.52 + Math.random() * 0.2, 0.18], alpha: 0.55, drag: 1.8,
+      });
+    }
+    w.vfx.puff(x, gy + 0.5, z, [0.22, 0.16, 0.12], 10, 2.4, 1.2);
+    w.vfx.puff(x, gy + 0.9, z, [0.5, 0.26, 0.1], 5, 1.4, 0.6);
     // 岩石碎片：8 片带重力的碎块向外弹开
     for (let k = 0; k < 8; k++) {
       const a = (k / 8) * Math.PI * 2 + Math.random() * 0.4;
       const sp = 4 + Math.random() * 3;
-      this._fx({ kind: 'rock', mat: 'rockM', x, y: 0.5, z, vx: Math.cos(a) * sp, vy: 4 + Math.random() * 3, vz: Math.sin(a) * sp, sx: 0.14, sy: 0.14, sz: 0.14, gravity: 14, ground: 0.12, spinX: 6, spinY: 5, life: 1.1 + Math.random() * 0.3, fadeAt: 0.35 });
+      this._fx({ kind: 'rock', mat: 'rockM', x, y: gy + 0.5, z, vx: Math.cos(a) * sp, vy: 4 + Math.random() * 3, vz: Math.sin(a) * sp, sx: 0.14, sy: 0.14, sz: 0.14, gravity: 14, ground: gy + 0.12, spinX: 6, spinY: 5, life: 1.1 + Math.random() * 0.3, fadeAt: 0.35 });
     }
     // 径向火星
     for (let k = 0; k < 18; k++) {
@@ -6014,7 +6263,7 @@ export class LostMode {
           this._fx({ kind: 'cloud', x: d.x + (k - 1) * d.r * 0.18, y: 6 + k * 0.6, z: d.z + (k - 1) * 0.4, sx: d.r * (0.42 - k * 0.08), sy: d.r * (0.3 - k * 0.05), sz: d.r * (0.42 - k * 0.08), vy: 2.2, life: 1.8 + k * 0.15, grow: 0.5, fadeAt: 0.5, mat: k === 0 ? 'cloudOrange' : 'cloudM' });
         }
         // 4) 地面焦痕盘（慢淡出）
-        this._fx({ kind: 'disc', x: d.x, y: 0.08, z: d.z, rx: -Math.PI / 2, sx: d.r, sy: d.r, sz: 1, life: 3.5, fadeAt: 0.8, mat: 'discM' });
+        this._fx({ kind: 'disc', x: d.x, y: ((this.G && this.G.groundY) || 0) + 0.08, z: d.z, rx: -Math.PI / 2, sx: d.r, sy: d.r, sz: 1, life: 3.5, fadeAt: 0.8, mat: 'discM' });
         // 5) 三层冲击环
         w.vfx.shockwave(d.x, 0.3, d.z, d.r, 0xfff1a6, 0.9, 0.8);
         w.vfx.shockwave(d.x, 0.32, d.z, d.r * 0.7, 0x7df9ff, 0.7, 0.55);
@@ -6113,7 +6362,7 @@ export class LostMode {
       } else if (d.kind === 'mine') {
         // 地雷引爆：火柱 + 碎片 + 焦痕 + 冲击环
         this._fx({ kind: 'pillar', x: d.x, y: 1.5, z: d.z, sx: d.r * 0.35, sy: 3, sz: d.r * 0.35, life: 0.35, grow: 1.5, fadeAt: 0.7, mat: 'pillarWarm' });
-        this._fx({ kind: 'disc', x: d.x, y: 0.06, z: d.z, rx: -Math.PI / 2, sx: d.r * 0.8, sy: d.r * 0.8, sz: 1, life: 2.5, fadeAt: 0.8, mat: 'discM' });
+        this._fx({ kind: 'disc', x: d.x, y: ((this.G && this.G.groundY) || 0) + 0.06, z: d.z, rx: -Math.PI / 2, sx: d.r * 0.8, sy: d.r * 0.8, sz: 1, life: 2.5, fadeAt: 0.8, mat: 'discM' });
         for (let k = 0; k < 8; k++) {
           const a = (k / 8) * Math.PI * 2;
           this._fx({ kind: 'shard', x: d.x, y: 0.3, z: d.z, vx: Math.cos(a) * 6, vy: 6 + Math.random() * 3, vz: Math.sin(a) * 6, gravity: 12, life: 0.6, spinY: 10, scale: 0.7, mat: 'shardM' });
@@ -7069,14 +7318,17 @@ export class LostMode {
     if (pl('fogwalker') && fogEdge) spdMul += 0.10 * pl('fogwalker');
     if (pl('magnetp') && G.time < (P.pickupBuffT || 0)) spdMul += 0.05 * pl('magnetp');
     if (pl('wallpass') && G.time < (P.wallT || 0)) spdMul += 0.20;
+    if (G.time < (P.overT || 0)) spdMul += OVERDRIVE.speedMul - 1;
     P.speed = P.baseSpeed * spdMul;
     let dmgMul = P.baseDmgMul;
     if (pl('rush') && lowHp) dmgMul *= 1 + 0.25 * pl('rush');
     if (pl('fogcrit') && fogEdge) dmgMul *= 1 + 0.10 * pl('fogcrit');
+    if (G.time < (P.overT || 0)) dmgMul *= OVERDRIVE.dmgMul;
     P.damageMul = dmgMul;
     P.critChance = P.baseCritChance + (pl('fogcrit') >= 5 && fogEdge ? 0.15 : 0);
     const wpnRateMul = P.weapon === 'grenade' ? GRENADE_DEF.fireRate / PLAYER_DEF.fireRate : 1;
-    P.fireRate = P.baseFireRate * wpnRateMul * (G.time < (P.nightReadT || 0) ? 1 + 0.05 * pl('nightread') : 1);
+    P.fireRate = P.baseFireRate * wpnRateMul * (G.time < (P.nightReadT || 0) ? 1 + 0.05 * pl('nightread') : 1)
+      * (G.time < (P.overT || 0) ? OVERDRIVE.fireMul : 1);
     // 考前突击满层：低血时获得 2s 无敌（45s CD）
     if (pl('rush') >= 5 && lowHp && G.time >= (P.rushInvulnCd || 0)) {
       P.rushInvulnCd = G.time + 45;
@@ -7108,9 +7360,15 @@ export class LostMode {
     const sinY = Math.sin(P.yaw), cosY = Math.cos(P.yaw);
     const dvx = (f * -sinY + st * cosY) * sp;
     const dvz = (f * -cosY + st * -sinY) * sp;
-    const acc = 1 - Math.exp(-(P.grounded ? 15 : 4.5) * dt);
-    P.pos.vx += (dvx - P.pos.vx) * acc;
-    P.pos.vz += (dvz - P.pos.vz) * acc;
+    if ((P.dashT || 0) > 0) {
+      // 冲刺：直接覆写水平速度（碰撞/边界仍由后面统一收拾，单帧位移 < 半径不会穿墙）
+      P.dashT -= dt;
+      P.pos.vx = P.dashVX; P.pos.vz = P.dashVZ;
+    } else {
+      const acc = 1 - Math.exp(-(P.grounded ? 15 : 4.5) * dt);
+      P.pos.vx += (dvx - P.pos.vx) * acc;
+      P.pos.vz += (dvz - P.pos.vz) * acc;
+    }
     if (this.arena && this.arena.pushX) {
       P.pos.vx += this.arena.pushX * dt;
       P.pos.vz += this.arena.pushZ * dt;
@@ -7126,6 +7384,14 @@ export class LostMode {
     P.grounded = moveSphereWorld(w.colliders, P.pos, dt, PLAYER_DEF.radius, {
       gravity: -24, floorY: 0, restitution: 0.02, friction: 1,
     });
+    // 地面基准：校园等地图地面不在 y=0，落地后把真实地面高度同步给特效层（预警圈/贴地冲击波不再被埋）
+    if (P.grounded) {
+      const gy = P.pos.y - PLAYER_DEF.radius;
+      if (Math.abs(gy - (G.groundY || 0)) > 0.01) {
+        G.groundY = gy;
+        if (w.vfx) w.vfx.setFloorY(gy);
+      }
+    }
 
     // 末日障碍推挤（陨石 / 断墙 / 断柱是胶囊体，圆球从侧面滑动绕开）
     if (w.obsItems && w.obsItems.length) {
@@ -7332,7 +7598,7 @@ export class LostMode {
     w.vfx.shockwave(x, 0.38, z, r * 0.6, 0xfff2c0, 0.45, 0.3);
     w.vfx.burst(x, y, z, [1, 0.72, 0.32], 22, 8, 0.55, 0.5);
     w.vfx.puff(x, y, z, [0.28, 0.24, 0.20], 10, 3.0, 1.4);
-    this._fx({ kind: 'disc', x, y: 0.07, z, rx: -Math.PI / 2, sx: r * 0.65, sy: r * 0.65, sz: 1, life: 2.0, fadeAt: 0.8, mat: 'discM' });
+    this._fx({ kind: 'disc', x, y: ((this.G && this.G.groundY) || 0) + 0.07, z, rx: -Math.PI / 2, sx: r * 0.65, sy: r * 0.65, sz: 1, life: 2.0, fadeAt: 0.8, mat: 'discM' });
     for (let k = 0; k < 16; k++) {
       const a = (k / 16) * Math.PI * 2;
       w.vfx.glow.emit({ x, y, z, vx: Math.cos(a) * 8, vy: 3 + Math.random() * 5, vz: Math.sin(a) * 8,
@@ -7876,6 +8142,52 @@ export class LostMode {
         if (ui.regenTag.textContent !== txt) ui.regenTag.textContent = txt;
       }
     }
+    // 过载爆发闪光衰减
+    if (this._overFlash > 0) {
+      this._overFlash = Math.max(0, this._overFlash - dt * 2.6);
+      if (ui.overfx) ui.overfx.style.opacity = this._overFlash.toFixed(2);
+    }
+    // 连杀显示（2 连杀起；2.6s 无击杀自然消失）
+    const comboOn = (G.combo || 0) >= 2 && G.time <= (G.comboT || -9);
+    if (comboOn !== !!this._comboShown) {
+      this._comboShown = comboOn;
+      ui.combo.classList.toggle('on', comboOn);
+    }
+    if (comboOn) {
+      if (c.combo !== G.combo) {
+        c.combo = G.combo;
+        ui.comboNum.textContent = String(G.combo);
+        ui.combo.classList.remove('pop');
+        void ui.combo.offsetWidth;
+        ui.combo.classList.add('pop');
+      }
+    } else if (c.combo !== -1) c.combo = -1;
+    // 雾能过载槽（HUD 条 + 触屏「超载」键）
+    const ov = Math.max(0, Math.min(OVERDRIVE.max, Math.round(G.over || 0)));
+    if (c.over !== ov) {
+      c.over = ov;
+      const ready = ov >= OVERDRIVE.max;
+      ui.overFill.style.width = (ov / OVERDRIVE.max * 100).toFixed(0) + '%';
+      ui.overWrap.classList.toggle('is-ready', ready);
+      if (ui.btnNova) {
+        ui.btnNova.classList.toggle('is-ready', ready);
+        const txt = ready ? '爆发' : (ov >= 5 ? ov + '%' : '超载');
+        if (ui.btnNova.textContent !== txt) ui.btnNova.textContent = txt;
+      }
+      const keyTxt = ready ? 'Q 爆发' : 'Q';
+      if (ui.overKey.textContent !== keyTxt) ui.overKey.textContent = keyTxt;
+    }
+    // 触屏「冲刺」键冷却读数
+    if (ui.btnDash) {
+      const left = (P.dashCd || 0) - G.time;
+      const cool = left > 0.05;
+      if (cool !== !!this._dashCool) {
+        this._dashCool = cool;
+        ui.btnDash.classList.toggle('is-cool', cool);
+      }
+      const txt = cool ? (left < 1 ? left.toFixed(1) + 's' : Math.ceil(left) + 's') : '冲刺';
+      if (ui.btnDash.textContent !== txt) ui.btnDash.textContent = txt;
+    }
     this._updateRearWarn();
   }
 
@@ -8042,29 +8354,33 @@ export class LostMode {
       color: c, transparent: true, opacity: 1, blending: THREE.AdditiveBlending, depthWrite: false,
     }, o));
     const std = (c, r, m, e, ei) => new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: m, emissive: e || 0x000000, emissiveIntensity: ei || 1 });
+    const mapDisc = makeFxGradTex('disc');
+    const mapPillar = makeFxGradTex('pillar');
+    const mapCloud = makeFxGradTex('cloud');
     this._fxA = {
       sword: new THREE.ConeGeometry(0.1, 1.6, 5, 1),
       swordM: add(0xd8fbff),
       swordSolid: std(0xc8f6ff, 0.3, 0.6, 0x5ad8ff, 0.8),
       pillar: new THREE.CylinderGeometry(1, 1, 1, 14, 1, true),
-      pillarM: add(0xbfe8ff, { opacity: 0.55 }),
-      pillarWarm: add(0xfff1a6, { opacity: 0.6 }),
+      pillarM: add(0xbfe8ff, { opacity: 0.34, map: mapPillar, side: THREE.DoubleSide }),
+      pillarWarm: add(0xfff1a6, { opacity: 0.42, map: mapPillar, side: THREE.DoubleSide }),
       cloud: new THREE.SphereGeometry(1, 12, 9),
-      cloudM: add(0xfff1a6, { opacity: 0.55 }),
-      cloudOrange: add(0xff9a4d, { opacity: 0.5 }),
+      cloudM: add(0xfff1a6, { opacity: 0.32, map: mapCloud }),
+      cloudOrange: add(0xff9a4d, { opacity: 0.36, map: mapCloud }),
       shard: new THREE.OctahedronGeometry(0.22, 0),
       shardM: add(0x9df3ff),
       shardIce: add(0xd8fbff),
       ring: new THREE.TorusGeometry(1, 0.06, 6, 28),
-      ringM: add(0xbfe8ff, { opacity: 0.8 }),
+      ringM: add(0xbfe8ff, { opacity: 0.6 }),
       ghost: new THREE.CapsuleGeometry(0.26, 0.9, 4, 10),
-      ghostM: add(0x9df3ff, { opacity: 0.45 }),
+      ghostM: add(0x9df3ff, { opacity: 0.34, map: mapCloud }),
       disc: new THREE.CircleGeometry(1, 28),
-      discM: add(0xffffff, { opacity: 0.5, side: THREE.DoubleSide }),
+      discM: add(0xffffff, { opacity: 0.3, map: mapDisc, side: THREE.DoubleSide }),
+      discWarm: add(0xffc46b, { opacity: 0.24, map: mapDisc, side: THREE.DoubleSide }),
       rock: new THREE.DodecahedronGeometry(0.5, 0),
       rockM: new THREE.MeshStandardMaterial({ color: 0x4a3a30, roughness: 0.92, metalness: 0.05, emissive: 0xff5a1a, emissiveIntensity: 0.9, flatShading: true }),
       scorch: new THREE.CircleGeometry(1, 24),
-      scorchM: new THREE.MeshBasicMaterial({ color: 0x1a0f08, transparent: true, opacity: 0.75, depthWrite: false }),
+      scorchM: new THREE.MeshBasicMaterial({ color: 0x120b06, map: mapDisc, transparent: true, opacity: 0.85, depthWrite: false }),
     };
     return this._fxA;
   }
@@ -8204,7 +8520,8 @@ export class LostMode {
     this._openingLeft = 0;
     this._inReson = false; P.shotCounter = 0;
     this._clearEntities();
-    if (this.world && this.world.vfx) this.world.vfx.flush();
+    G.groundY = 0;
+    if (this.world && this.world.vfx) { this.world.vfx.flush(); this.world.vfx.setFloorY(0); }
     P.stacks = {};
     P.passives = {};
     P.skillLv = {};
@@ -8249,6 +8566,18 @@ export class LostMode {
       ui.ammoMax.textContent = '/ ' + P.magSize;
     }
     G.time = 0; G.kills = 0; G.dmgDealt = 0; G.dmgFlash = 0; G.shake = 0; G.recoil = 0;
+    G.combo = 0; G.comboT = -9; G.comboBest = 0; G.over = 0;
+    P.overT = 0; P.dashT = 0; P.dashCd = 0; P.dashVX = 0; P.dashVZ = 0;
+    this._hitstopT = 0; this._slowT = 0; this._hsNext = 0;
+    this._overFlash = 0; this._comboShown = false; this._dashCool = false; this._hitKillT = -9; this._overHintT = 0;
+    c.over = -1; c.combo = -1;
+    if (ui.overfx) ui.overfx.style.opacity = '0';
+    ui.overFill.style.width = '0%';
+    ui.overWrap.classList.remove('is-ready');
+    if (ui.btnNova) { ui.btnNova.classList.remove('is-ready'); ui.btnNova.textContent = '超载'; }
+    if (ui.overKey) ui.overKey.textContent = 'Q';
+    if (ui.btnDash) { ui.btnDash.classList.remove('is-cool'); ui.btnDash.textContent = '冲刺'; }
+    ui.combo.classList.remove('on', 'pop');
     const ms = this._mode().dynStart;
     G.waveK = 1; G.dynHpK = ms; G.dynDmgK = 1 + (ms - 1) * 0.40; G.runStart = 0;
     G.wvHurt = 0; G.wvHits = 0;
@@ -8303,6 +8632,10 @@ export class LostMode {
     if (st === STATE.OFF || st === STATE.LOADING) return;
     const w = this.world;
     if (!w || !this.worldReady) return;
+
+    // 顿帧 / 过载慢放：按真实 dt 倒计时，然后只缩放本帧的模拟步长（自适应分辨率计时用 performance.now 不受影响）
+    if (this._hitstopT > 0) { this._hitstopT = Math.max(0, this._hitstopT - dt); dt *= 0.06; }
+    else if (this._slowT > 0) { this._slowT = Math.max(0, this._slowT - dt); dt *= 0.35; }
 
     if (st === STATE.MENU || st === STATE.READY) {
       this._updateMenuCam(dt);
