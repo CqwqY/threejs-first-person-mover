@@ -9,6 +9,7 @@ import { describePhenomena } from '../chem/index.js';
 import { predictReaction, FX_LABEL } from '../chem/predict.js';
 import { REAGENTS, REAGENT_CATEGORIES, reagentFromFormula, previewFormula } from '../chem/reagents.js';
 import { formulaMw, doseMassOf } from '../chem/stoich.js';
+import { AIR_MW, AIR_DENSITY, airCompositionText, gasDensity, densityRatio, gasLayer, collectMethod } from '../chem/atmosphere.js';
 import { reagentToolOf } from '../LabPour.js';
 import { LAB_ITEMS } from '../LabScene.js';
 import { el, fmtNum, fmtSigned, verdictBadge, panelShell, highlightCoefs } from './common.js';
@@ -146,6 +147,34 @@ export class LabExpPanel {
       el('div', 'lab-exp-sub', { text: '容器内' }),
       chipRow,
       el('div', 'lab-exp-actions', null, clearBtn)));
+
+    // ---- 环境空气与气体密度（气体不是无视重力的雾，按密度分层 / 排空气）----
+    const air = item.air;
+    const gasCards = (item.contents || []).filter((c) => c.kind === 'gas');
+    const airCard = el('div', 'lab-card', null,
+      el('div', 'lab-exp-sub', { text: '环境空气与气体密度' }),
+      el('div', 'lab-muted', {
+        text: '环境空气：' + airCompositionText() + ' · M=' + AIR_MW.toFixed(2) +
+          ' g/mol · ρ=' + AIR_DENSITY.toFixed(3) + ' g/L（25°C / 1 atm）' +
+          (air ? '；本容器 ' + air.volumeL.toFixed(2) + ' L，空气余量 ' + Math.round(air.fraction * 100) + '%' : ''),
+      }));
+    for (const c of gasCards) {
+      const rho = c.density != null ? c.density : gasDensity(c.formula);
+      const ratio = c.ratio != null ? c.ratio : densityRatio(c.formula);
+      const layer = gasLayer(c.formula);
+      const method = collectMethod(c.formula, !!item.inverted);
+      const methodTxt = method === 'upward' ? '向上排空气法（瓶口向上）'
+        : method === 'downward' ? '向下排空气法（瓶口向下）'
+          : '正放留不住，需倒置集气瓶';
+      airCard.appendChild(el('div', 'lab-muted', {
+        style: { marginTop: '4px' },
+        text: (c.name || c.formula) + '：ρ=' + (rho ? rho.toFixed(3) : '?') +
+          ' g/L（空气的 ' + (ratio ? ratio.toFixed(2) : '?') + ' 倍）· ' +
+          (layer === 'heavy' ? '比空气重，沉在底部' : layer === 'light' ? '比空气轻，浮在上方' : '密度接近空气') +
+          ' · ' + methodTxt,
+      }));
+    }
+    body.appendChild(airCard);
 
     // ---- 加热状态 ----
     const heated = this._heat();

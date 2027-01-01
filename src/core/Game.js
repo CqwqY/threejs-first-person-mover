@@ -52,6 +52,7 @@ import { LabPanels } from '../lab/ui/index.js';
 import { LabExpPanel } from '../lab/ui/ExpPanel.js';
 import { LabShelfPanel } from '../lab/ui/ShelfPanel.js';
 import { LabCircuitPanel } from '../lab/ui/CircuitExpPanel.js';
+import { AIR_MW, AIR_DENSITY, airCompositionText } from '../lab/chem/atmosphere.js';
 import '../lab/ui/lab-ui.css';
 import { bakeTriMesh } from '../world/collision/trimesh.js';
 import { buildArena } from '../world/CombatArena.js';
@@ -2479,6 +2480,10 @@ export class Game {
       };
       this._classroomExitBtn = mkBtn('退出教室', () => this._switchMap(''));
       this._labPauseBtn = mkBtn('暂停反应', () => this._toggleLabPause());
+      this._labAirBtn = mkBtn('空气', () => this._toast(
+        '环境空气：' + airCompositionText() + ' · M=' + AIR_MW.toFixed(2) +
+        ' g/mol · ρ=' + AIR_DENSITY.toFixed(3) + ' g/L（25°C / 1 atm）',
+      ));
       mkBtn('操作', () => {
         const h = document.querySelector('.kui-classroom-help');
         if (h) h.remove();
@@ -2487,8 +2492,8 @@ export class Game {
           help.className = 'kui-classroom-help';
           help.textContent = this._mapId === 'lab'
             ? (this._coarsePointer
-              ? '左摇杆 移动 / 右半屏 转视角 · 东墙试剂架取瓶，对准容器点「使用」倾倒，点「放桌上」放下；右上「暂停反应」'
-              : 'WASD 移动 / 鼠标 转视角 · 东墙试剂架取瓶 / 手输化学式配制 / 对准容器 E 倾倒 / F 放桌上 / Q 取仪器 / T 专注 / P 暂停反应')
+              ? '左摇杆 移动 / 右半屏 转视角 · 东墙试剂架取瓶，对准容器点「使用」倾倒，点「放桌上」放下；集气瓶点「倒置」收轻气体；右上「空气」「暂停反应」'
+              : 'WASD 移动 / 鼠标 转视角 · 试剂架取瓶 / 手输化学式 / 对准容器 E 倾倒 / F 放桌上 / Q 取仪器 / T 专注 / 集气瓶 E 倒置 / P 暂停反应 / 右上「空气」查环境成分')
             : (this._coarsePointer
               ? '左摇杆 移动 / 右半屏 转视角 / 跳跃键 跳 · 底部物品栏横滑选仪器'
               : 'WASD 移动 / 空格 跳跃 / 鼠标 转视角 / Esc 释放鼠标 · 底部物品栏选仪器（滚轮可滚）');
@@ -2510,6 +2515,10 @@ export class Game {
     if (this._labPauseBtn) {
       this._labPauseBtn.style.display = this._mapId === 'lab' ? '' : 'none';
       this._labPauseBtn.textContent = (this._lab && this._lab.paused) ? '继续反应' : '暂停反应';
+    }
+    if (this._labAirBtn) {
+      this._labAirBtn.style.display = this._mapId === 'lab' ? '' : 'none';
+      this._labAirBtn.title = '环境空气：' + airCompositionText() + ' · ρ=' + AIR_DENSITY.toFixed(3) + ' g/L';
     }
   }
   /** 暂停 / 恢复实验室化学反应（暂停期间仍可拿取、倾倒、摆放仪器） */
@@ -2619,6 +2628,7 @@ export class Game {
     this._lab = new LabScene({
       scene: this.scene,
       colliders: this.colliders,
+      onToast: (msg) => this._toast(msg),
       onCollidersChanged: () => {
         if (this.localPlayer && typeof this.localPlayer.markCollidersDirty === 'function') {
           this.localPlayer.markCollidersDirty();

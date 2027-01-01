@@ -24,6 +24,11 @@ import { bakeTriMesh } from '../world/collision/trimesh.js';
 import { SPECIES_DATA, SPECIES_DATA_AQ } from './chem/data.js';
 import { describeAppearance } from './chem/appearance.js';
 import { computeStoich, formulaMw, kindDoseMass } from './chem/stoich.js';
+import {
+  AIR_COMPOSITION, AIR_MW, AIR_DENSITY, MOLAR_VOLUME_L, T_K, P_KPA,
+  gasDensity, densityRatio, gasLayer, gasVolumeL,
+  airMolesOf, airMassOf, airCompositionMoles, collectMethod, airCompositionText,
+} from './chem/atmosphere.js';
 import { predictReaction } from './chem/predict.js';
 import { analyze } from './chem/index.js';
 import { CIRCUIT_META, isCircuitItem, solveLabCircuit } from './physics/circuitLab.js';
@@ -305,8 +310,9 @@ function gasUnitsOf(mol) {
 
 
 export class LabScene {
-  constructor({ scene, assetBaseUrl = '/modes/', colliders = null, onCollidersChanged = null } = {}) {
+  constructor({ scene, assetBaseUrl = '/modes/', colliders = null, onCollidersChanged = null, onToast = null } = {}) {
     this.scene = scene;
+    this.onToast = typeof onToast === 'function' ? onToast : null;
     this.assetBaseUrl = assetBaseUrl;
     this.root = null;              // 本场景所有物件的父节点（dispose 时整棵摘掉）
     this.prototypes = { glassware: null, equipment: null, physics: null };   // glb 原型（按节点名索引）
@@ -337,6 +343,13 @@ export class LabScene {
     this._nextLinkId = 1;
     this._heatScanT = 0;           // 加热自动触发扫描计时（每 0.4s 扫一次）
     this._pour = null;             // 加药动效系统（首次使用时创建，见 pourReagent）
+    // 环境空气：实验室里不是真空，空气有真实成分与密度（气体分层/排空气的参照介质）
+    this.atmosphere = {
+      composition: AIR_COMPOSITION, mw: AIR_MW, density: AIR_DENSITY,
+      molarVolumeL: MOLAR_VOLUME_L, temperatureK: T_K, pressureKPa: P_KPA,
+      text: airCompositionText(),
+    };
+    this._gasEscapeToastT = 0;     // 轻气体逸出提示节流（避免导气管逐份报送刷屏）
   }
 
   /** build() 幂等入口：重复调用不会重复建房间 */
@@ -955,9 +968,15 @@ export class LabScene {
       assembled: null,   // 组装关系：{ hostId, role: 'onTop' | 'under' | 'clamp' }
       heated: false,
       closed: false,     // 电学开关：闭合 true / 断开 false（其他元件不用）
+      inverted: false,   // 集气瓶倒置（瓶口向下，用向下排空气法收集比空气轻的气体）
+      air: null,         // 敞口容器内的环境空气（成分/体积/被气体排出的比例）
     };
     object.userData.labId = item.id;
     this.placed.push(item);
+    // 敞口容器自放置起就装有环境空气（成分与密度同实验室大气）
+    if (CONTAINERS.has(name)) {
+      try { this._syncContents(item); } catch (e) { console.warn('[LabScene] 环境空气初始化失败:', e); }
+    }
     // 组装吸附：放到三脚架 / 石棉网 / 铁架台附近时吸附上去（在烘碰撞之前，烘的就是吸附后的位置）
     if (!opts.skipAssemble) {
       try { this._tryAssemble(item); } catch (e) { console.warn('[LabScene] 组装吸附失败:', e); }
@@ -1654,7 +1673,7 @@ export class LabScene {
     }
   }
 
-  /** 反应产生的气体：沿连接送到接收容器（没连接就逸出） */
+  /** 反应产生的气体：沿连接送到接收容器；能否留住取决于气体密度与瓶口朝向 */
   _routeGas(source, gases) {
     if (!gases.length || !this.links.length) return false;
     let routed = false;
@@ -1665,6 +1684,18 @@ export class LabScene {
       let added = false;
       for (const f of gases) {
         const app = describeAppearance(f);
+        const method = collectMethod(f, !!to.inverted);
+        if (method === 'escapes') {
+          const rho = gasDensity(f);
+          if (this.onToast && this._gasEscapeToastT <= 0) {
+            this._gasEscapeToastT = 4;
+            this.onToast(
+              (app.known ? app.name : f) + ' 密度 ' + (rho ? rho.toFixed(2) : '?') +
+              ' g/L < 空气 ' + AIR_DENSITY.toFixed(2) + ' g/L，正放瓶口留不住：对准集气瓶按 E 倒置（向下排空气法）',
+            );
+          }
+          continue;
+        }
         const same = (to.contents || []).filter((c) => c.kind === 'gas' && c.formula === f).length;
         if (same >= LINK_MAX_GAS) continue;
         this.contentsAdd(to, {
@@ -1936,28 +1967,59 @@ export class LabScene {
     }
     item._grains = grains;
     this._updateGrains(item, 0);
-    // 气体：集气瓶按收集量自下而上充满，其余容器在瓶内上部成团气雾
-    if (gas.length) {
-      const gc = gas[0].color || '#eef4ff';
-      const mat = new THREE.MeshBasicMaterial({ color: gc, transparent: true, opacity: 0.28, depthWrite: false });
-      let m;
-      if (item.name === 'gas_jar') {
-        const fill = Math.min(0.82, 0.14 + gas.length * 0.14);
-        const gh = Math.max(0.015, height * fill);
-        m = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.92, radius * 0.92, gh, 16, 1, true), mat);
-        m.position.set(0, bottom + gh / 2 + 0.002, 0);
-      } else {
-        const gh = Math.max(height * 0.34, 0.02);
-        m = new THREE.Mesh(new THREE.SphereGeometry(radius * 0.78, 12, 8), mat);
-        m.scale.set(1, gh / Math.max(radius * 0.78, 1e-4) * 0.5, 1);
-        m.position.set(0, bottom + height * 0.62, 0);
+    // ---- 环境空气与气体密度分层 ----
+    // 敞口容器里本就有空气（N2/O2/Ar/CO2，M=28.97、ρ=1.185 g/L）；
+    // 通入气体后按体积排出空气，重的沉底、轻的上浮，视觉层位与真实密度一致。
+    const volumeL = this._containerVolumeL(radius, height);
+    const gases = gas.filter((c) => Number(c.mass) > 0);
+    const gasVol = gases.reduce((s, c) => s + gasVolumeL(c.formula, c.mass), 0);
+    const airFraction = Math.max(0.03, Math.min(1, 1 - gasVol / volumeL));
+    item.air = {
+      composition: AIR_COMPOSITION, volumeL, fraction: airFraction,
+      mw: AIR_MW, density: AIR_DENSITY,
+      moles: airMolesOf(volumeL * airFraction),
+      massG: airMassOf(volumeL * airFraction),
+      parts: airCompositionMoles(volumeL * airFraction),
+    };
+    if (gases.length) {
+      const sorted = gases.slice().sort(
+        (a, b) => (densityRatio(b.formula) || 0) - (densityRatio(a.formula) || 0),
+      );
+      const totalGasV = sorted.reduce((s, c) => s + gasVolumeL(c.formula, c.mass), 0);
+      const used = Math.min(0.9, totalGasV / volumeL); // 总气层不超过容器 90%，避免重叠/越界
+      let cursor = 0;
+      for (const c of sorted) {
+        const ratio = densityRatio(c.formula) || 1;
+        const layer = gasLayer(c.formula);
+        const rho = gasDensity(c.formula);
+        const v = gasVolumeL(c.formula, c.mass);
+        const share = totalGasV > 0 ? used * (v / totalGasV) : 0;
+        const gh = Math.max(0.006, height * share);
+        const mat = new THREE.MeshBasicMaterial({
+          color: c.color || '#eef4ff', transparent: true,
+          opacity: 0.2 + Math.min(0.18, share * 0.2), depthWrite: false,
+        });
+        const m = new THREE.Mesh(
+          new THREE.CylinderGeometry(radius * 0.92, radius * 0.92, gh, 16, 1, true), mat,
+        );
+        // 重气体沉底（向上排空气法把空气从上口顶出）；轻气体浮在上部（倒置集气瓶时用向下排空气法留住）
+        m.position.set(0, layer === 'light'
+          ? bottom + height - cursor - gh / 2
+          : bottom + cursor + gh / 2 + 0.002, 0);
+        cursor += gh;
+        m.renderOrder = 12;
+        m.castShadow = false;
+        m.receiveShadow = false;
+        m.name = 'lab-gas';
+        m.userData = { formula: c.formula, layer, ratio, density: rho, share, airFraction };
+        g.add(m);
       }
-      m.renderOrder = 12;
-      m.castShadow = false;
-      m.receiveShadow = false;
-      m.name = 'lab-gas';
-      g.add(m);
     }
+  }
+
+  /** 容器容积（升）：由可见玻璃模型的半径与高度按圆柱近似 */
+  _containerVolumeL(radius, height) {
+    return Math.max(0.02, Math.min(0.6, Math.PI * radius * radius * height * 1000));
   }
 
   /** 固体颗粒沉降 + 反应中逐渐溶解 / 沉淀析出（每帧，每类一次矩阵更新） */
@@ -1988,6 +2050,58 @@ export class LabScene {
       }
       im.instanceMatrix.needsUpdate = true;
     }
+  }
+
+  /** 气体密度演化：比空气轻的气体从正放容器上口逸出，敞口容器中的重气体缓慢与空气交换 */
+  _updateGas(dt) {
+    if (!(dt > 0)) return;
+    this._gasEscapeToastT = Math.max(0, this._gasEscapeToastT - dt);
+    for (const item of this.placed) {
+      const gases = (item.contents || []).filter((c) => c.kind === 'gas' && Number(c.mass) > 0);
+      if (!gases.length) continue;
+      let removed = false, changed = false;
+      for (const c of gases) {
+        const ratio = c.ratio != null ? c.ratio : (densityRatio(c.formula) || 1);
+        const light = c.layer === 'light' || ratio < 0.95;
+        let rate = 0;
+        if (light && !item.inverted) {
+          rate = 0.35 + Math.min(1.8, (1 - ratio) * 3.4);
+        } else if (item.name !== 'gas_jar') {
+          rate = 0.02; // 敞口烧杯/试管里即使重气体也会慢慢扩散回空气
+        }
+        if (rate <= 0) continue;
+        c.mass *= Math.exp(-rate * dt);
+        if (c.mass < 0.02) { item.contents.splice(item.contents.indexOf(c), 1); removed = true; }
+        else changed = true;
+      }
+      // 质量每帧衰减，但 FX 重建节流到 0.25s（_syncContents 会重建液体/颗粒网格，不能每帧跑）
+      if (removed) { item._gasSyncT = 0; this._syncContents(item); }
+      else if (changed) {
+        item._gasSyncT = (item._gasSyncT || 0) + dt;
+        if (item._gasSyncT >= 0.25) { item._gasSyncT = 0; this._syncContents(item); }
+      }
+    }
+  }
+
+  /** 集气瓶正放 / 倒置：倒置后瓶口向下，比空气轻的气体可用向下排空气法收集 */
+  setJarInverted(item, on) {
+    if (!item || item.name !== 'gas_jar' || !item.object) return false;
+    const next = !!on;
+    if (!!item.inverted === next) return next;
+    const box = this._containerBox(item);
+    const height = box ? Math.max(0.02, box.max.y - box.min.y) : 0.1;
+    const lods = (item.object.userData && Array.isArray(item.object.userData.lods))
+      ? item.object.userData.lods : item.object.children;
+    for (const v of lods) {
+      if (!v || !v.isObject3D) continue;
+      if (!v.userData._flipOrig) v.userData._flipOrig = { rx: v.rotation.x, y: v.position.y };
+      const o = v.userData._flipOrig;
+      v.rotation.x = o.rx + (next ? Math.PI : 0);
+      v.position.y = o.y + (next ? height : 0);
+    }
+    item.inverted = next;
+    this._syncContents(item);
+    return next;
   }
 
   /**
@@ -2068,6 +2182,8 @@ export class LabScene {
     const kind = reagent.kind === 'liquid' ? 'liquid' : reagent.kind === 'gas' ? 'gas' : 'solid';
     const m = Number(mass) > 0 ? Number(mass) : kindDoseMass(kind);
     const mw = formulaMw(reagent.formula);
+    const rho = kind === 'gas' ? gasDensity(reagent.formula) : null;
+    const ratio = kind === 'gas' ? densityRatio(reagent.formula) : null;
     item.contents.push({
       id: reagent.id || reagent.formula || reagent.name,
       name: reagent.name || reagent.formula || reagent.id,
@@ -2077,7 +2193,29 @@ export class LabScene {
       mass: m,                       // 质量（克）
       mw: mw || null,                // 相对分子质量（g/mol）
       mol: mw ? m / mw : null,       // 物质的量（mol）= m / M
+      ...(kind === 'gas' ? {
+        density: rho,                // 气体密度（g/L，25°C 1 atm）
+        ratio,                       // 相对空气密度（M / 28.97）
+        layer: gasLayer(reagent.formula),
+      } : {}),
     });
+    if (kind === 'gas') {
+      // 常压下容器容积有限：新通入的气体超过剩余空间时，多余部分从瓶口逸出，原有气体不被压没
+      const box = this._containerBox(item);
+      const size = box ? box.getSize(new THREE.Vector3()) : null;
+      const volL = size
+        ? this._containerVolumeL(Math.max(0.004, Math.min(size.x, size.z) * 0.5), Math.max(0.004, size.y))
+        : 0.427;
+      const existing = item.contents.slice(0, -1).filter((c) => c.kind === 'gas');
+      const usedV = existing.reduce((s, c) => s + gasVolumeL(c.formula, c.mass), 0);
+      const room = Math.max(0, volL * 0.97 - usedV);
+      const addV = gasVolumeL(reagent.formula, m);
+      if (addV > room) {
+        const last = item.contents[item.contents.length - 1];
+        last.mass = addV > 0 ? m * (room / addV) : 0;
+        if (last.mass < 0.02) item.contents.pop();
+      }
+    }
     this._syncContents(item);
   }
 
@@ -2127,7 +2265,7 @@ export class LabScene {
     addKids(root);
     const parts = members.map((p, idx) => ({
       id: p.id, name: p.name, rotY: p.rotY,
-      lit: !!p.lit,
+      lit: !!p.lit, inverted: !!p.inverted,
       contents: Array.isArray(p.contents) ? p.contents.map((c) => ({ ...c })) : [],
       dx: p.x - root.x,
       dy: p.object.position.y - root.object.position.y,
@@ -2146,6 +2284,7 @@ export class LabScene {
     if (!item || !part) return;
     if (part.contents && part.contents.length) this.restoreContents(item, part.contents);
     if (part.lit) item.lit = true;
+    if (part.inverted && typeof this.setJarInverted === 'function') this.setJarInverted(item, true);
   }
 
   /** 只尝试把 root 自己装到附近兼容的 host 上（不把周围散件也吸过来） */
@@ -2940,6 +3079,7 @@ export class LabScene {
         m.position.x = Math.cos(m.userData.ph + ud.t * 3) * rr;
       }
     }
+    this._updateGas(dt);
     this._updateBursts(dt);
     if (this._floatText) this._floatText.update(dt, this.placed, false, this);
   }

@@ -42,7 +42,7 @@ const INFO = {
   delivery_tube: '导气管：插在容器口，把产生的气体导到另一件仪器里',
   thermometer: '温度计：测量反应或蒸馏时的温度，夹在铁架台上',
   dropper: '胶头滴管：逐滴加入液体试剂',
-  gas_jar: '集气瓶：收集或贮存气体，可装药品做实验',
+  gas_jar: '集气瓶：瓶口向上收集比空气重的气体（向上排空气法）；按 E 倒置后瓶口向下，收集比空气轻的气体（向下排空气法）',
   water_trough: '水槽：排水法收集气体时盛水用',
   evaporating_dish: '蒸发皿：蒸发浓缩溶液，放在铁圈或三脚架上加热',
   crucible: '坩埚：高温灼烧固体，放在铁圈或三脚架上',
@@ -120,6 +120,18 @@ export class LabInteract {
       this.onToast('手里拿着「' + (this.heldBottle.name || this.heldBottle.formula) + '」：对准容器按 E 倾倒，按 F 放桌上');
       return;
     }
+    if (item.name === 'gas_jar' && this.lab && typeof this.lab.setJarInverted === 'function') {
+      const next = this.lab.setJarInverted(item, !item.inverted);
+      const gases = (item.contents || []).filter((c) => c.kind === 'gas');
+      const gasTxt = gases.length
+        ? (' 已收集：' + gases.map((c) => (c.name || c.formula) + (c.density ? ' ' + c.density.toFixed(2) + ' g/L' : '')).join('、') +
+          '；空气余量 ' + Math.round((item.air ? item.air.fraction : 1) * 100) + '%')
+        : '';
+      this.onToast(next
+        ? '集气瓶已倒置（瓶口向下）：用向下排空气法收集比空气轻的气体' + gasTxt
+        : '集气瓶已正放（瓶口向上）：用向上排空气法收集比空气重的气体' + gasTxt);
+      return;
+    }
     if (isCircuitItem(item.name)) {
       if (this.onOpenCircuit) {
         this.onOpenCircuit(item);
@@ -186,7 +198,8 @@ export class LabInteract {
       const canPour = bottle && CONTAINERS.has(item.name);
       const isShelf = item.name === 'reagent_shelf';
       const dropLabel = isShelf ? '放回架子' : '放桌上';
-      const primaryAct = canPour ? '倾倒' : '使用';
+      const primaryAct = canPour ? '倾倒'
+        : item.name === 'gas_jar' ? (item.inverted ? '正放' : '倒置') : '使用';
       const primary = bottle && !canPour ? '' : (this._coarse
         ? this._hintBtn('use', primaryAct, 'is-primary')
         : '<span class="lab-use-k"><kbd>E</kbd> ' + primaryAct + '</span>');

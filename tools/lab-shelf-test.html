@@ -31,12 +31,12 @@ camera.updateMatrixWorld(true);
 
 window.__err = null;
 try {
-  const lab = new LabScene({ scene });
-  await lab.build();
-  window.__lab = lab;
   window.__toasts = [];
   window.__lastToast = '';
   const toast = (m) => { window.__lastToast = m; window.__toasts.push(m); if (window.__toasts.length > 30) window.__toasts.shift(); };
+  const lab = new LabScene({ scene, onToast: toast });
+  await lab.build();
+  window.__lab = lab;
   const exp = new LabExpPanel({ labScene: lab, onToast: toast }).mount();
   const shelf = new LabShelfPanel({
     labScene: lab, onToast: toast,
