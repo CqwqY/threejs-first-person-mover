@@ -256,3 +256,41 @@
 .lab-svg .resistor { stroke: #d98324; stroke-width: 1.5; fill: none; }
 .lab-svg .arrow { fill: #4fd1c5; }
 .lab-svg text { fill: #c8ccd4; font-size: 10px; font-family: ui-monospace, monospace; }
+
+/* 准星交互提示条（LabInteract）：对准仪器时出现在屏幕下方 */
+.lab-use-hint {
+  position: fixed;
+  left: 50%;
+  top: 57%;
+  transform: translateX(-50%);
+  z-index: 64;
+  display: none;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgba(16, 20, 27, 0.82);
+  border: 1px solid rgba(79, 209, 197, 0.55);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45);
+  color: #e8ebf0;
+  font: 500 13px/1.3 system-ui, "Microsoft YaHei", sans-serif;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  white-space: nowrap;
+}
+.lab-use-hint b { font-weight: 600; color: #8fe3d8; margin-right: 2px; }
+.lab-use-hint .lab-use-k { display: inline-flex; align-items: center; gap: 6px; color: #d5dae2; }
+.lab-use-hint kbd {
+  display: inline-block;
+  min-width: 20px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: #2b3443;
+  border: 1px solid #465166;
+  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.35);
+  color: #f4f6fa;
+  font: 600 12px/1 ui-monospace, monospace;
+  text-align: center;
+}
+.lab-use-hint .lab-use-bag { color: #9aa0ab; font-size: 12px; }

@@ -15,10 +15,50 @@
 // 单位约定：rotY 全项目单位是「度」（AGENTS.md 静默失效第 9 条），写进 rotation.y 前乘 DEG。
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import {
+  floorTexture, dadoTexture, wallTexture, skyTexture, boardTexture,
+  posterTexture, periodicTexture, plaqueTexture, exitTexture, scheduleTexture,
+} from './labTextures.js';
 
 const DEG = Math.PI / 180; // rotY 全项目单位是「度」（AGENTS.md 静默失效第 9 条），写进 rotation.y 前必须乘 DEG
 const SHADOW_MAP = 2048;   // 主方向光 shadow map 尺寸（全场唯一一盏投影灯）
 const PREVIEW_COLOR = 0x4fd1c5; // 搭建预览的青色（LabBuildTool 也从这里取，保持一处定义）
+
+// 带平移的变换矩阵（只绕 Y 转，足够摆瓶子和凳子）
+function m4(x, y, z, ry = 0) {
+  return new THREE.Matrix4().makeRotationY(ry).setPosition(x, y, z);
+}
+// 把一批「几何 + 顶点色 + 变换」压成一个网格（1 个 draw call）。
+// 瓶子/凳子/灯具这类重复小件必须合并：GT 640 上逐件提交几何虽不致命，但几百个小 mesh 会拖慢 CPU 提交。
+function mergedColored(parts, name) {
+  const geos = [];
+  for (const p of parts) {
+    const src = p.geo;
+    const g = src.index ? src.toNonIndexed() : src.clone();
+    src.dispose();
+    if (p.matrix) g.applyMatrix4(p.matrix);
+    const c = new THREE.Color(p.color);
+    const n = g.attributes.position.count;
+    const arr = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { arr[i * 3] = c.r; arr[i * 3 + 1] = c.g; arr[i * 3 + 2] = c.b; }
+    g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+    geos.push(g);
+  }
+  if (!geos.length) return null;
+  const merged = mergeGeometries(geos, false);
+  for (const g of geos) g.dispose();
+  if (!merged) {
+    console.warn('[LabScene] mergedColored: 合并几何失败，跳过:', name);
+    return null;
+  }
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.05 });
+  const mesh = new THREE.Mesh(merged, mat);
+  mesh.name = name;
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return mesh;
+}
 
 // 仪器节点名 → 所属 glb 与中文名。名字必须与 glb 里的节点名逐字一致（含 'test_tube rack' 的空格）。
 export const LAB_ITEMS = [
@@ -46,6 +86,7 @@ const ISLAND = { w: 3.0, d: 1.2 };
 // 桌面定义：{ x, z, w, d, h, rotY }。放置仪器时按点到矩形的最短距离选最近桌面。
 const TABLES = [
   { x: 0, z: 0, w: ISLAND.w, d: ISLAND.d, h: ISLAND_H, rotY: 0, island: true },
+  { x: 0.3, z: -ROOM.d / 2 + 1.05, w: 2.0, d: 0.7, h: 0.9, rotY: 0 },   // 讲台演示桌（黑板前）
   { x: -ROOM.w / 2 + 0.5, z: -2.6, w: 0.8, d: 2.4, h: TABLE_H, rotY: 0 },
   { x: -ROOM.w / 2 + 0.5, z: 1.4, w: 0.8, d: 2.4, h: TABLE_H, rotY: 0 },
   { x: ROOM.w / 2 - 0.5, z: 0, w: 0.8, d: 2.4, h: TABLE_H, rotY: 0 },
@@ -157,53 +198,110 @@ export class LabScene {
     const R = this.root;
     const hw = ROOM.w / 2, hd = ROOM.d / 2;
     const wallT = 0.15;
+    const DADO_H = 1.14; // 墙裙高度（瓷砖到 1.14m，上面刷漆）
 
-    // 地面：做成厚板而不是 Plane，玩家从任何角度看都不会从边缘穿帮
-    const floor = box(ROOM.w, 0.1, ROOM.d, std(0xd8d8d4, { roughness: 0.95 }), 0, -0.05, 0);
+    // ---------- 材质 ----------
+    const floorMat = new THREE.MeshStandardMaterial({ map: floorTexture(ROOM.w / 2, ROOM.d / 2), roughness: 0.34, metalness: 0.03 });
+    const wallMat = new THREE.MeshStandardMaterial({ map: wallTexture(3, 1), color: 0xfbf8f1, roughness: 0.94 });
+    const trimMat = std(0x2b6a64, { roughness: 0.45, metalness: 0.15 });
+    const skirtMat = std(0x3c464c, { roughness: 0.6 });
+    const frameMat = std(0x33383d, { metalness: 0.45, roughness: 0.5 });
+    const doorMat = std(0x7c5632, { roughness: 0.62 });
+    // ⚠ 金属度不要拉太高：实验室没有环境贴图，metalness 高 + 无 env → 整根管子渲成死黑
+    const steelMat = std(0xb6bec6, { metalness: 0.35, roughness: 0.3 });
+    const darkMat = std(0x252b31, { roughness: 0.7 });
+    const woodLightMat = std(0xc9a878, { roughness: 0.58 });
+    const whitePanelMat = std(0xe6ebee, { roughness: 0.5, metalness: 0.05 });
+    const paneMat = new THREE.MeshBasicMaterial({ map: skyTexture() });
+    const glassSashMat = new THREE.MeshStandardMaterial({ color: 0xa9d8e2, transparent: true, opacity: 0.26, roughness: 0.08, metalness: 0.1, depthWrite: false });
+
+    // ---------- 地面 / 天花板 ----------
+    const floor = box(ROOM.w, 0.1, ROOM.d, floorMat, 0, -0.05, 0);
     floor.name = 'lab-floor';
     floor.castShadow = false;
     R.add(floor);
 
-    // 天花板
-    const ceil = box(ROOM.w, 0.12, ROOM.d, std(0xffffff, { roughness: 0.95 }), 0, ROOM.h + 0.06, 0);
+    // 天花板受不到主方向光直射，只靠环境光会发灰 → 给一点自发光让它读起来是白色吊顶
+    const ceil = box(ROOM.w, 0.12, ROOM.d, std(0xf4f6f7, { roughness: 0.95, emissive: 0x242424 }), 0, ROOM.h + 0.06, 0);
     ceil.castShadow = false;
     R.add(ceil);
 
-    // ---- 四面墙 ----
-    const wallMat = std(0xe8e4dc);
+    // ---------- 四面墙 ----------
     const door = { x: 3.2, w: 1.0, h: 2.1 }; // 门洞：北墙（+z）右侧，1.0m x 2.1m
-    // 南墙（-z）整面
     R.add(box(ROOM.w, ROOM.h, wallT, wallMat, 0, ROOM.h / 2, -hd - wallT / 2));
-    // 北墙（+z）：在门洞处拆成 左段 / 右段 / 门楣 三块，留出真能走过去的洞
-    const leftW = door.x - door.w / 2 - (-hw);
+    const leftW = door.x - door.w / 2 + hw;
     const rightW = hw - (door.x + door.w / 2);
     R.add(box(leftW, ROOM.h, wallT, wallMat, -hw + leftW / 2, ROOM.h / 2, hd + wallT / 2));
     R.add(box(rightW, ROOM.h, wallT, wallMat, door.x + door.w / 2 + rightW / 2, ROOM.h / 2, hd + wallT / 2));
     R.add(box(door.w, ROOM.h - door.h, wallT, wallMat, door.x, door.h + (ROOM.h - door.h) / 2, hd + wallT / 2));
-    // 西墙 / 东墙
     R.add(box(wallT, ROOM.h, ROOM.d + wallT * 2, wallMat, -hw - wallT / 2, ROOM.h / 2, 0));
     R.add(box(wallT, ROOM.h, ROOM.d + wallT * 2, wallMat, hw + wallT / 2, ROOM.h / 2, 0));
 
-    // 门框（深色）+ 门板：门板略微缩进洞里，不与墙面 z-fighting
-    const frameMat = std(0x3a3a3c, { metalness: 0.3, roughness: 0.6 });
+    // ---------- 墙裙（1.14m 瓷砖）+ 腰线 + 踢脚线 ----------
+    const dadoMat = (rx) => new THREE.MeshStandardMaterial({ map: dadoTexture(rx, DADO_H / 0.6), roughness: 0.2, metalness: 0.02 });
+    const addDado = (mat, w, x, z, ry) => {
+      const p = new THREE.Mesh(new THREE.PlaneGeometry(w, DADO_H), mat);
+      p.position.set(x, DADO_H / 2, z);
+      p.rotation.y = ry;
+      p.receiveShadow = true;
+      R.add(p);
+    };
+    addDado(dadoMat(ROOM.w / 0.6), ROOM.w, 0, -hd + 0.005, 0);
+    addDado(dadoMat(leftW / 0.6), leftW, -hw + leftW / 2, hd - 0.005, Math.PI);
+    addDado(dadoMat(rightW / 0.6), rightW, door.x + door.w / 2 + rightW / 2, hd - 0.005, Math.PI);
+    addDado(dadoMat(ROOM.d / 0.6), ROOM.d, -hw + 0.005, 0, Math.PI / 2);
+    addDado(dadoMat(ROOM.d / 0.6), ROOM.d, hw - 0.005, 0, -Math.PI / 2);
+
+    const trimY = DADO_H + 0.015;
+    R.add(box(ROOM.w, 0.05, 0.03, trimMat, 0, trimY, -hd + 0.015));
+    R.add(box(leftW, 0.05, 0.03, trimMat, -hw + leftW / 2, trimY, hd - 0.015));
+    R.add(box(rightW, 0.05, 0.03, trimMat, door.x + door.w / 2 + rightW / 2, trimY, hd - 0.015));
+    R.add(box(0.03, 0.05, ROOM.d, trimMat, -hw + 0.015, trimY, 0));
+    R.add(box(0.03, 0.05, ROOM.d, trimMat, hw - 0.015, trimY, 0));
+    // 踢脚线
+    R.add(box(ROOM.w, 0.09, 0.025, skirtMat, 0, 0.045, -hd + 0.013));
+    R.add(box(leftW, 0.09, 0.025, skirtMat, -hw + leftW / 2, 0.045, hd - 0.013));
+    R.add(box(rightW, 0.09, 0.025, skirtMat, door.x + door.w / 2 + rightW / 2, 0.045, hd - 0.013));
+    R.add(box(0.025, 0.09, ROOM.d, skirtMat, -hw + 0.013, 0.045, 0));
+    R.add(box(0.025, 0.09, ROOM.d, skirtMat, hw - 0.013, 0.045, 0));
+
+    // ---------- 门：门框 + 门板 + 观察窗 + 把手 + 门牌 + 安全出口灯箱 ----------
     const fz = hd + wallT / 2;
     R.add(box(0.08, door.h + 0.08, wallT + 0.06, frameMat, door.x - door.w / 2 - 0.04, (door.h + 0.08) / 2, fz));
     R.add(box(0.08, door.h + 0.08, wallT + 0.06, frameMat, door.x + door.w / 2 + 0.04, (door.h + 0.08) / 2, fz));
     R.add(box(door.w + 0.16, 0.08, wallT + 0.06, frameMat, door.x, door.h + 0.04, fz));
-    const doorPanel = box(door.w - 0.04, door.h - 0.02, 0.04, std(0x6b4a2b, { roughness: 0.7 }), door.x, door.h / 2, fz);
+    const doorPanel = box(door.w - 0.04, door.h - 0.02, 0.04, doorMat, door.x, door.h / 2, fz);
     doorPanel.name = 'lab-door';
     R.add(doorPanel);
+    // 观察窗（黑框 + 玻璃）
+    R.add(box(0.34, 0.46, 0.055, frameMat, door.x, 1.52, fz));
+    const dGlass = box(0.28, 0.4, 0.062, paneMat, door.x, 1.52, fz);
+    dGlass.castShadow = false;
+    R.add(dGlass);
+    // 把手
+    R.add(box(0.16, 0.035, 0.035, steelMat, door.x - 0.34, 1.02, fz - 0.06));
+    R.add(box(0.04, 0.08, 0.05, steelMat, door.x - 0.43, 1.02, fz - 0.035));
+    // 门牌（内侧）
+    const plaque = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.86, 0.215),
+      new THREE.MeshStandardMaterial({ map: plaqueTexture(), roughness: 0.55, metalness: 0.1 })
+    );
+    plaque.position.set(door.x, 2.46, hd - 0.006);
+    plaque.rotation.y = Math.PI;
+    R.add(plaque);
+    // 安全出口灯箱
+    const exitBox = box(0.52, 0.17, 0.06, new THREE.MeshBasicMaterial({ map: exitTexture() }), door.x, 2.82, hd - 0.035);
+    exitBox.castShadow = false;
+    R.add(exitBox);
 
-    // 窗：发光面片（不用真透明，省一次离屏渲染）+ 深色窗框。四面墙各一扇，略突出墙面避免 z-fighting
-    const winMat = new THREE.MeshBasicMaterial({ color: 0xbfd9ff });
+    // ---------- 窗：天空贴图 + 窗框 + 窗台 ----------
     const addWindow = (x, y, z, rotY) => {
       const g = new THREE.Group();
       g.position.set(x, y, z);
       g.rotation.y = rotY;
-      const pane = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 1.3), winMat);
+      const pane = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 1.3), paneMat);
       g.add(pane);
       const fr = 0.06, frD = 0.05;
-      // 四条边框 + 中间十字
       const bars = [
         [1.8 + fr * 2, fr, 0, 1.3 / 2 + fr / 2],
         [1.8 + fr * 2, fr, 0, -1.3 / 2 - fr / 2],
@@ -217,6 +315,10 @@ export class LabScene {
         b.position.set(ox, oy, 0.01);
         g.add(b);
       }
+      const sill = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.04, 0.14), std(0xe9e4d8, { roughness: 0.6 }));
+      sill.position.set(0, -0.67, 0.07);
+      sill.receiveShadow = true;
+      g.add(sill);
       R.add(g);
     };
     addWindow(-2.2, 1.7, -hd + 0.012, 0);          // 南墙
@@ -224,16 +326,166 @@ export class LabScene {
     addWindow(-hw + 0.012, 1.7, -1.5, Math.PI / 2); // 西墙
     addWindow(hw - 0.012, 1.7, -1.5, -Math.PI / 2); // 东墙
 
-    // 实验桌
+    // ---------- 天花板：8 盏嵌入式平板灯（自发光，不额外增加光源数） ----------
+    const lampMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 1.35, roughness: 0.6 });
+    const lampTrim = std(0xb9bfc4, { metalness: 0.3, roughness: 0.5 });
+    for (const lx of [-4.2, -1.4, 1.4, 4.2]) {
+      for (const lz of [-2.0, 2.0]) {
+        const t = box(1.34, 0.03, 0.5, lampTrim, lx, ROOM.h - 0.02, lz);
+        t.castShadow = false;
+        R.add(t);
+        const p = box(1.26, 0.02, 0.42, lampMat, lx, ROOM.h - 0.04, lz);
+        p.castShadow = false;
+        R.add(p);
+      }
+    }
+
+    // ---------- 黑板（南墙）：木框 + 反应方程式 + 粉笔槽 ----------
+    const bb = { x: 0.3, y: 1.64, w: 2.5, h: 1.2, z: -hd + 0.03 };
+    const boardFace = new THREE.Mesh(
+      new THREE.PlaneGeometry(bb.w - 0.1, bb.h - 0.1),
+      new THREE.MeshStandardMaterial({ map: boardTexture(), roughness: 0.86 })
+    );
+    boardFace.position.set(bb.x, bb.y, bb.z);
+    boardFace.receiveShadow = true;
+    R.add(boardFace);
+    const bbFrame = std(0x8a5a30, { roughness: 0.55 });
+    R.add(box(bb.w, 0.06, 0.05, bbFrame, bb.x, bb.y + bb.h / 2, bb.z + 0.006));
+    R.add(box(bb.w, 0.06, 0.05, bbFrame, bb.x, bb.y - bb.h / 2, bb.z + 0.006));
+    R.add(box(0.06, bb.h, 0.05, bbFrame, bb.x - bb.w / 2, bb.y, bb.z + 0.006));
+    R.add(box(0.06, bb.h, 0.05, bbFrame, bb.x + bb.w / 2, bb.y, bb.z + 0.006));
+    // 粉笔槽 + 粉笔 + 板擦
+    R.add(box(bb.w * 0.88, 0.03, 0.09, bbFrame, bb.x, bb.y - bb.h / 2 - 0.045, bb.z + 0.05));
+    R.add(box(0.07, 0.012, 0.012, std(0xf3f1e8), bb.x - 0.6, bb.y - bb.h / 2 - 0.024, bb.z + 0.055));
+    R.add(box(0.05, 0.012, 0.012, std(0xf0d878), bb.x - 0.5, bb.y - bb.h / 2 - 0.024, bb.z + 0.055));
+    R.add(box(0.12, 0.04, 0.05, std(0x2a2f33), bb.x + 0.72, bb.y - bb.h / 2 - 0.02, bb.z + 0.055));
+
+    // ---------- 挂墙图表：元素周期表（南墙）、安全守则（北墙）、实验安排（北墙左） ----------
+    const addPoster = (tex, w, h, x, y, z, ry) => {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.8 }));
+      m.position.set(x, y, z);
+      m.rotation.y = ry;
+      R.add(m);
+    };
+    addPoster(periodicTexture(), 1.56, 0.975, 3.3, 1.78, -hd + 0.012, 0);
+    addPoster(posterTexture(), 0.78, 1.0, 0.6, 1.78, hd - 0.012, Math.PI);
+    addPoster(scheduleTexture(), 0.9, 0.675, -4.45, 1.78, hd - 0.012, Math.PI);
+
+    // ---------- 通风橱（南墙左段） ----------
+    const fhX = -4.2, fhZ = -hd + 0.34;
+    R.add(box(1.5, 0.8, 0.62, woodLightMat, fhX, 0.4, fhZ));                  // 下柜
+    R.add(box(0.42, 0.03, 0.02, steelMat, fhX - 0.36, 0.66, fhZ + 0.32));     // 柜门拉手
+    R.add(box(0.42, 0.03, 0.02, steelMat, fhX + 0.36, 0.66, fhZ + 0.32));
+    R.add(box(1.58, 0.05, 0.68, darkMat, fhX, 0.825, fhZ));                   // 台面
+    R.add(box(1.42, 1.18, 0.02, std(0x1d2328, { roughness: 0.8 }), fhX, 1.44, -hd + 0.12)); // 内胆背板
+    R.add(box(0.05, 1.26, 0.62, whitePanelMat, fhX - 0.725, 1.48, fhZ));      // 侧板
+    R.add(box(0.05, 1.26, 0.62, whitePanelMat, fhX + 0.725, 1.48, fhZ));
+    R.add(box(1.5, 0.14, 0.68, whitePanelMat, fhX, 2.18, fhZ));               // 顶罩
+    const sash = box(1.42, 0.74, 0.015, glassSashMat, fhX, 1.62, fhZ + 0.3);  // 玻璃视窗
+    sash.castShadow = false;
+    R.add(sash);
+    R.add(box(1.42, 0.04, 0.03, steelMat, fhX, 1.25, fhZ + 0.3));             // 视窗拉手
+    const duct = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.92, 20), whitePanelMat);
+    duct.position.set(fhX, 2.71, fhZ - 0.06);
+    duct.castShadow = true;
+    R.add(duct);
+    const flange = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.05, 20), steelMat);
+    flange.position.set(fhX, 2.33, fhZ - 0.06);
+    R.add(flange);
+
+    // ---------- 水槽柜（西墙两张桌子之间） ----------
+    const skX = -hw + 0.3, skZ = -0.6;
+    R.add(box(0.56, 0.8, 1.16, woodLightMat, skX, 0.4, skZ));
+    R.add(box(0.62, 0.05, 1.24, std(0x7f8d93, { roughness: 0.35, metalness: 0.1 }), skX, 0.825, skZ));
+    R.add(box(0.4, 0.02, 0.52, std(0x2e363b, { roughness: 0.5 }), skX + 0.02, 0.855, skZ)); // 水盆
+    const pipe = (r, len, x, y, z, alongX) => {
+      const g = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 14), steelMat);
+      if (alongX) g.rotation.z = Math.PI / 2;
+      g.position.set(x, y, z);
+      g.castShadow = true;
+      R.add(g);
+      return g;
+    };
+    pipe(0.018, 0.3, skX - 0.18, 1.0, skZ, false);
+    pipe(0.015, 0.2, skX - 0.08, 1.15, skZ, true);
+    pipe(0.015, 0.12, skX + 0.02, 1.09, skZ, false);
+    R.add(box(0.05, 0.03, 0.14, steelMat, skX - 0.18, 0.9, skZ)); // 龙头底座
+    // 柜门缝
+    R.add(box(0.012, 0.72, 0.012, darkMat, skX + 0.285, 0.4, skZ));
+
+    // ---------- 试剂架（东墙）：三层木搁板 + 立柱 + 一排试剂瓶（合并成 1 个 mesh） ----------
+    const shelfX = hw - 0.19;
+    const shelfZ0 = 0.25, shelfZ1 = 3.65, shelfLen = shelfZ1 - shelfZ0, shelfZc = (shelfZ0 + shelfZ1) / 2;
+    for (const y of [1.32, 1.72, 2.12]) R.add(box(0.34, 0.035, shelfLen, woodLightMat, shelfX, y, shelfZc));
+    for (const z of [shelfZ0 + 0.04, shelfZc, shelfZ1 - 0.04]) {
+      R.add(box(0.05, 1.04, 0.05, steelMat, shelfX + 0.05, 1.68, z));
+    }
+    const bottleColors = [0x8a5322, 0x5d3a1c, 0xcfe2e8, 0x4f8a6a, 0xcfe2e8, 0x9db8c4, 0x7a4a22, 0xb8ccd6];
+    const bottleParts = [];
+    const shelfTops = [1.32 + 0.0175, 1.72 + 0.0175, 2.12 + 0.0175];
+    let bi = 0;
+    for (let si = 0; si < shelfTops.length; si++) {
+      const y0 = shelfTops[si];
+      for (let z = shelfZ0 + 0.16; z < shelfZ1 - 0.12; z += 0.2) {
+        if (bi % 9 === 5) { bi++; continue; } // 留空位，不要排成货架
+        const col = bottleColors[bi % bottleColors.length];
+        const sc = (bi % 5 === 1) ? 1.25 : 1;
+        const x = shelfX + (bi % 2 ? 0.045 : -0.045);
+        bottleParts.push({ geo: new THREE.CylinderGeometry(0.036 * sc, 0.036 * sc, 0.135 * sc, 12), color: col, matrix: m4(x, y0 + 0.0675 * sc, z) });
+        bottleParts.push({ geo: new THREE.CylinderGeometry(0.017 * sc, 0.026 * sc, 0.05 * sc, 10), color: col, matrix: m4(x, y0 + 0.16 * sc, z) });
+        bottleParts.push({ geo: new THREE.CylinderGeometry(0.021 * sc, 0.021 * sc, 0.02 * sc, 10), color: (bi % 4 === 0) ? 0xd8d2c4 : 0x2b2f33, matrix: m4(x, y0 + 0.195 * sc, z) });
+        bi++;
+      }
+    }
+    const shelfBottles = mergedColored(bottleParts, 'lab-shelf-bottles');
+    if (shelfBottles) R.add(shelfBottles);
+
+    // ---------- 实验凳（岛台两侧各三张，合并成 1 个 mesh） ----------
+    const stoolParts = [];
+    const stoolPos = [[-1.1, -1.0], [0, -1.0], [1.1, -1.0], [-1.1, 1.0], [0, 1.0], [1.1, 1.0]];
+    for (const [sx, sz] of stoolPos) {
+      stoolParts.push({ geo: new THREE.CylinderGeometry(0.17, 0.17, 0.045, 20), color: 0xb98a58, matrix: m4(sx, 0.55, sz) });
+      stoolParts.push({ geo: new THREE.CylinderGeometry(0.026, 0.026, 0.5, 12), color: 0x9aa1a8, matrix: m4(sx, 0.28, sz) });
+      stoolParts.push({ geo: new THREE.CylinderGeometry(0.15, 0.17, 0.03, 16), color: 0x6f767d, matrix: m4(sx, 0.02, sz) });
+      stoolParts.push({ geo: new THREE.TorusGeometry(0.12, 0.011, 6, 18), color: 0x8b9299, matrix: new THREE.Matrix4().makeRotationX(Math.PI / 2).setPosition(sx, 0.22, sz) });
+    }
+    const stools = mergedColored(stoolParts, 'lab-stools');
+    if (stools) R.add(stools);
+
+    // ---------- 岛台两端的洗涤槽 + 水龙头 + 气体考克 ----------
+    for (const sx of [-1.14, 1.14]) {
+      R.add(box(0.36, 0.012, 0.26, std(0x39434a, { roughness: 0.45, metalness: 0.2 }), sx, 0.906, 0));
+      const a = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.3, 12), steelMat);
+      a.position.set(sx, 1.05, -0.34);
+      R.add(a);
+      const b = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.16, 12), steelMat);
+      b.rotation.x = Math.PI / 2;
+      b.position.set(sx, 1.2, -0.26);
+      R.add(b);
+      R.add(box(0.05, 0.05, 0.05, std(0xd9a520, { roughness: 0.5, metalness: 0.4 }), sx, 0.93, 0.38)); // 气体考克
+    }
+
+    // ---------- 灭火器（门边） ----------
+    const ex = 5.15, ez = 4.15;
+    const ext = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.44, 16), std(0xc0392b, { roughness: 0.45, metalness: 0.15 }));
+    ext.position.set(ex, 0.22, ez);
+    ext.castShadow = true;
+    R.add(ext);
+    const extTop = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.05, 0.08, 12), std(0x222528, { roughness: 0.5 }));
+    extTop.position.set(ex, 0.48, ez);
+    R.add(extTop);
+    R.add(box(0.03, 0.24, 0.03, steelMat, ex + 0.09, 0.4, ez));
+
+    // ---------- 实验桌（岛台 / 讲台演示桌 / 沿墙桌） ----------
     this._surfaces.length = 0;
     for (const t of TABLES) {
-      const top = box(t.w, 0.06, t.d, std(0xc9a878, { roughness: 0.6 }), t.x, t.h - 0.03, t.z);
+      const top = box(t.w, 0.06, t.d, woodLightMat, t.x, t.h - 0.03, t.z);
       top.name = t.island ? 'lab-island-top' : 'lab-table-top';
       top.userData.labSurfaceY = t.h;
       R.add(top);
       this._surfaces.push(top); // 搭建工具做射线只打这一组，不用每帧遍历整棵树
       // 桌腿：四角各一根
-      const legMat = std(0x4a4a50, { metalness: 0.7, roughness: 0.4 });
+      const legMat = std(0x5c6168, { metalness: 0.3, roughness: 0.45 });
       const dx = t.w / 2 - 0.08, dz = t.d / 2 - 0.08;
       for (const sx of [-1, 1]) {
         for (const sz of [-1, 1]) {
@@ -351,10 +603,14 @@ export class LabScene {
   /** 桌面上预置几件仪器，让空房间不至于太寡淡 */
   _placePresets() {
     const presets = [
-      ['beaker_250', 0, -0.3], ['flask_conical', 0.5, 0.2], ['test_tube', -0.6, 0.35],
-      ['iron_stand', -1.1, 0], ['alcohol_burner', -0.5, -0.35],
+      // 中央岛台（避开两端 x≈±1.14 的洗涤槽与 z≈-0.34 的水龙头）
+      ['beaker_250', 0, -0.32], ['flask_conical', 0.42, 0.15], ['test_tube', -0.55, 0.3],
+      ['iron_stand', -0.78, -0.05], ['alcohol_burner', -0.45, -0.32], ['graduated_cylinder', 0.85, -0.28],
+      // 讲台演示桌（黑板前）
+      ['flask_round', -0.45, -3.45], ['bunsen_burner', 0.45, -3.45], ['tripod', 0.45, -3.45], ['beaker_100', 0.85, -3.38],
+      // 沿墙实验桌
       ['beaker_100', -ROOM.w / 2 + 0.5, -3.2], ['graduated_cylinder', -ROOM.w / 2 + 0.5, -1.8],
-      ['tripod', ROOM.w / 2 - 0.5, 0.6], ['wire_gauze', ROOM.w / 2 - 0.5, -0.4],
+      ['tripod', ROOM.w / 2 - 0.5, 0.6], ['wire_gauze', ROOM.w / 2 - 0.5, -0.4], ['watch_glass', ROOM.w / 2 - 0.5, 1.1],
     ];
     for (const [name, x, z] of presets) {
       try {

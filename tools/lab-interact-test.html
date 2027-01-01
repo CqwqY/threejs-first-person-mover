@@ -1,0 +1,65 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>lab interact test</title>
+<style>html,body{margin:0;height:100%;background:#05080c;overflow:hidden}canvas{display:block}</style>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { LabScene } from '/src/lab/LabScene.js';
+import { LabInteract } from '/src/lab/LabInteract.js';
+import '/src/lab/ui/lab-ui.css';
+
+const W = 1280, H = 720;
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H);
+renderer.shadowMap.enabled = true;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0f16);
+const camera = new THREE.PerspectiveCamera(56, W / H, 0.03, 60);
+
+window.__harness = { renderer, scene, camera };
+try {
+  const lab = new LabScene({ scene });
+  await lab.build();
+  const toastDir = document.createElement('div');
+  toastDir.id = 'toastlog';
+  toastDir.style.cssText = 'position:fixed;left:12px;top:12px;color:#9fe;font:12px monospace;z-index:9;white-space:pre';
+  document.body.appendChild(toastDir);
+  const interact = new LabInteract({
+    labScene: lab,
+    camera,
+    onToast: (m) => { toastDir.textContent += m + '\n'; },
+    onOpenChem: () => { toastDir.textContent += '[open chem]\n'; },
+  });
+  window.__interact = interact;
+  window.__lab = lab;
+
+  // 站到岛台前，正对酒精灯 (x=-0.45, z=-0.32, 桌面高 0.9)
+  camera.position.set(-0.44, 1.35, 0.55);
+  camera.lookAt(-0.45, 1.0, -0.32);
+  camera.updateMatrixWorld(true);
+
+  interact.setEnabled(true);
+  interact.update(0.016);
+  renderer.render(scene, camera);
+
+  // 按键模拟：F 点燃酒精灯，再更新几帧
+  window.__step = () => {
+    interact.update(0.016);
+    renderer.render(scene, camera);
+  };
+  window.__interactReady = true;
+} catch (e) {
+  window.__interactError = String((e && e.stack) || e);
+}
+</script>
+</body>
+</html>

@@ -46,6 +46,7 @@ import { buildTrackPath, buildTrackCollision } from '../world/TrackViz.js';
 import { SprintGame, sprintBestKey } from '../world/SprintGame.js';
 import { LabScene } from '../lab/LabScene.js';
 import { LabBuildTool } from '../lab/LabBuildTool.js';
+import { LabInteract } from '../lab/LabInteract.js';
 import { LabPanels } from '../lab/ui/index.js';
 import '../lab/ui/lab-ui.css';
 import { bakeTriMesh } from '../world/collision/trimesh.js';
@@ -716,6 +717,7 @@ export class Game {
     // null = 还没进过实验室；进图时懒建，切走地图时销毁
     this._lab = null;
     this._labTool = null;
+    this._labInteract = null;      // 准星交互（F 操作 / G 拾取），与搭建工具互斥
     this._labPanels = null;
     this._labLockedByTool = false; // 搭建工具是否正握着 movementLocked（只清自己加的那层锁）
     this._vehPool = null;
@@ -2583,10 +2585,22 @@ export class Game {
     });
     // 数据面板：化学 / 物理 / 电路三个标签，进实验室时挂上
     this._labPanels = new LabPanels().mount();
-    this._toast('实验室已就绪，按 B 打开搭建工具');
+    // 准星交互（正常第一人称模式）：对准仪器 → 高亮 → F 操作 / G 拾取·放下
+    this._labInteract = new LabInteract({
+      labScene: this._lab,
+      camera: this.camera,
+      onToast: (msg) => this._toast(msg),
+      onOpenChem: () => { if (this._labPanels) this._labPanels.show('chem'); },
+    });
+    this._toast('实验室已就绪：准星对准仪器 F 操作 / G 拾取，按 B 打开搭建工具');
   }
 
   _disposeLab() {
+    // 准星交互先拆：它的 update 会读 this._lab，晚于 labScene.dispose 会拿到空根节点
+    if (this._labInteract) {
+      this._labInteract.dispose();
+      this._labInteract = null;
+    }
     if (this._labTool) {
       this._labTool.dispose();
       this._labTool = null;
@@ -2625,7 +2639,9 @@ export class Game {
     if (this._mapId === 'lab') { this._toast('已经在实验室里了'); return; }
     this._switchMap('lab').then((ok) => {
       if (!ok || !this._labTool) return;
-      this._setLabToolActive(true);
+      // 默认进普通第一人称模式（准星对准仪器 → 高亮 → F 操作 / G 拾取），按 B 才切到搭建模式
+      this._setLabToolActive(false, true);
+      this._toast('实验室已进入：准星对准仪器 F 操作 / G 拾取，按 B 打开搭建工具');
     });
   }
 
@@ -9587,6 +9603,8 @@ export class Game {
   // （三维区域的选项卡不走 F：它是玩家 UI 面板，数字键 1-9 或直接点击触发，见 _updateZoneUI）
   _interactKey() {
     if (this._soul || this._dead) return;
+    // 实验室地图：F 归准星交互（LabInteract），不要落到滑索/大球/载具等校园互动分派
+    if (this._labInteract && this._labInteract.isEnabled()) { this._labInteract.activate(); return; }
     if (this._sprint && this._sprint.active) return; // 400 米冲刺：只准跑步，场景交互一律不响应
     // 扣分已统一走 F 长按（多目标横排/滚轮切换），此处只处理非扣分的场景互动兜底。
     // ⚠ 0) 载具优先（2026-12-12）：电动车停在 (-7,144) 旁 3m 内就有消火栓/监控终端，
@@ -10591,6 +10609,11 @@ export class Game {
           if (lock) { this.localPlayer.movementLocked = true; this._labLockedByTool = true; }
           else if (this._labLockedByTool) { this.localPlayer.movementLocked = false; this._labLockedByTool = false; }
         }
+      }
+      // 准星交互：搭建模式开着时关闭（鼠标是用来放东西的，不是用来瞄准的）
+      if (this._labInteract) {
+        this._labInteract.setEnabled(!(this._labTool && this._labTool.isActive()));
+        this._labInteract.update(dt);
       }
       this._sanitizeLocalState(); // NaN 防线：坐标坏了会让相机 NaN → 整个场景消失
       // 监控：必须在 localPlayer.update 之后接管相机，否则会被它每帧写回玩家眼位（"切换没反应/镜头没变"）
