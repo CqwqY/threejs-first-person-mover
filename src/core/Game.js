@@ -42,6 +42,7 @@ import { initBuildingTool, setBuildAreas } from '../world/BuildingTool.js';
 import { defaultBoundary, normalizeBoundary, boundaryWallSpecs, BOUNDARY_THICKNESS } from '../world/Boundary.js';
 import { defaultTrack, normalizeTrack, gateSpecs, isTrackRunnable, startPose, inGate, nextGateIndex } from '../world/Track.js';
 import { buildTrackPath, buildTrackCollision } from '../world/TrackViz.js';
+import { SprintGame, sprintBestKey } from '../world/SprintGame.js';
 import { bakeTriMesh } from '../world/collision/trimesh.js';
 import { buildArena } from '../world/CombatArena.js';
 import { buildGrappleArena } from '../world/GrappleArena.js';
@@ -669,6 +670,8 @@ export class Game {
     this._race = null;
     this._raceHud = null;
     this._raceHudLast = '';
+    // 400 米冲刺：操场跑道上的跨栏计时赛（见 world/SprintGame.js）；null = 还没建过（首次开局时懒建）
+    this._sprint = null;
     this._vehPool = null;
     // 车速表（骑电动车时才显示）：元素与「上次写进 DOM 的读数」缓存
     this._spdHud = null;
@@ -2274,6 +2277,7 @@ export class Game {
     this._showDeathScreen();
     // 死了就立刻收掉「抓钩无视碰撞」，别让倒地后的这一帧还穿墙
     if (this.localPlayer && this.localPlayer.physics) this.localPlayer.physics.noClip = false;
+    if (this._sprint && this._sprint.active) this._sprint.stop(false); // 冲刺中阵亡 = 弃赛
     this._setChatLock(true); // 名字叫「聊天锁」，实际锁的是移动（physics.controlLock）
     if (this._soul) this._soul = null; // 死亡先收回灵魂，避免相机卡在自由飞行
     if (this._zip) this._exitZipline(true); // 挂在滑索上死掉：先松手（静默），否则复活流程会被挂索状态接管
@@ -2417,6 +2421,7 @@ export class Game {
   }
   // mapId：'' = 主地图；其它 = 命名地图（规则同服务端：小写字母数字/下划线/连字符，≤32）
   async _switchMap(mapId) {
+    if (this._sprint && this._sprint.active) this._sprint.stop(false); // 换地图时收掉冲刺
     const id = String(mapId == null ? '' : mapId).trim().toLowerCase();
     if (id && !/^[a-z0-9_-]{1,32}$/.test(id)) { this._toast('地图 id 不合法'); return false; }
     if (this._mapSwitching) { this._toast('正在切换地图…'); return false; }
@@ -7368,6 +7373,7 @@ export class Game {
   // 运行时自带 scene / camera / 雾 / UI，只借用主站 renderer：进入前存好渲染器状态，退出时原样还原。
   _enterLost() {
     if (this._lost && this._lost.active) return;
+    if (this._sprint && this._sprint.active) this._sprint.stop(false); // 进落失前先收掉冲刺（互斥）
     if (this._combat) { this._toast('对战中不能进入落失校园'); return; }
     if (!this._lost) {
       this._lost = new LostMode({
@@ -7542,6 +7548,32 @@ export class Game {
         c.appendChild(n); c.appendChild(d); c.appendChild(row);
         grid.appendChild(c);
       }
+      // 400 米冲刺：操场跑道上的跨栏计时赛（见 world/SprintGame.js）
+      {
+        const c = document.createElement('div');
+        c.className = 'kui-panel';
+        c.style.cssText = 'padding:14px 16px;text-align:left;';
+        const n = document.createElement('div');
+        n.style.cssText = 'font-weight:700;font-size:15px;';
+        n.textContent = '400 米冲刺';
+        const d = document.createElement('div');
+        d.style.cssText = 'font-size:12px;line-height:1.6;color:var(--kui-ink-soft);margin:5px 0 10px;';
+        d.textContent = '操场 400 米跑道上的跨栏计时赛：W 前进、Shift 冲刺（耗体力）、空格 跨栏。离栏 1~2.6 米起跳算完美，加速 8%；撞栏速度减半。拼最短用时。';
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;';
+        const bGo = document.createElement('button');
+        bGo.type = 'button';
+        bGo.className = 'kui-btn kui-btn--primary';
+        bGo.style.cssText = 'font:inherit;padding:6px 14px;';
+        bGo.textContent = '开始冲刺';
+        bGo.addEventListener('click', () => { el.style.display = 'none'; this._startSprint(); });
+        row.appendChild(bGo);
+        this._sprintBestEl = document.createElement('div');
+        this._sprintBestEl.style.cssText = 'font-size:11px;color:var(--kui-ink-mute);';
+        row.appendChild(this._sprintBestEl);
+        c.appendChild(n); c.appendChild(d); c.appendChild(row);
+        grid.appendChild(c);
+      }
       wrap.appendChild(grid);
 
       el.appendChild(wrap);
@@ -7557,6 +7589,18 @@ export class Game {
       this._raceHeroState.textContent = isTrackRunnable(t)
         ? ('当前赛道：' + n + ' 个门 · ' + t.laps + ' 圈' + (best ? ' · 你的最好成绩 ' + (best / 1000).toFixed(2) + ' 秒' : ''))
         : '还没有赛道 —— 先去「编辑器 → 赛道」画一条（至少 2 个门）';
+    }
+    if (this._sprintBestEl) {
+      // 直接读存档（不依赖 _sprint 实例：首次打开面板时它还没懒建）
+      let best = null;
+      try {
+        const raw = localStorage.getItem(sprintBestKey(this._profile));
+        const v = raw ? JSON.parse(raw) : null;
+        if (v && Number.isFinite(v.time)) best = v;
+      } catch (e) { best = null; }
+      this._sprintBestEl.textContent = best
+        ? ('最好成绩 ' + best.time.toFixed(2) + ' 秒 · 完美 ' + (best.perfects || 0))
+        : '还没有成绩，来跑第一局';
     }
     this._modePicker.style.display = 'flex';
   }
@@ -7681,6 +7725,33 @@ export class Game {
     }
     this._raceHud.style.display = on ? 'block' : 'none';
     if (!on) this._raceHudLast = '';
+  }
+
+  // ---------- 400 米冲刺（操场跑道跨栏计时赛）----------
+  // 玩法在 world/SprintGame.js；这里只做：懒建、开局互斥检查、退出清理。
+  _sprintGame() {
+    if (!this._sprint) {
+      this._sprint = new SprintGame({
+        game: this,
+        scene: this.scene,
+        onFinish: () => { /* 结算文案已由 SprintGame._finish 弹出 */ },
+      });
+    }
+    return this._sprint;
+  }
+
+  _startSprint() {
+    if (this._combat) { this._toast('对战中开不了冲刺'); return; }
+    if (this._lost && this._lost.active) return;
+    if (this._race) this._exitRace(null);
+    if (this.localState.ride) this._dismountVehicle();
+    if (this._dead || this._soul) { this._toast('现在不能开赛'); return; }
+    this._sprintGame().start();
+  }
+
+  _stopSprint(finished) {
+    if (!this._sprint || !this._sprint.active) return null;
+    return this._sprint.stop(finished);
   }
 
   // ---------- 车速表（骑电动车时才显示）----------
@@ -10214,6 +10285,7 @@ export class Game {
       // 电动车：摆放车体、钉住后座、刷新上下车提示（必须在玩家更新之后）
       this._updateVehicle(dt);
       this._updateRace(); // 校园狂飙：按顺序过门计圈（不在对战中才跑）
+      if (this._sprint && this._sprint.active) this._sprint.update(dt); // 400 米冲刺：体力/跨栏/完赛判定
       this._updatePickups(dt);
       // 投篮：球场内按住跳键蓄力（减慢下落）/ 松手出手 + 判定条游标
       if (this.basketball) this.basketball.update(dt);
