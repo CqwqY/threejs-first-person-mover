@@ -501,6 +501,185 @@ export function ensureTheme() {
       gap: 6px;
     }
 
+    /* =====================================================================
+       地平线风（Horizon-style）菜单层 —— 2026-01-01
+       用于：ESC/设置类全屏菜单、玩法选择、落失校园菜单。
+       特征：夜间校门图做底（带暗角与冷色叠层）、无描边大圆角卡片、
+             左侧细亮条代替边框、按钮无边框只用底色与字重区分、悬停亮起。
+       命名统一 hz- 前缀，不与 Kenney 的 kui- 混用：要换回卡通风只改菜单的 className。
+       ===================================================================== */
+    .hz-screen {
+      position: fixed; inset: 0; z-index: 9600;
+      display: none; flex-direction: column; overflow: auto;
+      font-family: var(--kui-font); color: #eef4fb;
+      background:
+        linear-gradient(180deg, rgba(6,12,22,.72) 0%, rgba(6,12,22,.55) 40%, rgba(6,12,22,.86) 100%),
+        radial-gradient(ellipse at 50% 30%, rgba(0,0,0,0) 30%, rgba(0,0,0,.55) 100%),
+        url('/loading-bg.jpg') center 40% / cover no-repeat;
+      background-color: #060c16;
+      -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px);
+    }
+    .hz-screen.is-open { display: flex; }
+    /* 入场：整屏淡入 + 内容上浮 */
+    .hz-screen.is-open > .hz-wrap { animation: hzRise .32s cubic-bezier(.2,.8,.2,1) both; }
+    @keyframes hzRise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+
+    .hz-wrap {
+      flex: 1 1 auto; width: 100%; max-width: 980px; margin: 0 auto; box-sizing: border-box;
+      padding: calc(env(safe-area-inset-top, 0px) + 22px) 20px calc(env(safe-area-inset-bottom, 0px) + 26px);
+      display: flex; flex-direction: column; gap: 14px;
+    }
+    .hz-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+    .hz-title {
+      font: 700 26px/1.15 var(--kui-font); letter-spacing: .02em; color: #f4f8fd;
+      text-shadow: 0 2px 10px rgba(0,0,0,.6);
+    }
+    .hz-title small {
+      display: block; margin-top: 4px; font: 500 12px/1.4 var(--kui-font);
+      color: #a9bccf; text-shadow: none; letter-spacing: 0;
+    }
+    .hz-kicker {
+      font: 700 11px/1 var(--kui-font-num); letter-spacing: .22em; text-transform: uppercase;
+      color: #8fc7ff; margin-bottom: 8px;
+    }
+
+    /* 卡片：无边框、大圆角、半透明深底（不用左侧亮条区分层级，靠底色深浅与标题字重） */
+    .hz-card {
+      position: relative; box-sizing: border-box;
+      background: linear-gradient(180deg, rgba(20,30,44,.78), rgba(12,19,30,.78));
+      border-radius: 14px; padding: 16px 18px;
+      box-shadow: 0 10px 30px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.06);
+      border: 0; overflow: hidden;
+    }
+    .hz-card.is-hero { padding: 20px 22px; }
+    /* 带图卡片：图铺在卡片上半部（绝对定位），文字区在下方压着图底边，形成「图在上、文在下」的层叠 */
+    .hz-card--img { padding: 0; display: flex; flex-direction: column; }
+    .hz-card--img .hz-card__img {
+      position: absolute; left: 0; right: 0; top: 0; height: 46%;
+      width: 100%; object-fit: cover; display: block; pointer-events: none;
+      transform: scale(1.02);
+      transition: transform .5s cubic-bezier(.2,.8,.2,1), filter .3s ease;
+      filter: saturate(.92);
+      -webkit-mask-image: linear-gradient(180deg, #000 55%, transparent 100%);
+      mask-image: linear-gradient(180deg, #000 55%, transparent 100%);
+      z-index: 0;
+    }
+    .hz-card--img .hz-card__body { position: relative; z-index: 1; display: flex; flex-direction: column; }
+    .hz-card--img h3, .hz-card--img p, .hz-card--img .hz-row, .hz-card--img .hz-sub { position: relative; z-index: 1; }
+    /* 文字区从图底边开始：图占卡片高度 46%，文字区用 padding-top 让出这块（padding 百分比同样按宽度算，
+       所以不用百分比，直接按图高给固定值；小卡图高约 150px、窄屏更矮） */
+    .hz-card--img > h3, .hz-card--img > p, .hz-card--img > .hz-row, .hz-card--img > .hz-sub { padding-left: 18px; padding-right: 18px; }
+    .hz-card--img > h3 { padding-top: 150px; }
+    .hz-card--img > .hz-row { padding-bottom: 16px; }
+    @media (max-height: 520px) {
+      .hz-card--img > h3 { padding-top: 96px; } .hz-card--img .hz-card__img { height: 40%; }
+      .hz-card--img.is-hero { min-height: 0; }
+      .hz-card--img.is-hero .hz-card__body { width: 100%; background: linear-gradient(180deg, rgba(10,17,28,.92) 0%, rgba(10,17,28,.82) 100%); padding: 14px 16px 16px; }
+      .hz-card--img.is-hero .hz-card__img { opacity: .55; }
+    }
+    .hz-card--img.is-hero { min-height: 208px; }
+    .hz-card--img.is-hero .hz-card__img { height: 100%; opacity: 1; -webkit-mask-image: none; mask-image: none; }
+    .hz-card--img.is-hero .hz-card__body {
+      padding: 20px 22px 22px; width: 62%;
+      background: linear-gradient(90deg, rgba(10,17,28,.96) 0%, rgba(10,17,28,.9) 70%, rgba(10,17,28,0) 100%);
+    }
+    /* 悬停：卡片抬升 + 图放大提亮 */
+    .hz-card--img:hover { transform: translateY(-3px); box-shadow: 0 18px 44px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.10); }
+    .hz-card--img:hover .hz-card__img { transform: scale(1.07); filter: saturate(1.08) brightness(1.08); }
+    .hz-card--img { transition: transform .22s cubic-bezier(.2,.8,.2,1), box-shadow .22s ease; will-change: transform; }
+    .hz-card--img.is-danger:hover { box-shadow: 0 18px 44px rgba(120,20,20,.45), inset 0 1px 0 rgba(255,255,255,.10); }
+    /* 入场：逐卡错峰上浮（--hz-i 由 JS 按 DOM 顺序写入） */
+    .hz-screen.is-open .hz-card--img { animation: hzCardIn .5s cubic-bezier(.2,.8,.2,1) both; animation-delay: calc(var(--hz-i, 0) * 60ms + 60ms); }
+    @keyframes hzCardIn { from { opacity: 0; transform: translateY(22px) scale(.985); } to { opacity: 1; transform: none; } }
+    .hz-screen.is-open .hz-card--img .hz-card__img { animation: hzImgIn .7s cubic-bezier(.2,.8,.2,1) both; animation-delay: calc(var(--hz-i, 0) * 60ms + 60ms); }
+    @keyframes hzImgIn { from { opacity: 0; transform: scale(1.12); } to { opacity: 1; transform: scale(1.02); } }
+    /* 主按钮流光 */
+    .hz-btn--primary, .hz-btn--gold { position: relative; overflow: hidden; }
+    .hz-btn--primary::after, .hz-btn--gold::after {
+      content: ''; position: absolute; top: 0; bottom: 0; left: -60%; width: 40%;
+      background: linear-gradient(100deg, rgba(255,255,255,0) 0%, rgba(255,255,255,.55) 50%, rgba(255,255,255,0) 100%);
+      transform: skewX(-18deg); animation: hzShine 2.8s ease-in-out infinite; pointer-events: none;
+    }
+    @keyframes hzShine { 0%, 60% { left: -60%; } 100% { left: 130%; } }
+    /* 减少动效偏好：全部关掉，只保留基本过渡 */
+    @media (prefers-reduced-motion: reduce) {
+      .hz-screen.is-open > .hz-wrap, .hz-screen.is-open .hz-card--img, .hz-screen.is-open .hz-card--img .hz-card__img { animation: none; }
+      .hz-btn--primary::after, .hz-btn--gold::after { display: none; }
+      .hz-card--img, .hz-card--img .hz-card__img { transition: none; }
+    }
+    .hz-card h3 {
+      margin: 0 0 4px; font: 700 18px/1.25 var(--kui-font); color: #f4f8fd;
+    }
+    .hz-card p { margin: 0 0 10px; font: 400 13px/1.6 var(--kui-font); color: #b9c9d9; }
+    .hz-card .hz-meta {
+      display: inline-block; margin-left: 8px; vertical-align: middle;
+      font: 700 10px/1 var(--kui-font-num); letter-spacing: .16em; text-transform: uppercase;
+      padding: 4px 8px; border-radius: 999px; color: #0b1522; background: #8fc7ff;
+    }
+    .hz-card.is-hero .hz-meta { background: #ffd36b; }
+
+    /* 无边框按钮：只用底色/字重区分；主按钮亮色实底，次按钮透明描边靠 hover 亮起 */
+    .hz-btn {
+      appearance: none; -webkit-appearance: none;
+      box-sizing: border-box; border: 0; outline: 0;
+      min-height: 38px; padding: 0 20px; border-radius: 999px;
+      font: 700 13px/1 var(--kui-font); letter-spacing: .02em;
+      color: #eef4fb; background: rgba(255,255,255,.08);
+      cursor: pointer; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+      transition: background .14s ease, transform .08s ease, box-shadow .14s ease, color .14s ease;
+    }
+    .hz-btn:hover { background: rgba(255,255,255,.16); box-shadow: 0 0 0 1px rgba(255,255,255,.22) inset; }
+    .hz-btn:active { transform: translateY(1px); background: rgba(255,255,255,.22); }
+    .hz-btn--primary { color: #0b1522; background: #8fc7ff; box-shadow: 0 8px 22px rgba(95,180,255,.35); }
+    .hz-btn--primary:hover { background: #a9d4ff; box-shadow: 0 10px 26px rgba(95,180,255,.5); }
+    .hz-btn--gold { color: #1a1206; background: #ffd36b; box-shadow: 0 8px 22px rgba(255,211,107,.3); }
+    .hz-btn--gold:hover { background: #ffe09a; }
+    .hz-btn--danger { color: #fff; background: rgba(217,83,79,.78); }
+    .hz-btn--danger:hover { background: rgba(232,96,92,.9); }
+    .hz-btn--ghost { background: transparent; color: #b9c9d9; }
+    .hz-btn--ghost:hover { color: #fff; background: rgba(255,255,255,.08); }
+    .hz-btn[disabled], .hz-btn.is-disabled { opacity: .45; cursor: not-allowed; filter: saturate(.4); }
+    .hz-btn.is-cool { opacity: .6; }
+    .hz-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .hz-row--end { justify-content: flex-end; }
+    .hz-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+
+    /* 落失校园菜单的分区/说明文字 */
+    .hz-sub { font: 500 12px/1.6 var(--kui-font); color: #9fb3c6; }
+    .hz-divider { height: 1px; margin: 6px 0; background: linear-gradient(90deg, rgba(255,255,255,.18), rgba(255,255,255,0)); border: 0; }
+
+    /* 居中弹窗变体（设置面板）：root 自己控制 display:flex，不走 .is-open；
+       内容是一张卡片而不是整页滚动列表 */
+    .hz-screen--modal .gx-card { width: min(560px, 100%); max-height: calc(var(--app-vh, 100vh) - 32px); overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 16px 20px; }
+    .hz-screen--modal .kui-title { font-size: 20px; letter-spacing: .04em; color: #f4f8fd; }
+    .hz-screen--modal .gx-sec__title { color: #dfe9f3; }
+    .hz-screen--modal .gx-lbl, .hz-screen--modal .gx-toggle, .hz-screen--modal .gx-val { color: #dfe9f3; }
+    .hz-screen--modal .gx-toggle { color: #c5d3e0; }
+    .hz-screen--modal .kui-row > b { color: #8fc7ff; }
+    .hz-screen--modal input[type=range] { accent-color: #8fc7ff; }
+    .hz-screen--modal select {
+      background: rgba(255,255,255,.08); color: #eef4fb; border: 0; border-radius: 10px;
+      padding: 4px 8px; font-family: var(--kui-font);
+    }
+    .hz-screen--modal select option { background: #101a28; color: #eef4fb; }
+    .hz-screen--modal .gx-layout { border-top: 1px solid rgba(255,255,255,.12) !important; }
+    .hz-screen--modal .gx-layout > div:last-child { color: #9fb3c6 !important; }
+    /* 窄屏（手机横屏 390px 高）：卡片占满，内边距收紧，能多露两行设置 */
+    @media (max-height: 520px) {
+      .hz-screen--modal { padding: 8px !important; }
+      .hz-screen--modal .gx-card { max-height: calc(var(--app-vh, 100vh) - 16px); padding: 12px 14px 12px 18px; }
+      .hz-screen--modal .gx-sec { padding: 8px 10px !important; margin-bottom: 8px !important; }
+      .hz-screen--modal .gx-field { margin: 5px 0 !important; }
+      .hz-screen--modal .kui-title { font-size: 17px; }
+      .hz-title { font-size: 20px; }
+      .hz-title small { font-size: 11px; }
+      .hz-card { padding: 12px 14px 12px 18px; }
+      .hz-card h3 { font-size: 16px; }
+      .hz-card p { font-size: 12px; margin-bottom: 8px; }
+      .hz-wrap { gap: 10px; }
+      .hz-btn { min-height: 34px; padding: 0 16px; }
+    }
+
     /* ---- 准星 ----
        用 CSS 画而不是贴图：素材是纯黑 PNG，在紫柱子/岩浆/夜景里基本看不见；
        这里每条线都带 1px 深色描边，任何背景上都读得出来。

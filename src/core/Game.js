@@ -461,6 +461,16 @@ export class Game {
       .then(() => { this._rescanLod(); this._shadersCompiled = false; return this._precompileShaders(); })   // 预编译材质变体，灭掉首帧重编译冻结（在加载屏期间执行）
       .then(() => { this._collectFishPonds(); })   // GLB 加载完 → 登记钓鱼池
       .then(() => { if (this._tpParam && this._placed) this._teleportLocal(+this._tpParam[1], 0, +this._tpParam[2]); })  // 调试直达（场景晚于 welcome 到达时补传）
+      // 直达 ?map=<id>：默认出生点 (2,144) 是主地图的，在教室这类小边界地图里一定落在界外，
+      // 会被 clampToBoundary 夹到边界角上 —— 表现为「出生在教室外边」。
+      // 场景就绪后传送到边界中心（与 _switchMap 同一口径）。
+      .then(() => {
+        if (!this._mapId || !this.boundary) return;
+        if (this._tpParam) return; // 调试传送优先
+        const b = this.boundary;
+        this._teleportLocal((b.minX + b.maxX) / 2, 0, (b.minZ + b.maxZ) / 2);
+        this._spawn = { x: this.localState.x, y: 0, z: this.localState.z, yaw: this.localState.yaw }; // 重生也用这里
+      })
       .then(() => { if (this.mapIndex && this.mapIndex.invalidateBake) this.mapIndex.invalidateBake(); }) // GLB 异步加载完 → 重烘焙俯瞰图（只一次）
       .catch((e) => { console.warn('[Game] 场景优化失败（保持原样）:', e); });
 
@@ -1283,6 +1293,7 @@ export class Game {
       if (document.pointerLockElement !== this.renderer.domElement) return;
       // 扣分已改为 F 长按（见 _beginFineCharge），左键不再扣分 —— 避免"想攻击却先扣了分"。
       // 抱着课桌时左键砸人（优先于枪/踢道具）
+      if (this._sprint && this._sprint.active) return; // 400 米冲刺：左键所有攻击/踢道具分支一律不响应
       if (this.toys && this.toys.smash()) return;
       if (this._gatlingOn) { this._gatlingHeld = true; return; }
       if (this._ctrlOn) { this._fireCtrlGun(); return; }
@@ -3308,6 +3319,7 @@ export class Game {
   }
 
   _toggleVehicle() {
+    if (this._sprint && this._sprint.active) { this._toast('冲刺中不能上车'); return; }
     if (this.localState.ride) { this._dismountVehicle(); return; }
     if (!this._nearVehicle()) return;
     const seats = this._vehicleSeats();
@@ -3537,6 +3549,7 @@ export class Game {
       e.preventDefault();
       e.stopPropagation();
       if (this._isBuildActive()) { this._buildTool.place(); return; } // 建造模式：攻击键=放置
+      if (this._sprint && this._sprint.active) return; // 400 米冲刺：手机攻击键不响应
       // 开了加特林就改成按住持续扫射（松手停火）
       if (this._gatlingOn) { this._gatlingHeld = true; return; }
       if (this._ctrlOn) { this._fireCtrlGun(); return; }
@@ -4509,6 +4522,7 @@ export class Game {
   _primaryAttack() {
     if (this._isBuildActive()) { this._buildTool.place(); return; } // 建造模式：左键=放置
     if (this._soul) return; // 灵魂出窍时肉身不可攻击
+    if (this._sprint && this._sprint.active) return; // 400 米冲刺：只准跑步，不准开火
     if (this._combat) { this._combatAttack(); return; }
     this._attackBoss();
   }
@@ -5599,6 +5613,7 @@ export class Game {
   }
 
   _toggleGatling() {
+    if (this._sprint && this._sprint.active) { this._toast('冲刺中不能使用加特林'); return; }
     this._gatlingOn = !this._gatlingOn;
     this._gatlingHeld = false;
     this._updateGatlingUI();
@@ -6877,6 +6892,7 @@ export class Game {
 
   // 背包「使用」：指定槽位则先装备到该槽，再触发效果（与技能槽同源）。
   _useItem(item, slotIndex) {
+    if (this._sprint && this._sprint.active) { this._toast('冲刺中不能使用道具'); return; }
     if (slotIndex != null && slotIndex >= 0) this._setSlot(slotIndex, item);
     const eff = this._effectForItem(item);
     eff.run();
@@ -7252,7 +7268,9 @@ export class Game {
     const size = this.localPlayer.physics.sizeScale;
     local.model.position.set(s.x, s.y - Config.PLAYER_HEIGHT * size, s.z);
     setModelScale(local.model, size);
-    setHeldItem(local.model, s.wep || '', s.hold || '');
+    // 400 米冲刺：空手跑（只改显示，不动 s.wep / s.hold，退出冲刺自动恢复）
+    const sprinting = !!(this._sprint && this._sprint.active);
+    setHeldItem(local.model, sprinting ? '' : (s.wep || ''), sprinting ? '' : (s.hold || ''));
 
     local.model.rotation.set(0, s.yaw, 0); // 模型朝向 = 车头（自由视角只转相机，不转车）
     // 行走动画由主循环里的 tickPlayerModels(dt) 统一驱动（按帧间位移算速度），这里不再单独 update
@@ -7424,98 +7442,96 @@ export class Game {
   _showModePicker() {
     if (!this._modePicker) {
       const el = document.createElement('div');
-      el.style.cssText =
-        'position:fixed;inset:0;z-index:9600;display:none;flex-direction:column;overflow:auto;' +
-        'background:rgba(8,14,24,.82);font-family:var(--kui-font);color:var(--kui-paper);';
+      el.className = 'hz-screen';
       const wrap = document.createElement('div');
-      wrap.style.cssText =
-        'flex:1 1 auto;width:100%;max-width:940px;margin:0 auto;box-sizing:border-box;' +
-        'padding:calc(env(safe-area-inset-top, 0px) + 20px) 18px 30px;';
+      wrap.className = 'hz-wrap';
 
       const head = document.createElement('div');
-      head.style.cssText = 'display:flex;align-items:baseline;justify-content:space-between;margin-bottom:14px;';
+      head.className = 'hz-head';
       const title = document.createElement('div');
-      title.className = 'kui-title';
-      title.style.cssText = 'font-size:20px;';
-      title.textContent = '选择玩法';
+      title.className = 'hz-title';
+      title.innerHTML = '选择玩法<small>挑一个想玩的，其它模式之间互斥，随时可以回来换</small>';
       const back = document.createElement('button');
       back.type = 'button';
-      back.className = 'kui-btn kui-btn--grey';
-      back.style.cssText = 'font:inherit;padding:5px 14px;';
+      back.className = 'hz-btn hz-btn--ghost';
       back.textContent = '返回';
-      back.addEventListener('click', () => { el.style.display = 'none'; });
+      back.addEventListener('click', () => { el.classList.remove('is-open'); });
       head.appendChild(title);
       head.appendChild(back);
       wrap.appendChild(head);
 
-      // ---- 主推大卡：校园狂飙（赛道来自编辑器「赛道」模式，见 world/Track.js）----
+      // ---- 主推大卡：落失校园（单机第一人称肉鸽刷怪，见 src/lost/LostMode.js）----
       const hero = document.createElement('div');
-      hero.className = 'kui-panel';
-      // ⚠ 别用 border 做「主推」高亮：.kui-panel 的底色来自 border-image 的 fill，
-      //   写 border 会连 border-image 一起顶掉 → 整张卡片变透明（踩过）。
-      //   要描边就加在 box-shadow 上（不占边框）。
-      hero.style.cssText = 'padding:18px 20px;text-align:left;'
-        + 'box-shadow:0 0 0 3px color-mix(in srgb, var(--kui-blue) 78%, transparent);';
+      hero.className = 'hz-card is-hero hz-card--img is-danger';
+      const heroImg = document.createElement('img');
+      heroImg.className = 'hz-card__img';
+      heroImg.alt = '';
+      heroImg.decoding = 'async';
+      heroImg.src = '/modes/lost.jpg';
+      hero.appendChild(heroImg);
+      const heroBody = document.createElement('div');
+      heroBody.className = 'hz-card__body';
       const heroTop = document.createElement('div');
-      heroTop.style.cssText = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;';
-      const heroName = document.createElement('div');
-      heroName.style.cssText = 'font-weight:700;font-size:19px;';
-      heroName.textContent = COMBAT_MODES.circuit.name;
-      const heroTag = document.createElement('div');
-      heroTag.style.cssText = 'font-size:11px;padding:2px 9px;border-radius:999px;'
-        + 'background:color-mix(in srgb, var(--kui-blue) 45%, transparent);';
+      heroTop.className = 'hz-row';
+      const heroName = document.createElement('h3');
+      heroName.textContent = '落失校园';
+      const heroTag = document.createElement('span');
+      heroTag.className = 'hz-meta';
       heroTag.textContent = '主推玩法';
       heroTop.appendChild(heroName);
       heroTop.appendChild(heroTag);
-      hero.appendChild(heroTop);
-      const heroDesc = document.createElement('div');
-      heroDesc.style.cssText = 'font-size:12.5px;line-height:1.65;color:var(--kui-ink-soft);margin:7px 0 10px;';
-      heroDesc.textContent = COMBAT_MODES.circuit.tip + '。赛道在「编辑器 → 赛道」里画，也可以用编辑器自制地图。';
-      hero.appendChild(heroDesc);
+      const heroDesc = document.createElement('p');
+      heroDesc.textContent = '雾锁校园的第一人称肉鸽刷怪：挑一块失落地块，用雾光粉笔枪清六波怪，升级三选一，最后打倒 Boss「广播怪」。单机即开，也支持联机。';
       const heroState = document.createElement('div');
-      heroState.style.cssText = 'font-size:12px;margin-bottom:12px;';
-      hero.appendChild(heroState);
+      heroState.className = 'hz-sub';
+      heroState.style.marginBottom = '12px';
       const heroGo = document.createElement('button');
       heroGo.type = 'button';
-      heroGo.className = 'kui-btn kui-btn--primary';
-      heroGo.style.cssText = 'font:inherit;padding:9px 22px;';
-      heroGo.textContent = '开始狂飙';
-      heroGo.addEventListener('click', () => { el.style.display = 'none'; this._startRace(); });
-      hero.appendChild(heroGo);
+      heroGo.className = 'hz-btn hz-btn--primary';
+      heroGo.textContent = '进入落失校园';
+      heroGo.addEventListener('click', () => { el.classList.remove('is-open'); this._enterLost(); });
+      heroBody.appendChild(heroTop);
+      heroBody.appendChild(heroDesc);
+      heroBody.appendChild(heroState);
+      heroBody.appendChild(heroGo);
+      hero.appendChild(heroBody);
       wrap.appendChild(hero);
+      this._lostHeroState = heroState; // 每次打开时刷新「最好记录」那行文案
 
       // ---- 更多玩法（次要）----
       const moreTitle = document.createElement('div');
-      moreTitle.style.cssText = 'font-size:13px;margin:18px 0 9px;';
+      moreTitle.className = 'hz-kicker';
+      moreTitle.style.marginTop = '8px';
       moreTitle.textContent = '更多玩法';
       wrap.appendChild(moreTitle);
 
       const grid = document.createElement('div');
-      grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;';
+      grid.className = 'hz-grid';
       const mkCard = (mode) => {
         const c = document.createElement('div');
-        c.className = 'kui-panel';
-        c.style.cssText = 'padding:14px 16px;text-align:left;';
-        const n = document.createElement('div');
-        n.style.cssText = 'font-weight:700;font-size:15px;';
+        c.className = 'hz-card hz-card--img';
+        const img = document.createElement('img');
+        img.className = 'hz-card__img';
+        img.alt = '';
+        img.decoding = 'async';
+        img.src = '/modes/' + mode + '.jpg';
+        c.appendChild(img);
+        const n = document.createElement('h3');
         n.textContent = COMBAT_MODES[mode].name;
-        const d = document.createElement('div');
-        d.style.cssText = 'font-size:12px;line-height:1.6;color:var(--kui-ink-soft);margin:5px 0 10px;';
+        const d = document.createElement('p');
         d.textContent = COMBAT_MODES[mode].tip;
         const row = document.createElement('div');
-        row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+        row.className = 'hz-row';
         const bTrain = document.createElement('button');
         bTrain.type = 'button';
-        bTrain.className = 'kui-btn kui-btn--grey';
-        bTrain.style.cssText = 'font:inherit;padding:6px 14px;';
+        bTrain.className = 'hz-btn';
         bTrain.textContent = '训练场';
-        bTrain.addEventListener('click', () => { el.style.display = 'none'; this._startTraining(mode); });
+        bTrain.addEventListener('click', () => { el.classList.remove('is-open'); this._startTraining(mode); });
         const bMatch = document.createElement('button');
         bMatch.type = 'button';
-        bMatch.className = 'kui-btn kui-btn--primary';
-        bMatch.style.cssText = 'font:inherit;padding:6px 14px;';
+        bMatch.className = 'hz-btn hz-btn--primary';
         bMatch.textContent = '玩家匹配';
-        bMatch.addEventListener('click', () => { el.style.display = 'none'; this._startMatch(mode); });
+        bMatch.addEventListener('click', () => { el.classList.remove('is-open'); this._startMatch(mode); });
         row.appendChild(bTrain);
         row.appendChild(bMatch);
         c.appendChild(n);
@@ -7525,51 +7541,58 @@ export class Game {
       };
       grid.appendChild(mkCard('meteor'));
       grid.appendChild(mkCard('grapple'));
-      // 落失校园：单机第一人称肉鸽刷怪（独立场景 + KUI 界面，见 src/lost/LostMode.js），不占联机房间
+      // 校园狂飙（从主推位降为普通卡）：赛道来自编辑器「赛道」模式，见 world/Track.js
       {
         const c = document.createElement('div');
-        c.className = 'kui-panel';
-        c.style.cssText = 'padding:14px 16px;text-align:left;';
-        const n = document.createElement('div');
-        n.style.cssText = 'font-weight:700;font-size:15px;';
-        n.textContent = '落失校园';
-        const d = document.createElement('div');
-        d.style.cssText = 'font-size:12px;line-height:1.6;color:var(--kui-ink-soft);margin:5px 0 10px;';
-        d.textContent = '雾锁校园的第一人称肉鸽刷怪：挑一块失落地块，用雾光粉笔枪清六波怪，升级三选一，最后打倒 Boss「广播怪」。单机即开。';
+        c.className = 'hz-card hz-card--img';
+        const img = document.createElement('img');
+        img.className = 'hz-card__img';
+        img.alt = '';
+        img.decoding = 'async';
+        img.src = '/modes/circuit.jpg';
+        c.appendChild(img);
+        const n = document.createElement('h3');
+        n.textContent = COMBAT_MODES.circuit.name;
+        const d = document.createElement('p');
+        d.textContent = COMBAT_MODES.circuit.tip + '。赛道在「编辑器 → 赛道」里画，也可以用编辑器自制地图。';
         const row = document.createElement('div');
-        row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+        row.className = 'hz-row';
         const bGo = document.createElement('button');
         bGo.type = 'button';
-        bGo.className = 'kui-btn kui-btn--primary';
-        bGo.style.cssText = 'font:inherit;padding:6px 14px;';
-        bGo.textContent = '进入落失校园';
-        bGo.addEventListener('click', () => { el.style.display = 'none'; this._enterLost(); });
+        bGo.className = 'hz-btn hz-btn--gold';
+        bGo.textContent = '开始狂飙';
+        bGo.addEventListener('click', () => { el.classList.remove('is-open'); this._startRace(); });
         row.appendChild(bGo);
+        this._raceCardState = document.createElement('div');
+        this._raceCardState.className = 'hz-sub';
+        row.appendChild(this._raceCardState);
         c.appendChild(n); c.appendChild(d); c.appendChild(row);
         grid.appendChild(c);
       }
       // 400 米冲刺：操场跑道上的跨栏计时赛（见 world/SprintGame.js）
       {
         const c = document.createElement('div');
-        c.className = 'kui-panel';
-        c.style.cssText = 'padding:14px 16px;text-align:left;';
-        const n = document.createElement('div');
-        n.style.cssText = 'font-weight:700;font-size:15px;';
+        c.className = 'hz-card hz-card--img';
+        const img = document.createElement('img');
+        img.className = 'hz-card__img';
+        img.alt = '';
+        img.decoding = 'async';
+        img.src = '/modes/sprint.jpg';
+        c.appendChild(img);
+        const n = document.createElement('h3');
         n.textContent = '400 米冲刺';
-        const d = document.createElement('div');
-        d.style.cssText = 'font-size:12px;line-height:1.6;color:var(--kui-ink-soft);margin:5px 0 10px;';
-        d.textContent = '操场 400 米跑道上的跨栏计时赛：W 前进、Shift 冲刺（耗体力）、空格 跨栏。离栏 1~2.6 米起跳算完美，加速 8%；撞栏速度减半。拼最短用时。';
+        const d = document.createElement('p');
+        d.textContent = '操场 400 米跑道上的跨栏计时赛：W 前进、Shift 冲刺（耗体力）、空格 跨栏。离栏 1~2.6 米起跳算完美，加速 8%；撞栏速度减半。冲刺中不能开火、用技能或上车，出跑道会被拉回。拼最短用时。';
         const row = document.createElement('div');
-        row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;';
+        row.className = 'hz-row';
         const bGo = document.createElement('button');
         bGo.type = 'button';
-        bGo.className = 'kui-btn kui-btn--primary';
-        bGo.style.cssText = 'font:inherit;padding:6px 14px;';
+        bGo.className = 'hz-btn hz-btn--primary';
         bGo.textContent = '开始冲刺';
-        bGo.addEventListener('click', () => { el.style.display = 'none'; this._startSprint(); });
+        bGo.addEventListener('click', () => { el.classList.remove('is-open'); this._startSprint(); });
         row.appendChild(bGo);
         this._sprintBestEl = document.createElement('div');
-        this._sprintBestEl.style.cssText = 'font-size:11px;color:var(--kui-ink-mute);';
+        this._sprintBestEl.className = 'hz-sub';
         row.appendChild(this._sprintBestEl);
         c.appendChild(n); c.appendChild(d); c.appendChild(row);
         grid.appendChild(c);
@@ -7579,15 +7602,36 @@ export class Game {
       el.appendChild(wrap);
       document.body.appendChild(el);
       this._modePicker = el;
-      this._raceHeroState = heroState; // 每次打开时刷新「赛道状态」那行文案
     }
-    // 赛道状态：门数 / 圈数 / 个人最好成绩；没赛道就明确让他去编辑器画
-    if (this._raceHeroState) {
+    // 主推位：落失校园的本机最好成绩（没有就引导进第一局）
+    if (this._lostHeroState) {
+      // 成绩按「用户 + 地块 + 模式」分开存（LostMode._bestKey），这里扫前缀取最深波次做汇总
+      let txt = '还没有记录，来打第一局';
+      try {
+        const user = (this._profile && (this._profile.username || this._profile.nickname)) || 'guest';
+        const prefix = 'fp_lost_best__' + user + '__';
+        let best = null;
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (!k || k.indexOf(prefix) !== 0) continue;
+          const v = JSON.parse(localStorage.getItem(k) || 'null');
+          if (!v || typeof v !== 'object') continue;
+          if (!best || (Number(v.wave) || 0) > (Number(best.wave) || 0)) best = v;
+        }
+        if (best && (best.wave || best.kills)) {
+          txt = '最好记录：' + (best.win ? '已通关 · ' : '') + '打到第 ' + (best.wave || 0) + ' 波 · 击杀 ' + (best.kills || 0)
+            + (best.endless ? ' · 无尽 ' + best.endless + ' 波' : '');
+        }
+      } catch (e) { /* 读不到就显示引导文案 */ }
+      this._lostHeroState.textContent = txt;
+    }
+    // 校园狂飙小卡：门数 / 圈数 / 个人最好成绩；没赛道就明确让他去编辑器画
+    if (this._raceCardState) {
       const t = this.track;
       const n = (t && Array.isArray(t.checkpoints)) ? t.checkpoints.length : 0;
       const best = this._raceBest();
-      this._raceHeroState.textContent = isTrackRunnable(t)
-        ? ('当前赛道：' + n + ' 个门 · ' + t.laps + ' 圈' + (best ? ' · 你的最好成绩 ' + (best / 1000).toFixed(2) + ' 秒' : ''))
+      this._raceCardState.textContent = isTrackRunnable(t)
+        ? ('当前赛道：' + n + ' 个门 · ' + t.laps + ' 圈' + (best ? ' · 最好 ' + (best / 1000).toFixed(2) + ' 秒' : ''))
         : '还没有赛道 —— 先去「编辑器 → 赛道」画一条（至少 2 个门）';
     }
     if (this._sprintBestEl) {
@@ -7602,7 +7646,12 @@ export class Game {
         ? ('最好成绩 ' + best.time.toFixed(2) + ' 秒 · 完美 ' + (best.perfects || 0))
         : '还没有成绩，来跑第一局';
     }
-    this._modePicker.style.display = 'flex';
+    // 入场动效：逐卡错峰上浮（关掉再开要重放，所以先移除 is-open 之外的动效类再按帧加回）
+    {
+      const cards = this._modePicker.querySelectorAll('.hz-card');
+      cards.forEach((c, i) => { c.style.setProperty('--hz-i', String(i)); });
+    }
+    this._modePicker.classList.add('is-open');
   }
 
   // ---------- 校园狂飙（赛道竞速）----------
@@ -7746,12 +7795,19 @@ export class Game {
     if (this._race) this._exitRace(null);
     if (this.localState.ride) this._dismountVehicle();
     if (this._dead || this._soul) { this._toast('现在不能开赛'); return; }
+    // 开赛清场：收掉手持武器/固定炮台/建造模式，冲刺期间只保留跑步三键（W / Shift / 空格）
+    if (this._gatlingOn) this._toggleGatling();
+    this._ctrlOn = false; this._ctrl = null;
+    if (this._isBuildActive() && this._buildTool) this._buildTool.setActive(false);
     this._sprintGame().start();
+    this._updateSkillBarVisibility();
   }
 
   _stopSprint(finished) {
     if (!this._sprint || !this._sprint.active) return null;
-    return this._sprint.stop(finished);
+    const r = this._sprint.stop(finished);
+    this._updateSkillBarVisibility();
+    return r;
   }
 
   // ---------- 车速表（骑电动车时才显示）----------
@@ -7950,7 +8006,7 @@ export class Game {
   // —— 这些场景里技能栏无意义或已被别的操控顶替
   _updateSkillBarVisibility() {
     if (!this.skillSlots || typeof this.skillSlots.setVisible !== 'function') return;
-    this.skillSlots.setVisible(!this._combat && !this._soul && !this._isBuildActive() && !this.localState.ride && !this._isClassroomMap());
+    this.skillSlots.setVisible(!this._combat && !this._soul && !this._isBuildActive() && !this.localState.ride && !this._isClassroomMap() && !(this._sprint && this._sprint.active));
     // 显隐翻转后位置可能要变（攻击键显示/隐藏会改变技能键的挂靠对象）
     this._relayoutSkillBtn();
   }
@@ -9278,6 +9334,7 @@ export class Game {
   // （三维区域的选项卡不走 F：它是玩家 UI 面板，数字键 1-9 或直接点击触发，见 _updateZoneUI）
   _interactKey() {
     if (this._soul || this._dead) return;
+    if (this._sprint && this._sprint.active) return; // 400 米冲刺：只准跑步，场景交互一律不响应
     // 扣分已统一走 F 长按（多目标横排/滚轮切换），此处只处理非扣分的场景互动兜底。
     // ⚠ 0) 载具优先（2026-12-12）：电动车停在 (-7,144) 旁 3m 内就有消火栓/监控终端，
     //   旧版 toys.interact() 先 return → F 永远被玩具抢走、轮不到第 7 步上车。

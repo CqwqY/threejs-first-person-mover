@@ -9,102 +9,113 @@
 //       - 体力条 = 决策层。冲刺消耗、普通跑恢复；见栏前要决定"冲刺抢时间"还是"留体力保完美"
 //   · 反馈即时且可见：完美时屏幕下方弹「完美」+ 速度线粒子；HUD 实时显示速度与体力
 //
-// 跑道坐标：模型「运动场-400m跑道.glb」在场景里的变换 = 中心 (35.38, -0.88, -51.53)、rotY=1.571(约90度)、scale 1。
-// 模型空间 x 半长 87.78 / z 半宽 45.56（实测包围盒）。跑线按标准 400m 跑道形状（两直道 + 两半圆）在模型空间构造，
-// 再经「绕 Y 轴转 rotY + 平移中心」映射到世界。周长自检在 computeTrackGeometry() 末尾，偏差 >3% 打 warn（不阻断）。
+// 跑道坐标：直接在世界坐标里建模（不再经模型空间旋转），参数来自运行时对「跑道」材质三角形的实测扫描
+// （_pwtest/_track_probe2.mjs）。世界坐标实测：
+//   · 两条直道沿 z 轴：西直道 x∈[-10.1,-1.1]，东直道 x∈[71.9,80.9]，跑道带宽 9m
+//   · 跑道中心 x=31.1，弯道圆心 z=-16.0（北）/ -71.2（南），直道半长 L=27.6
+//   · 直道段：西 x∈[-20.3, -7.8]、东 x∈[70.1, 82.5]，z∈[-71.2, -16.0]
+//   · 弯道：外沿 R=51.4、内沿 R=38.9、道次带中径 R=45.2
+//   · 跑道面世界高度 y≈0.32（模型 y=0.292 + 面高 0.03）
+//   ⇒ 周长 = 4L + 2πR ≈ 394m（接近标准 400m；跑满一圈即可）
+// ⚠ 2026-01-01 重算：之前按 id=157「运动场-400m跑道.glb」扫的几何（cx=35.38/R=40.9/L=42）对错了模型 ——
+//   线上真正显示的跑道是 id=226「playground400.glb」（y=+0.29，157 那份 y=-0.88 压在地面下面看不见）。
+//   两份模型中心差 4m、R 差 4m、直道差 14m，所以直道看着还行、一进弯道就偏。现在全部按 226 的白线实测值直建。
 import * as THREE from 'three';
 import { Config } from '../config.js';
 
 const TAU = Math.PI * 2;
 
-// 模型在场景里的变换（实测 editorMapData id=157）
+// 跑道在场景里的实测参数（世界坐标）
 export const TRACK = {
-  cx: 35.38, cz: -51.53,
-  rotY: Math.PI / 2,
+  cx: 31.115,           // 跑道中心 x（两条直道的中线，白线实测）
+  cz: -43.6,            // 跑道中心 z = (zcN + zcS) / 2
+  R: 45.18,             // 跑线半径 = 道次带中径（内沿 38.94 / 外沿 51.42）
+  L: 27.58,             // 直道半长：北弯道圆心 z=-16.02 到南弯道圆心 z=-71.18 的一半
+  // 线上场景 id=226 的模型原点 y=0.2919，跑道面在模型空间 y≈0.03 ⇒ 世界 y≈0.32。
+  // 栏架/起终点线/判定高度都叠加这个偏移，否则栏架悬空或埋进跑道。
+  groundY: 0.32,
 };
+TRACK.zcS = TRACK.cz - TRACK.L;   // 南弯道圆心 z（-71.18）
+TRACK.zcN = TRACK.cz + TRACK.L;   // 北弯道圆心 z（-16.02）
 
-// 由模型包围盒推跑线尺寸：直道沿模型 x 轴，两端半圆在 x=+/-L，半径 R。
 export function computeTrackGeometry() {
-  const halfLen = 87.78;
-  const halfWid = 45.56;
-  // 先按 400m 周长约束反解 R（4L + 2πR = 400 且 L = halfLen - R）：
-  //   4(halfLen - R) + 2πR = 400  =>  R = (400 - 4·halfLen) / (2π - 4)
-  const R = (400 - 4 * halfLen) / (TAU - 4);
-  const L = halfLen - R;
+  const R = TRACK.R;
+  const L = TRACK.L;
   const perimeter = 4 * L + TAU * R;
-  if (typeof console !== 'undefined') {
-    const err = Math.abs(perimeter - 400) / 400;
-    if (err > 0.03) console.warn('[SprintGame] 跑道周长 ' + perimeter.toFixed(1) + 'm，偏离 400m ' + (err * 100).toFixed(1) + '%');
-  }
   return { R, L, perimeter };
 }
 export const trackGeom = computeTrackGeometry();
 
 // 沿跑道的点 => 世界坐标。s = 弧长（米，起跑线 s=0）。返回 { x, y, z, dx, dz }（切线 = 行进方向）。
+// 行进方向：从西直道南端出发向北 → 北弯道（逆时针）→ 东直道向南 → 南弯道 → 回到起点。
+//   西直道：x = cx - R，z 从 zcS 增到 zcN
+//   北弯道：圆心 (cx, zcN)，从角度 π（西）转到 0（东），x = cx + R·cos a，z = zcN + R·sin a，a 从 π 到 0
+//   东直道：x = cx + R，z 从 zcN 减到 zcS
+//   南弯道：圆心 (cx, zcS)，从角度 0（东）转到 π（西），z = zcS - R·sin a
 export function trackPoint(s) {
   const { R, L, perimeter: P } = trackGeom;
+  const cx = TRACK.cx, zcS = TRACK.zcS, zcN = TRACK.zcN;
   let u = s % P;
   if (u < 0) u += P;
-  let x, z, dx, dz;
   const arc = Math.PI * R;
+  let x, z, dx, dz;
   if (u < 2 * L) {
-    x = -L + u; z = -R; dx = 1; dz = 0;
+    // 西直道：向北
+    x = cx - R; z = zcS + u; dx = 0; dz = 1;
   } else if (u < 2 * L + arc) {
-    const a = (u - 2 * L) / R;
-    x = L + R * Math.sin(a);
-    z = -R * Math.cos(a);
-    dx = Math.cos(a); dz = Math.sin(a);
+    // 北弯道：a 从 π 减到 0
+    const a = Math.PI - (u - 2 * L) / R;
+    x = cx + R * Math.cos(a); z = zcN + R * Math.sin(a);
+    dx = Math.sin(a); dz = -Math.cos(a);
   } else if (u < 4 * L + arc) {
-    x = L - (u - 2 * L - arc); z = R; dx = -1; dz = 0;
+    // 东直道：向南
+    x = cx + R; z = zcN - (u - 2 * L - arc); dx = 0; dz = -1;
   } else {
+    // 南弯道：a 从 0 增到 π
     const a = (u - 4 * L - arc) / R;
-    x = -L - R * Math.sin(a);
-    z = R * Math.cos(a);
-    dx = -Math.cos(a); dz = -Math.sin(a);
+    x = cx - R * Math.cos(a); z = zcS - R * Math.sin(a);
+    dx = Math.sin(a); dz = -Math.cos(a);
   }
-  // 绕 Y 轴转 rotY(+90度: x'=z, z'=-x)，再平移中心
-  return { x: TRACK.cx + z, y: 0, z: TRACK.cz - x, dx: dz, dz: -dx };
+  return { x, y: TRACK.groundY, z, dx, dz };
 }
 
 // 世界坐标 => 跑道弧长 s（最近点投影）。直道线性投影，弯道极角。
 export function trackProject(worldX, worldZ) {
   const { R, L, perimeter: P } = trackGeom;
-  const lx = TRACK.cz - worldZ;
-  const lz = worldX - TRACK.cx;
+  const cx = TRACK.cx, zcS = TRACK.zcS, zcN = TRACK.zcN;
   let best = Infinity;
   let bestS = 0;
-  // 直道 1：z=-R，x∈[-L,L]
+  const arc = Math.PI * R;
+  // 西直道：x = cx - R，z∈[zcS, zcN]
   {
-    const x = Math.max(-L, Math.min(L, lx));
-    const d = Math.hypot(lx - x, lz + R);
-    if (d < best) { best = d; bestS = x + L; }
+    const z = Math.max(zcS, Math.min(zcN, worldZ));
+    const d = Math.hypot(worldX - (cx - R), worldZ - z);
+    if (d < best) { best = d; bestS = z - zcS; }
   }
-  // 弯道 1：圆心 (L,0)，从南端 (L,-R) 起算角度
+  // 北弯道：圆心 (cx, zcN)，角度 a = atan2(z - zcN, x - cx)，从 π 到 0
   {
-    const vx = lx - L;
-    let a = Math.atan2(lz, vx) + Math.PI / 2;
+    const vx = worldX - cx, vz = worldZ - zcN;
+    let a = Math.atan2(vz, vx);
     while (a < 0) a += TAU;
-    while (a > Math.PI) a -= TAU;
-    if (a >= 0 && a <= Math.PI) {
-      const d = Math.abs(Math.hypot(vx, lz) - R);
-      if (d < best) { best = d; bestS = 2 * L + a * R; }
+    if (a <= Math.PI) {
+      const d = Math.abs(Math.hypot(vx, vz) - R);
+      if (d < best) { best = d; bestS = 2 * L + (Math.PI - a) * R; }
     }
   }
-  // 直道 2：z=+R，x 从 +L 到 -L
+  // 东直道：x = cx + R，z 从 zcN 到 zcS
   {
-    const x = Math.max(-L, Math.min(L, lx));
-    const d = Math.hypot(lx - x, lz - R);
-    if (d < best) { best = d; bestS = 2 * L + Math.PI * R + (L - x); }
+    const z = Math.max(zcS, Math.min(zcN, worldZ));
+    const d = Math.hypot(worldX - (cx + R), worldZ - z);
+    if (d < best) { best = d; bestS = 2 * L + arc + (zcN - z); }
   }
-  // 弯道 2：圆心 (-L,0)，从北端 (-L,+R) 起算角度
+  // 南弯道：圆心 (cx, zcS)，角度 a = atan2(zcS - z, x - cx)，从 0 到 π
   {
-    const vx = lx + L;
-    let a = Math.atan2(lz, vx) - Math.PI / 2;
+    const vx = worldX - cx, vz = zcS - worldZ;
+    let a = Math.atan2(vz, vx);
     while (a < 0) a += TAU;
-    while (a > Math.PI) a -= TAU;
-    if (a >= 0 && a <= Math.PI) {
-      const d = Math.abs(Math.hypot(vx, lz) - R);
-      if (d < best) { best = d; bestS = 4 * L + Math.PI * R + a * R; }
+    if (a <= Math.PI) {
+      const d = Math.abs(Math.hypot(vx, vz) - R);
+      if (d < best) { best = d; bestS = 4 * L + arc + a * R; }
     }
   }
   return bestS;
@@ -132,6 +143,7 @@ export const SPRINT = {
   PERFECT_MAX: 2.6,
   JUMP_V: 7.0,              // 跨栏起跳初速（米/秒）
   LANE_HALF_W: 1.2,         // 跑线半宽（米）：出界就减速
+  LANE_HARD: 6.2,           // 硬边界：离跑线超过这个距离直接拉回（道次带半宽 6.24，留 0.04 余量）
   OFFTRACK_MUL: 0.6,        // 出界速度倍率
   GHOST_ALPHA: 0.45,
 };
@@ -175,7 +187,7 @@ export class SprintGame {
       const h = new THREE.Group();
       h.name = 'hurdle-' + i;
       // 横梁朝向：垂直于行进方向 => 绕 Y 轴转，使盒子的 x 轴对齐横向 (dz, -dx)
-      h.position.set(p.x, 0, p.z);
+      h.position.set(p.x, p.y, p.z);
       h.rotation.y = Math.atan2(p.dz, -p.dx) + Math.PI / 2;
       const bar = new THREE.Mesh(barGeo, topMat);
       bar.position.y = 0.95;
@@ -195,13 +207,13 @@ export class SprintGame {
     const endMat = new THREE.MeshBasicMaterial({ color: 0xd9534f });
     const s0 = trackPoint(0);
     const start = new THREE.Mesh(lineGeo, startMat);
-    start.position.set(s0.x, 0.02, s0.z);
+    start.position.set(s0.x, s0.y + 0.02, s0.z);
     start.rotation.y = Math.atan2(s0.dx, s0.dz);
     this.group.add(start);
-    this.finishS = SPRINT.HURDLE_FIRST + (SPRINT.HURDLE_COUNT - 1) * SPRINT.HURDLE_SPACING + 30;
+    this.finishS = trackGeom.perimeter - 2;   // 终点 = 起跑线前 2m（跑满一圈）
     const sN = trackPoint(this.finishS);
     const end = new THREE.Mesh(lineGeo, endMat);
-    end.position.set(sN.x, 0.02, sN.z);
+    end.position.set(sN.x, sN.y + 0.02, sN.z);
     end.rotation.y = Math.atan2(sN.dx, sN.dz);
     this.group.add(end);
     this.group.visible = false; // 没开局时全隐藏
@@ -215,10 +227,14 @@ export class SprintGame {
     const sp = trackPoint(0);
     st.x = sp.x;
     st.z = sp.z;
-    st.y = g._feetToTop(0);
+    st.y = g._feetToTop(TRACK.groundY);
     st.yaw = Math.atan2(-sp.dx, -sp.dz);
     st.pitch = 0;
     g.localPlayer.physics.velocity.set(0, 0, 0);
+    // 视角：进模式切第三人称追尾（看得见自己跨栏），退出时还原
+    this._prevThird = !!g.thirdPerson;
+    g.thirdPerson = true;
+    g.playerManager.setLocalVisible(true);
     g.localPlayer.physics.speedMult = SPRINT.BASE_SPEED / (Config.MOVE_SPEED * g.localPlayer.physics._modeFactor());
     this.state = {
       t: 0,                       // 已用时间（秒）
@@ -258,8 +274,15 @@ export class SprintGame {
       result.isNewBest = !prev || result.time < prev.time;
       if (result.isNewBest) this._saveBest(result);
     }
-    if (this.game && this.game.localPlayer) {
-      this.game.localPlayer.physics.speedMult = 1;
+    const g = this.game;
+    if (g && g.localPlayer) {
+      g.localPlayer.physics.speedMult = 1;
+      g.localPlayer.physics.speedMode = 'walk';
+    }
+    if (g && this._prevThird !== undefined) {
+      g.thirdPerson = this._prevThird;
+      if (g.playerManager) g.playerManager.setLocalVisible(this._prevThird);
+      this._prevThird = undefined;
     }
     this.state = null;
     return result;
@@ -312,6 +335,14 @@ export class SprintGame {
     if (s.hitSlow > 0) { v *= SPRINT.HIT_SLOW_MUL; s.hitSlow -= dt; }
     const off = this._offTrack(st.x, st.z, proj);
     if (off > SPRINT.LANE_HALF_W) v *= SPRINT.OFFTRACK_MUL;
+    // 硬边界：离跑线超过 LANE_HARD（跑道带宽的一半）就把人拉回跑线，不允许跑进内场/看台
+    if (off > SPRINT.LANE_HARD) {
+      const p = trackPoint(proj);
+      const k = (off - SPRINT.LANE_HARD) / off;
+      st.x += (p.x - st.x) * k;
+      st.z += (p.z - st.z) * k;
+      if (!s._offWarned || s.t - s._offWarned > 1.5) { s._offWarned = s.t; this._toast('出跑道了 · 回到跑线'); }
+    }
     const mul = v / (Config.MOVE_SPEED * phys._modeFactor());
     // 冲刺期间 speedMult 由本模块独占：别处（技能 buff / 拾取加速）写它会被下一帧覆盖，
     // 那是预期行为（小游戏里速度只由体力/跨栏决定），但不能静默 —— 检测到外部改动就广播一次。
@@ -343,7 +374,7 @@ export class SprintGame {
   _judgeHurdles() {
     const s = this.state;
     const st = this.game.localState;
-    const groundY = this.game._feetToTop(0);
+    const groundY = this.game._feetToTop(TRACK.groundY);
     // 先记录「最近一次在地面的弧长」：起跳距离 = 栏架位置 - 离地那一刻的弧长。
     // 不消费跳跃输入（consumeJump 归 PlayerPhysics 所有，这里偷走会导致按跳没反应），只观察 onGround。
     if (st.onGround) s.lastGroundS = s.s;

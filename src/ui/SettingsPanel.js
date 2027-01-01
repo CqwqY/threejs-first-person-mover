@@ -272,10 +272,10 @@ export function createSettingsPanel(binds, opts = {}) {
   }
 
   const root = document.createElement('div');
-  root.className = 'gx-win' + (modal ? ' gx-win--modal' : '') + ' hidden';
+  root.className = 'gx-win' + (modal ? ' gx-win--modal hz-screen hz-screen--modal' : '') + ' hidden';
   root.style.cssText = modal
     ? 'position:fixed;inset:0;z-index:9999;display:none;box-sizing:border-box;' +
-      'background:rgba(11,21,34,.5);align-items:center;justify-content:center;padding:16px;'
+      'align-items:center;justify-content:center;padding:16px;'
     : 'position:fixed;z-index:9999;display:none;' +
       'right:calc(env(safe-area-inset-right, 0px) + 12px);' +
       'top:calc(env(safe-area-inset-top, 0px) + 56px);' +
@@ -285,7 +285,7 @@ export function createSettingsPanel(binds, opts = {}) {
 
   // 卡片：modal 时自己滚动（遮罩只负责居中，内容再长也不会顶出屏幕）
   const card = document.createElement('div');
-  card.className = 'kui-panel gx-card';
+  card.className = modal ? 'hz-card gx-card' : 'kui-panel gx-card';
   if (modal) {
     card.style.cssText =
       'width:min(560px, 100%);max-height:calc(var(--app-vh, 100vh) - 32px);' +
@@ -298,7 +298,8 @@ export function createSettingsPanel(binds, opts = {}) {
   head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;';
   head.innerHTML =
     '<b class="kui-title"></b>' +
-    '<button class="gx-win-close kui-iconbtn" type="button">&times;</button>';
+    '<button class="gx-win-close ' + (modal ? 'hz-btn' : 'kui-iconbtn') + '" type="button"' +
+    (modal ? ' style="min-height:32px;padding:0 14px;"' : '') + '>&times;</button>';
   head.querySelector('.kui-title').textContent = title;
   card.appendChild(head);
 
@@ -356,9 +357,10 @@ export function createSettingsPanel(binds, opts = {}) {
         select.appendChild(opt);
       }
       select.value = String(draft[f.id]);
-      select.style.cssText =
-        'width:100%;background:var(--kui-paper);color:var(--kui-ink);' +
-        'border:2px solid var(--kui-blue-dark);border-radius:10px;padding:3px 6px;font-family:var(--kui-font);';
+      select.style.cssText = modal
+        ? 'width:100%;background:rgba(255,255,255,.08);color:#eef4fb;border:0;border-radius:10px;padding:4px 8px;font-family:var(--kui-font);'
+        : 'width:100%;background:var(--kui-paper);color:var(--kui-ink);' +
+          'border:2px solid var(--kui-blue-dark);border-radius:10px;padding:3px 6px;font-family:var(--kui-font);';
       select.addEventListener('change', () => {
         // ⚠ 必须用 Number()，不能用 parseFloat()：
         //   parseFloat('2行竖列') = 2（吃掉前导数字）→ 存成数字 2，字符串比较全失效
@@ -391,7 +393,7 @@ export function createSettingsPanel(binds, opts = {}) {
     } else if (f.kind === 'action') {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'kui-btn kui-btn--grey';
+      btn.className = modal ? 'hz-btn' : 'kui-btn kui-btn--grey';
       btn.style.cssText = 'width:100%;margin-top:2px;font:inherit;';
       btn.textContent = f.label;
       btn.addEventListener('click', () => {
@@ -418,9 +420,10 @@ export function createSettingsPanel(binds, opts = {}) {
     if (!gf.length) continue;
     const sec = document.createElement('div');
     sec.className = 'gx-sec';
-    sec.style.cssText =
-      'background:rgba(255,255,255,.07);border:1px solid var(--kui-blue-soft);' +
-      'border-radius:var(--kui-r-md);padding:10px 12px;margin-bottom:12px;';
+    sec.style.cssText = modal
+      ? 'background:rgba(255,255,255,.05);border:0;border-radius:12px;padding:10px 14px;margin-bottom:12px;'
+      : 'background:rgba(255,255,255,.07);border:1px solid var(--kui-blue-soft);' +
+        'border-radius:var(--kui-r-md);padding:10px 12px;margin-bottom:12px;';
     const h = document.createElement('div');
     h.className = 'gx-sec__title';
     h.style.cssText = 'font-weight:700;font-size:13px;color:var(--kui-ink);margin:0 0 8px;';
@@ -449,7 +452,7 @@ export function createSettingsPanel(binds, opts = {}) {
 
   const applyBtn = document.createElement('button');
   applyBtn.type = 'button';
-  applyBtn.className = 'kui-btn kui-btn--primary';
+  applyBtn.className = modal ? 'hz-btn hz-btn--primary' : 'kui-btn kui-btn--primary';
   applyBtn.style.cssText = 'flex:1 1 auto;min-width:0;font:inherit;' + (liveApply ? 'display:none;' : '');
   applyBtn.textContent = '应用设置';
   applyBtn.addEventListener('click', () => {
@@ -463,7 +466,7 @@ export function createSettingsPanel(binds, opts = {}) {
 
   const reset = document.createElement('button');
   reset.type = 'button';
-  reset.className = 'kui-btn kui-btn--grey';
+  reset.className = modal ? 'hz-btn' : 'kui-btn kui-btn--grey';
   reset.style.cssText = 'flex:1 1 auto;min-width:0;font:inherit;';
   reset.textContent = '恢复默认';
   reset.addEventListener('click', () => {
@@ -506,7 +509,7 @@ export function createSettingsPanel(binds, opts = {}) {
   const mkLayoutBtn = (text, cls) => {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'kui-btn ' + cls;
+    b.className = modal ? ('hz-btn' + (cls === 'kui-btn--primary' ? ' hz-btn--primary' : '')) : ('kui-btn ' + cls);
     b.style.cssText = 'flex:1 1 auto;min-width:84px;font:inherit;';
     b.textContent = text;
     actionsEl.appendChild(b);

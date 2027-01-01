@@ -540,6 +540,125 @@ const CSS_TEXT = `
   #lost-ui .lv-refreshbtn:disabled{opacity:.45;cursor:default;}
   #lost-ui .lv-endrow{display:flex;gap:8px;justify-content:center;margin-top:12px;flex-wrap:wrap;}
   #lost-ui .lv-endnote{font-size:12px;color:var(--kui-ink-soft);text-align:center;margin-top:6px;line-height:1.6;}
+
+  /* =====================================================================
+     地平线风覆盖层（2027-01-01）：夜间校门图底 + 无边框卡片/按钮 + 左侧细亮条。
+     主菜单 / 联机 / 暂停 / 设置 / 加载 / 准备 / 结算 全部走这一套；
+     DOM 仍是 kui-panel / kui-btn / kui-tab，只靠 #lost-ui 前缀盖样式，显隐逻辑不动。
+     ===================================================================== */
+  #lost-ui .lv-menu,
+  #lost-ui .lv-pause,
+  #lost-ui .lv-set,
+  #lost-ui .lv-load{
+    background:
+      linear-gradient(180deg, rgba(6,12,22,.78) 0%, rgba(6,12,22,.6) 45%, rgba(6,12,22,.9) 100%),
+      radial-gradient(ellipse at 50% 28%, rgba(0,0,0,0) 25%, rgba(0,0,0,.6) 100%),
+      url('/loading-bg.jpg') center 40% / cover no-repeat;
+    background-color:#060c16;
+    color:#eef4fb;
+  }
+  /* 四宫格主菜单：铺满。⚠ 只改 padding，别碰 background —— 上面的底图简写要原样生效 */
+  #lost-ui .lv-layer.lv-show.lv-menuhome{padding:12px;}
+  #lost-ui .lv-fullmenu{gap:12px;}
+  #lost-ui .lv-menuhome .lv-cell{
+    position:relative;border:0;border-radius:14px;padding:10px 14px;overflow:auto;
+    background:linear-gradient(180deg, rgba(16,26,40,.6), rgba(10,17,28,.66));
+    box-shadow:0 10px 30px rgba(0,0,0,.3), inset 0 1px 0 rgba(255,255,255,.06);
+    color:#eef4fb;backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);
+  }
+  #lost-ui .lv-menuhome .lv-celltitle{
+    color:#f4f8fd;letter-spacing:.12em;font-size:14px;border-bottom:1px solid rgba(255,255,255,.1);
+  }
+  #lost-ui .lv-menuhome .kui-tag{background:#8fc7ff;color:#0b1522;border:0;font-weight:800;}
+  /* 页签（地图 / 难度）：无边框胶囊，选中亮色实底 */
+  #lost-ui .lv-menuhome .kui-tabs{background:rgba(255,255,255,.06);border:0;border-radius:999px;padding:3px;}
+  #lost-ui .lv-menuhome .kui-tab{
+    border:0;border-radius:999px;background:transparent;color:#b9c9d9;
+    font:700 12px/1.2 var(--kui-font);min-height:30px;padding:0 12px;
+  }
+  #lost-ui .lv-menuhome .kui-tab:hover{background:rgba(255,255,255,.1);color:#fff;}
+  #lost-ui .lv-menuhome .kui-tab.is-active{background:#8fc7ff;color:#0b1522;}
+  /* 说明块 */
+  #lost-ui .lv-menuhome .lv-zoneinfo,
+  #lost-ui .lv-zoneinfo{
+    background:rgba(255,255,255,.05);border:0;border-radius:10px;color:#c5d3e0;
+  }
+  #lost-ui .lv-zname{color:#f4f8fd;}
+  #lost-ui .lv-zsub,#lost-ui .lv-zmeta{color:#9fb3c6;}
+  #lost-ui .lv-zblurb,#lost-ui .lv-help,#lost-ui .lv-soft{color:#b9c9d9;}
+  #lost-ui .lv-help{border-top:1px solid rgba(255,255,255,.1);}
+  #lost-ui .lv-help b{color:#f4f8fd;}
+  #lost-ui .lv-zbest b{color:#8fc7ff;}
+  /* 按钮：全部换成无边框胶囊 */
+  #lost-ui .kui-btn,
+  #lost-ui .lv-row .kui-btn,
+  #lost-ui .lv-cell--start .kui-btn,
+  #lost-ui .lv-cell--start .lv-row .kui-btn{
+    border:0;border-image:none;outline:0;border-radius:999px;
+    background:rgba(255,255,255,.1);color:#eef4fb;
+    box-shadow:none;text-shadow:none;font:700 13px/1 var(--kui-font);letter-spacing:.02em;
+    min-height:36px;padding:0 18px;
+    transition:background .14s ease, transform .08s ease, box-shadow .14s ease;
+  }
+  #lost-ui .kui-btn:hover{background:rgba(255,255,255,.18);color:#fff;filter:none;}
+  #lost-ui .kui-btn:active{transform:translateY(1px);filter:none;}
+  #lost-ui .kui-btn--primary,
+  #lost-ui .lv-cell--start .kui-btn--primary{background:#8fc7ff;color:#0b1522;box-shadow:0 8px 22px rgba(95,180,255,.35);}
+  #lost-ui .kui-btn--primary:hover{background:#a9d4ff;}
+  #lost-ui .kui-btn--red,#lost-ui .kui-btn--danger{background:rgba(217,83,79,.8);color:#fff;}
+  #lost-ui .kui-btn--green{background:rgba(64,175,110,.85);color:#fff;}
+  #lost-ui .kui-btn[disabled],#lost-ui .kui-btn.is-disabled{opacity:.45;filter:saturate(.4);}
+  /* 弹层面板（联机 / 加载 / 准备 / 暂停 / 设置 / 结算 / 升级三选一） */
+  #lost-ui .lv-pop.kui-panel,
+  #lost-ui .lv-menupanel.kui-panel,
+  #lost-ui .lv-loadpanel.kui-panel,
+  #lost-ui .lv-readypanel.kui-panel,
+  #lost-ui .lv-pausepanel.kui-panel,
+  #lost-ui .lv-setpanel.kui-panel,
+  #lost-ui .lv-endpanel.kui-panel,
+  #lost-ui .lv-endlessaskpanel.kui-panel{
+    position:relative;border:0;border-image:none;border-radius:14px;
+    background:linear-gradient(180deg, rgba(20,30,44,.88), rgba(12,19,30,.88));
+    box-shadow:0 16px 40px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.07);
+    color:#eef4fb;padding:16px 20px;
+  }
+  #lost-ui .kui-title{color:#f4f8fd;letter-spacing:.08em;text-shadow:0 2px 10px rgba(0,0,0,.5);}
+  #lost-ui .lv-desc,#lost-ui .lv-readyblurb{color:#b9c9d9;}
+  #lost-ui .kui-tag{background:rgba(143,199,255,.18);color:#8fc7ff;border:0;font-weight:800;}
+  #lost-ui .kui-tag--ok{background:rgba(120,220,160,.18);color:#8fe0b0;}
+  /* 暂停：竖排大按钮 */
+  #lost-ui .lv-pausepanel .kui-btn{width:100%;min-height:38px;}
+  /* 设置面板里的分段按钮 / 键位按钮 */
+  #lost-ui .lv-seg button{border:0;border-radius:999px;background:rgba(255,255,255,.08);color:#b9c9d9;}
+  #lost-ui .lv-seg button.on{background:#8fc7ff;color:#0b1522;}
+  #lost-ui .lv-keybtn{border:0;border-radius:8px;background:rgba(255,255,255,.08);color:#eef4fb;}
+  #lost-ui .lv-keybtn.is-wait{background:#ffd36b;color:#1a1206;}
+  #lost-ui .lv-setrow{border-bottom:1px solid rgba(255,255,255,.08);color:#dfe9f3;}
+  #lost-ui .lv-setsec{color:#9fb3c6;}
+  #lost-ui .lv-setnum{color:#8fc7ff;}
+  #lost-ui .lv-setrow input[type=range]{accent-color:#8fc7ff;}
+  /* 暂停按钮（HUD 右上角）也走无边框 */
+  #lost-ui .lv-pausebtn{border:0;border-image:none;border-radius:999px;background:rgba(10,18,30,.6);color:#eef4fb;}
+  /* 升级三选一卡：深底 + 稀有度色左侧亮条（--rc 由 JS 设在卡上） */
+  #lost-ui .lv-card{
+    position:relative;border:0;border-image:none;border-radius:14px;padding:12px 14px 11px;
+    background:linear-gradient(180deg, rgba(24,34,50,.92), rgba(12,19,30,.92));
+    box-shadow:0 12px 30px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.06);color:#eef4fb;
+  }
+  #lost-ui .lv-card:hover{filter:brightness(1.12);}
+  #lost-ui .lv-cname{color:#f4f8fd;}
+  #lost-ui .lv-cdesc{color:#b9c9d9;}
+  #lost-ui .lv-cstack{color:#9fb3c6;border-top:1px solid rgba(255,255,255,.1);}
+  #lost-ui .lv-key{color:#b9c9d9;border:1px solid rgba(255,255,255,.2);}
+  /* 进度条 */
+  #lost-ui .kui-bar{background:rgba(255,255,255,.1);border:0;border-radius:999px;overflow:hidden;}
+  #lost-ui .kui-bar__fill{background:#8fc7ff;}
+  @media (max-height:520px){
+    #lost-ui .lv-menuhome .lv-celltitle{padding-bottom:5px;margin-bottom:6px;}
+    #lost-ui .lv-menuhome .lv-cell{padding:8px 12px 8px 16px;}
+    #lost-ui .kui-btn{min-height:32px;font-size:12px;}
+    #lost-ui .lv-cell--start .kui-btn{margin-bottom:6px;}
+  }
 `;
 
 export class LostMode {
