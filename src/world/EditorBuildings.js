@@ -329,7 +329,7 @@ export function buildEditorBuildings(scene, roots, dataOverride, outColliders) {
           m.userData.__toyId = prefix + '_' + Math.round((it.x || 0) * 10) + '_' + Math.round((it.z || 0) * 10);
         }
         // 合家欢交互物：同规则打稳定 id（前缀 f_），运行时 FamilyFun 按它匹配服务端回包
-        if (/^builtin:(swing|seesaw|merry|hammock|fountain|firework|portal|fishpond|arcade|chess|sled|dance|lift)$/.test(it.url || '')) {
+        if (/^builtin:(swing|seesaw|merry|hammock|fountain|firework|portal|fishpond|arcade|chess|sled|dance|lift|lantern|lanternstring|springgate|redflag|galaboard|micstand)$/.test(it.url || '')) {
           m.userData.__toyId = 'f' + Math.round((it.x || 0) * 10) + '_' + Math.round((it.z || 0) * 10);
           if (it.pair) m.userData.__portalPair = 'f' + Math.round((it.pair.x || 0) * 10) + '_' + Math.round((it.pair.z || 0) * 10);
         }

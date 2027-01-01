@@ -12,6 +12,7 @@ import { vehicleSeatPose } from '../world/Attachment.js';
 import { getZiplines, getZones, pointInZoneLocal, projectOnSegment } from '../world/builtins.js';
 import { createSceneToys } from '../world/Toys.js';
 import { createFamilyFun } from '../world/FamilyFun.js';
+import { createGalaShow, STAGE_W as GALA_STAGE_W, STAGE_D as GALA_STAGE_D } from '../world/GalaShow.js';
 import * as Fishing from '../world/Fishing.js';
 import { createFishFightUI } from '../ui/FishFightUI.js';
 import { createFishShopPanel } from '../ui/FishShopPanel.js';
@@ -97,6 +98,7 @@ async function _fetchRemoteScene(game, scene, roots, target) {
     game._applyBoundary(data.boundary); // 边界（空气墙）：没有该字段时保持默认，行为与改动前一致
     game._applyTrack(data.track);       // 赛道（校园狂飙）：没有该字段时保持默认演示赛道
     game._applyMapGround(!!data.noFloor); // 自带地板的地图（教室）隐藏默认大地面
+    game._setupGala(data);                // 跨年晚会：场景里的告示牌决定舞台位置
     if (game.localState) game.localState.map = game._mapId || ''; // 直达 ?map= 时快照也要带地图 id
     if (game.playerManager) game.playerManager._localMap = game._mapId || '';
     // 场景重建了：旧的四时段烘焙阴影图过期（新建筑不在图里），标记失效稍后自动重焙
@@ -613,6 +615,20 @@ export class Game {
     // 钓鱼 HUD：等级 / 经验条 / 渔具店按钮（常驻右上，靠近池边显示）
     this._fishHud = this._buildFishHud();
 
+    // ---- 跨年晚会（除夕）：节目单时间轴 + 舞者 + 烟花。舞台位置由场景里的告示牌决定（_setupGala）----
+    //   烟花同步复用 t:'toy' ev:'firework'（服务端白名单已含，不用改服务端）。
+    //   同房多人时每个放花点只由一人广播（GalaShow 内部按 id 轮值），避免烟花成倍叠加。
+    this._gala = createGalaShow({
+      scene: this.scene,
+      getPlayer: () => this.localState,
+      onToast: (m) => this._toast(m),
+      sendToy: (ev, info) => { if (this.network) this.network.sendToy(ev, info); },
+      getSelfId: () => (this.localState ? this.localState.id : ''),
+      getPeers: () => this._galaPeers(),
+      renderer: this.renderer,
+    });
+    this._galaHud = this._buildGalaHud();
+
     // ---- 地图索引追踪（I 键）：索引非平地楼房 + 俯视平面地图，为 NPC 寻路留数据 ----
     this.mapIndex = createMapIndex(this.scene, {
       getPlayer: () => this.localState,
@@ -977,6 +993,10 @@ export class Game {
       if (this._danceStage && this._danceStage.isNear(this.localState.x, this.localState.z)
         && !this._soul && !this._dead && !this._combat) {
         this._danceStage.start(); return;
+      }
+      // 跨年晚会场内：F = 开场 / 拜年放烟花
+      if (this._gala && this._gala.isNear() && !this._soul && !this._dead && !this._combat && !this._isBuildActive()) {
+        this._galaInteract(); return;
       }
       // F 作用于当前选中的交互候选：扣分 → 蓄力；其它 → 立即执行
       const act = this._stdActs && this._stdActs[this._stdSel];
@@ -2475,6 +2495,7 @@ export class Game {
       this._applyTrack(data.track || defaultTrack()); // 同理：主地图没存赛道时回落默认演示赛道，别把教室的赛道带过来
       // 教室这类「自带地板」的地图：隐藏默认大地面（roots[0] = 地面），切回主地图时恢复
       this._applyMapGround(!!data.noFloor);
+      this._setupGala(data);   // 跨年晚会：新地图里的告示牌决定舞台位置（没有告示牌 = 该图没有晚会）
       if (this.localPlayer) this.localPlayer.markCollidersDirty();
       // 场景重建了：旧的四时段烘焙阴影图过期（新建筑不在图里），标记失效稍后自动重焙
       this._bakedReady = false;
@@ -2948,6 +2969,8 @@ export class Game {
         break;
       }
       case 'toy': {
+        // 跨年晚会烟花：别人放的在本机复现（自己发的服务端也会回一份，GalaShow 内部跳过）
+        if (this._gala && this._gala.onRemote(msg)) break;
         // 场景玩具状态（消火栓喷水 / 垃圾桶藏身）：服务端已钳字段并房间广播（含自己）
         if (msg.ev === 'fish') {
           if (this.familyFun) this.familyFun.applyRemote('fish', msg);   // 钓鱼池占用
@@ -6516,6 +6539,96 @@ export class Game {
     });
     return el;
   }
+  // 晚会互动（F 键 / 手机按钮共用）：演出中且是白天 → 先把本地时刻拨到 20:30（白天看不清灯条与烟花）；
+  //   已是夜晚（18 点后）就不动用户拨过的时间。
+  _galaInteract() {
+    const g = this._gala;
+    if (!g) return;
+    g.interact();
+    if (g.isOnAir()) {
+      const tf = this._nowTf();
+      if (tf >= 0.25 && tf < 0.75) this._setClock(20.5);
+    }
+  }
+  // ---- 跨年晚会 ----
+  // 舞台位置 = 场景里「新年告示牌」（builtin:galaboard）所在处：告示牌在台前正中，舞台在它身后。
+  // 没有告示牌的地图不办晚会（舞者/灯条/烟花系统都不建，零开销）。
+  // 舞台朝向：告示牌面朝 -Z（模型正面在 -Z），所以舞台中心 = 告示牌往 +Z 推 STAGE_D 米。
+  _setupGala(data) {
+    const g = this._gala;
+    if (!g) return;
+    const list = (data && (data.placed || data.items)) || [];
+    let board = null;
+    for (const it of list) {
+      if (it && it.url === 'builtin:galaboard') { board = it; break; }
+    }
+    if (!board) {
+      g.clearStage();   // 该图没有告示牌 = 不办晚会
+      return;
+    }
+    // rotY 单位是**弧度**（editor-scene.json 约定）；告示牌只在平地上摆，取整到 90° 的倍数
+    const rotY = Number.isFinite(board.rotY) ? Math.round((board.rotY * 180 / Math.PI) / 90) * 90 : 0;
+    // 告示牌面朝其局部 -Z；舞台在它正后方（局部 +Z 方向）
+    const rad = rotY * Math.PI / 180;
+    const sx = (board.x || 0) + Math.sin(rad) * GALA_STAGE_D;
+    const sz = (board.z || 0) + Math.cos(rad) * GALA_STAGE_D;
+    g.setStage(sx, sz, rotY);
+  }
+  // 同房其他玩家 id（不含自己）：GalaShow 用它决定「这个放花点轮到谁广播」
+  _galaPeers() {
+    const out = [];
+    const pm = this.playerManager;
+    if (!pm || !pm.players) return out;
+    const me = this.localState ? this.localState.id : '';
+    const myMap = this._mapId || '';
+    for (const [id, rp] of pm.players) {
+      if (id === me) continue;
+      const m = rp && rp.state ? rp.state.map : undefined;
+      if (m !== undefined && m !== myMap) continue;   // 不在同一张地图的人不参与轮值
+      out.push(id);
+    }
+    return out;
+  }
+  _buildGalaHud() {
+    const el = document.createElement('div');
+    el.id = 'gala-hud';
+    el.style.cssText =
+      'position:fixed;left:50%;top:calc(env(safe-area-inset-top,0px) + 14px);transform:translateX(-50%);z-index:9400;display:none;' +
+      'font:13px/1.45 system-ui,"Microsoft YaHei",sans-serif;color:#ffe9b8;text-align:center;pointer-events:none;' +
+      'background:linear-gradient(180deg,rgba(140,20,20,.82),rgba(90,10,10,.72));border:1px solid rgba(255,210,74,.55);' +
+      'border-radius:12px;padding:7px 16px;min-width:210px;text-shadow:0 1px 2px #000;';
+    el.innerHTML =
+      '<div data-t style="font-weight:700;font-size:14px;letter-spacing:1px;">跨年晚会</div>' +
+      '<div data-p style="margin-top:2px;">未开场</div>' +
+      '<div style="margin-top:5px;height:4px;border-radius:2px;background:rgba(255,255,255,.18);overflow:hidden;">' +
+      '<div data-bar style="height:100%;width:0;background:linear-gradient(90deg,#ffd24a,#ff7a2a);"></div></div>';
+    document.body.appendChild(el);
+    return el;
+  }
+  _updateGalaHud() {
+    const el = this._galaHud;
+    const g = this._gala;
+    if (!el || !g) return;
+    const near = g.isNear() && !this._combat && !this._dead && !this._soul;
+    if (!near) { if (this._galaHudOn) { el.style.display = 'none'; this._galaHudOn = false; } return; }
+    if (!this._galaHudOn) { el.style.display = 'block'; this._galaHudOn = true; this._galaHudSig = ''; }
+    const st = g.status();
+    // 未开场：显示「距开场 mm:ss」；演出中：节目名 + 剩余秒数 + 进度条
+    let title;
+    if (!st.onAir) {
+      const m = Math.floor(st.startsIn / 60), s = st.startsIn % 60;
+      title = st.scheduled ? ('距开场 ' + m + ':' + String(s).padStart(2, '0')) : '未开场';
+    } else {
+      title = st.title + (st.dur ? ' · ' + Math.max(0, Math.ceil(st.dur - st.local)) + 's' : '');
+    }
+    const sig = title;
+    if (sig === this._galaHudSig) return;   // 文案没变不碰 DOM
+    this._galaHudSig = sig;
+    el.querySelector('[data-p]').textContent = title;
+    const bar = el.querySelector('[data-bar]');
+    if (st.dur && st.onAir) bar.style.width = Math.round(100 * Math.min(1, st.local / st.dur)) + '%';
+    else bar.style.width = '0';
+  }
   _fishState() {
     // 唯一数据源：钓鱼玩法（FamilyFun）手里那份状态对象。钓到鱼加的 xp / 升级、商店买的鱼竿鱼饵
     // 改的都是它 → HUD 与渔具店立即可见，本局买的装备下一次抛竿就生效。
@@ -9619,6 +9732,12 @@ export class Game {
         out.push(markF({ text: ffHint.slice(2).split(' · ')[0], fn: () => this.familyFun.interact() }));
       }
     }
+    // 跨年晚会：场内显示「开场 / 拜年」按钮（手机端没有 F 键，靠这个按钮互动）
+    if (this._gala && this._gala.isNear() && !this._combat && !this._dead && !this._soul) {
+      const gh = this._gala.getHint();
+      const label = gh ? gh.replace(/^F /, '') : '拜年（放一朵烟花）';
+      out.push(markF({ text: label, fn: () => this._galaInteract() }));
+    }
     const tab = this._zoneTabActive;
     if (tab && tab.event) out.push(markF({ text: tab.text || '互动', fn: () => this._fireZoneTab() }));
     // PC 端第一次靠近钢索也提示一次按键（电脑上不提示就没人知道怎么抓）
@@ -10363,6 +10482,8 @@ export class Game {
     if (this.toys) {
       this.toys.update(dt);
       if (this.familyFun) { this.familyFun.update(dt, performance.now()); this._updateFishHud(); }
+      // 跨年晚会：时间轴 + 舞者走位 + 烟花推进 + 场内节目单 HUD
+      if (this._gala) { this._gala.update(dt); this._updateGalaHud(); }
       // 监控面板 DOM 与 Toys 内部状态同步（F 键/按钮/失能清理都能正确显隐）
       const open = this.toys.isMonitorOpen();
       if (this._monitorPanel) {

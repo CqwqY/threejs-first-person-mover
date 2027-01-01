@@ -332,11 +332,177 @@ function buildLift() {
   shadow(g); _lifts.push(g); return g;
 }
 
+// ---------------------------------------------------------------------------
+// 新春装饰（纯装饰，无交互逻辑）。原点同样在地面，方便编辑器按地面摆放。
+// 竖联/横批/告示牌用 CanvasTexture + MeshBasicMaterial：Basic 不受光照影响，
+// 夜晚场景没有路灯时文字也能看清；Canvas 只在 build 时画一次，避免每帧重建纹理。
+// ---------------------------------------------------------------------------
+
+// 把文字按行画到 canvas 上并生成纹理。lineH 为行高（像素），居中排版。
+function textTexture(w, h, bg, lines, fontPx, lineH, color = '#ffd24a') {
+  const cv = document.createElement('canvas');
+  cv.width = w; cv.height = h;
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = color; ctx.font = 'bold ' + fontPx + 'px serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  const total = lineH * lines.length;
+  lines.forEach((s, i) => ctx.fillText(s, w / 2, (h - total) / 2 + lineH * (i + 0.5)));
+  const tex = new THREE.CanvasTexture(cv);
+  tex.needsUpdate = true;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+// ---- 红灯笼（builtin:lantern）----
+// 主体用 MeshBasicMaterial（M.glow）而非 Standard：Basic 不参与光照，夜里自发光。
+// 挂钩在最顶部，整组以挂钩为基准向下排布，方便灯笼串直接复用并缩放。
+export const LANTERN_URL = 'builtin:lantern';
+const _lanterns = [];
+export function getLanterns() { return _lanterns; }
+function buildLantern() {
+  const g = new THREE.Group(); g.name = '红灯笼';
+  const gold = M.plastic(0xf0c040);
+  // 挂钩：细圆柱，顶端在 y=0，便于整组贴着横线悬挂
+  cyl(g, 0.012, 0.012, 0.12, M.steel(), 0, -0.06, 0, 6);
+  // 上下端盖略大于主体半径，形成灯笼的收口轮廓
+  cyl(g, 0.11, 0.13, 0.05, gold, 0, -0.145, 0, 14);
+  cyl(g, 0.13, 0.11, 0.05, gold, 0, -0.475, 0, 14);
+  // 主体：圆柱形（r0.22 h0.32），用 MeshBasicMaterial 不参与光照，夜里像自发光
+  cyl(g, 0.22, 0.22, 0.32, M.glow(0xff5a3c), 0, -0.31, 0, 18);
+  // 底部金色流苏：3 根细圆柱下垂 0.18
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2;
+    cyl(g, 0.012, 0.012, 0.18, gold, Math.cos(a) * 0.06, -0.59, Math.sin(a) * 0.06, 6);
+  }
+  g.userData.__lantern = { r: 0.22, glow: true };
+  shadow(g); _lanterns.push(g); return g;
+}
+
+// ---- 灯笼串（builtin:lanternstring）----
+// 原点在横线中心（y=0 是线的高度），5 个小灯笼直接复用 buildLantern 再整体缩放 0.55。
+export const LANTERNSTRING_URL = 'builtin:lanternstring';
+const _lanternStrings = [];
+export function getLanternStrings() { return _lanternStrings; }
+function buildLanternString() {
+  const g = new THREE.Group(); g.name = '灯笼串';
+  // 横线：CylinderGeometry 默认沿 Y，绕 Z 转 90 度后沿 X 横放，跨度 6m
+  const wire = cyl(g, 0.015, 0.015, 6, M.plastic(0x111111), 0, 0, 0, 6);
+  wire.rotation.z = Math.PI / 2;
+  const s = 0.55;
+  for (let i = 0; i < 5; i++) {
+    const x = (i - 2) * 1.2;
+    // 复用单个灯笼的构造（含挂钩/流苏），不再重复写几何
+    const small = buildLantern();
+    small.scale.setScalar(s);
+    small.position.set(x, -0.35, 0);
+    g.add(small);
+  }
+  g.userData.__lanternstring = { count: 5 };
+  shadow(g); _lanternStrings.push(g); return g;
+}
+
+// ---- 春联门（builtin:springgate）----
+// 两根红立柱 + 顶梁 + 两侧竖联 + 横批。竖联文字用 canvas 竖排（逐字换行）。
+export const SPRINGGATE_URL = 'builtin:springgate';
+const _springGates = [];
+export function getSpringGates() { return _springGates; }
+function buildSpringGate() {
+  const g = new THREE.Group(); g.name = '春联门';
+  const red = M.plastic(0xc81e1e);
+  const gold = M.plastic(0xf0c040);
+  // 立柱：0.18 见方、高 2.6m，间距 2.2m（沿 X）
+  for (const x of [-1.1, 1.1]) box(g, 0.18, 2.6, 0.18, red, x, 1.3, 0);
+  // 顶梁：比立柱间距略长，两端各出 0.2m 做出挑檐感
+  box(g, 2.6, 0.22, 0.2, red, 0, 2.71, 0);
+  // 柱顶小金帽：与灯笼的金色统一，白天看也有年味
+  for (const x of [-1.1, 1.1]) box(g, 0.24, 0.06, 0.24, gold, x, 2.85, 0);
+  // 竖联：贴在立柱正面（-Z），0.34×1.5，红底金字竖排
+  for (const [x, txt] of [[-1.1, '辞旧岁'], [1.1, '迎新春']]) {
+    const p = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 1.5), new THREE.MeshBasicMaterial({ map: textTexture(128, 512, '#c81e1e', txt.split(''), 96, 150) }));
+    p.position.set(x, 1.55, -0.095); g.add(p);
+  }
+  // 横批：挂在顶梁正面，1.2×0.34
+  const top = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 0.34), new THREE.MeshBasicMaterial({ map: textTexture(512, 128, '#c81e1e', ['新春快乐'], 80, 128) }));
+  top.position.set(0, 2.71, -0.105); g.add(top);
+  g.userData.__springgate = {};
+  shadow(g); _springGates.push(g); return g;
+}
+
+// ---- 红旗（builtin:redflag）----
+// 旗面用 Standard + DoubleSide：正反两面都要有颜色，且要接受光照投影。
+export const REDFLAG_URL = 'builtin:redflag';
+const _redFlags = [];
+export function getRedFlags() { return _redFlags; }
+function buildRedFlag() {
+  const g = new THREE.Group(); g.name = '红旗';
+  // 旗杆：半径 0.04、高 6m，银灰
+  cyl(g, 0.04, 0.05, 6, M.steel(), 0, 3, 0, 10);
+  // 顶球：金色小球
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 10), M.plastic(0xf0c040));
+  ball.position.y = 6.08; g.add(ball);
+  // 旗面：1.5×1.0，红色，双面；绕 Y 略转、绕 Z 略倾斜，模拟被风吹起
+  const cloth = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 1.0), new THREE.MeshStandardMaterial({ color: 0xde2910, side: THREE.DoubleSide, roughness: 0.8 }));
+  cloth.position.set(0.79, 5.4, 0); cloth.rotation.y = -0.15; cloth.rotation.z = 0.06; g.add(cloth);
+  g.userData.__redflag = {};
+  shadow(g); _redFlags.push(g); return g;
+}
+
+// ---- 新年告示牌（builtin:galaboard）----
+// 面板用 Basic 材质：夜里没有光源也能读到节目时间。
+export const GALABOARD_URL = 'builtin:galaboard';
+const _galaBoards = [];
+export function getGalaBoards() { return _galaBoards; }
+function buildGalaBoard() {
+  const g = new THREE.Group(); g.name = '新年告示牌';
+  const wood = M.woodDark();
+  // 木牌：1.6×1.0×0.08，中心离地 1.35m
+  box(g, 1.6, 1.0, 0.08, wood, 0, 1.35, 0);
+  // 两条腿：略微外八，降低被撞倒的视觉重心
+  for (const x of [-0.6, 0.6]) {
+    const leg = cyl(g, 0.05, 0.05, 1.0, wood, x, 0.5, 0, 8);
+    leg.rotation.z = x > 0 ? -0.12 : 0.12;
+  }
+  // 面板：1.5×0.9，深红底金字，贴在木牌正面（-Z）
+  const panel = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 0.9), new THREE.MeshBasicMaterial({ map: textTexture(512, 320, '#7a1010', ['跨年晚会', '除夕 20:00'], 92, 150) }));
+  panel.position.set(0, 1.35, -0.045); g.add(panel);
+  g.userData.__galaboard = {};
+  shadow(g); _galaBoards.push(g); return g;
+}
+
+// ---- 金色话筒架（builtin:micstand）----
+// 斜臂与话筒头在 +X 侧，方便与舞台朝向对齐；底部配重盘保证站立稳定。
+export const MICSTAND_URL = 'builtin:micstand';
+const _micStands = [];
+export function getMicStands() { return _micStands; }
+function buildMicStand() {
+  const g = new THREE.Group(); g.name = '金色话筒架';
+  const dark = M.plastic(0x222222);
+  const gold = M.plastic(0xf0c040);
+  // 底座：圆柱 r0.22 h0.04
+  cyl(g, 0.22, 0.22, 0.04, dark, 0, 0.02, 0, 16);
+  // 立杆：r0.02 h1.2
+  cyl(g, 0.02, 0.02, 1.2, M.steel(), 0, 0.64, 0, 8);
+  // 斜臂：长 0.35，绕 Z 转 -0.5 rad 向 +X 上方翘起
+  const arm = cyl(g, 0.015, 0.015, 0.35, M.steel(), 0.075, 1.29, 0, 6);
+  arm.rotation.z = -0.5;
+  // 话筒夹：金色小环，套在斜臂末端
+  const clip = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.012, 8, 16), gold);
+  clip.position.set(0.15, 1.37, 0); clip.rotation.y = Math.PI / 2; g.add(clip);
+  // 话筒头：球体 r0.07，深灰
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.07, 12, 10), dark);
+  head.position.set(0.15, 1.44, 0); g.add(head);
+  g.userData.__micstand = {};
+  shadow(g); _micStands.push(g); return g;
+}
+
 export function clearFamilyFunInstances() {
   _swings.length = 0; _seesaws.length = 0; _merrys.length = 0; _hammocks.length = 0; _coolers.length = 0;
   _doors.length = 0; _switches.length = 0; _fountains.length = 0; _fireworks.length = 0; _portals.length = 0;
   _ponds.length = 0; _arcades.length = 0; _chess.length = 0; _sleds.length = 0; _stereos.length = 0;
   _dances.length = 0; _lifts.length = 0;
+  _lanterns.length = 0; _lanternStrings.length = 0; _springGates.length = 0; _redFlags.length = 0;
+  _galaBoards.length = 0; _micStands.length = 0;
 }
 
 export const FAMILY_FUN_KINDS = {
@@ -344,6 +510,8 @@ export const FAMILY_FUN_KINDS = {
   watercooler: buildWaterCooler, autodoor: buildAutoDoor, lightswitch: buildLightSwitch,
   fountain: buildFountain, firework: buildFirework, portal: buildPortal, fishpond: buildFishPond,
   arcade: buildArcade, chess: buildChess, sled: buildSled, stereo: buildStereo, dance: buildDance, lift: buildLift,
+  lantern: buildLantern, lanternstring: buildLanternString, springgate: buildSpringGate,
+  redflag: buildRedFlag, galaboard: buildGalaBoard, micstand: buildMicStand,
 };
 
 // 各物件的交互距离（米）与 F 提示文案；运行时按 kind 查表。
@@ -365,4 +533,11 @@ export const FAMILY_FUN_DEFS = {
   stereo: { reach: 1.8, label: '开音响', ev: 'stereo' },
   dance: { reach: 1.6, label: '跳舞', ev: 'dance' },
   lift: { reach: 1.8, label: '升降平台', ev: 'lift' },
+  // 新春装饰：不交互，reach 0 / label '' 与 portal 同套路，运行时不会出 F 提示
+  lantern: { reach: 0, label: '', ev: 'lantern' },
+  lanternstring: { reach: 0, label: '', ev: 'lanternstring' },
+  springgate: { reach: 0, label: '', ev: 'springgate' },
+  redflag: { reach: 0, label: '', ev: 'redflag' },
+  galaboard: { reach: 0, label: '', ev: 'galaboard' },
+  micstand: { reach: 0, label: '', ev: 'micstand' },
 };
