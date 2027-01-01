@@ -502,7 +502,7 @@
   gap: 6px;
 }
 .lab-shelf-item {
-  display: flex; align-items: center; gap: 7px; min-width: 0;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px 7px; min-width: 0;
   padding: 8px 9px; border-radius: 7px; cursor: pointer; text-align: left;
   background: #22262f; border: 1px solid #343b48; color: #e4e6eb;
   font: inherit;
@@ -512,58 +512,78 @@
 .lab-shelf-item-txt { display: flex; flex-direction: column; min-width: 0; }
 .lab-shelf-item-name { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lab-shelf-item-formula { font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #9aa0ab; }
+.lab-shelf-forms { display: flex; flex-wrap: wrap; gap: 4px; width: 100%; }
+.lab-shelf-form { padding: 2px 6px; border-radius: 5px; background: #2b313d; border: 1px solid #3d4655;
+  color: #b7c0cc; font-size: 10.5px; line-height: 1.4; cursor: pointer; }
+.lab-shelf-form:hover { background: #1f6f66; border-color: #4fd1c5; color: #fff; }
 
 /* =========================================================================
-   手机端 lab UI：底部抽屉面板 + 大触控按钮 + 提示条贴底，避开摇杆/视角区
+   手机端 lab UI：右侧半屏侧栏（绝不铺满整屏 / 不做底部抽屉）+ 大触控热区
+   横屏手机高度只有 ~390px，底部抽屉会吃掉 70% 画面；右侧窄栏留出左侧 3D 视野与摇杆。
    ========================================================================= */
 @media (pointer: coarse) {
   .lab-panel {
-    top: auto; left: 0; right: 0; bottom: 0;
-    width: 100%; height: min(74%, 430px);
-    border-left: none; border-top: 1px solid #3a4150;
-    border-radius: 14px 14px 0 0;
-    transform: translateY(100%);
-    box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.55);
+    top: calc(env(safe-area-inset-top, 0px) + 46px);
+    right: max(0px, env(safe-area-inset-right, 0px));
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 6px);
+    left: auto;
+    width: min(46vw, 390px);
+    height: auto;
+    border-left: 1px solid #3a4150;
+    border-radius: 10px 0 0 10px;
+    transform: translateX(105%);
+    box-shadow: -8px 0 28px rgba(0, 0, 0, 0.55);
   }
-  .lab-panel.is-open { transform: translateY(0); }
-  .lab-head { padding: 10px 14px 9px; }
-  .lab-head h2 { font-size: 16px; }
-  .lab-close { width: 40px; height: 40px; font-size: 24px; }
-  .lab-body { padding: 10px 12px 18px; font-size: 14px; }
-  .lab-card { padding: 10px 11px; margin-bottom: 9px; }
-  .lab-muted, .lab-phen li { font-size: 12.5px; }
-  .lab-btn { min-height: 40px; padding: 8px 14px; font-size: 14px; }
-  .lab-btn--sm { min-height: 36px; padding: 6px 10px; font-size: 13px; }
+  .lab-panel.is-open { transform: translateX(0); }
+  .lab-head { padding: 7px 10px 7px 12px; }
+  .lab-head h2 { font-size: 15px; }
+  .lab-close { width: 36px; height: 36px; font-size: 22px; }
+  .lab-body { padding: 8px 10px 12px; font-size: 13px; }
+  .lab-card { padding: 8px 9px; margin-bottom: 7px; }
+  .lab-muted, .lab-phen li { font-size: 12px; }
+  .lab-btn { min-height: 36px; padding: 6px 12px; font-size: 13px; }
+  .lab-btn--sm { min-height: 32px; padding: 5px 9px; font-size: 12px; }
   /* 16px 避免 iOS Safari 聚焦输入框时自动放大页面 */
-  .lab-input, .lab-select { font-size: 16px; min-height: 42px; padding: 9px 11px; }
-  .lab-exp-cat { min-height: 34px; padding: 6px 12px; font-size: 13px; }
-  .lab-exp-chip { font-size: 13px; padding: 5px 10px; }
-  .lab-exp-sub { font-size: 13px; }
-  .lab-exp-reagent { min-height: 38px; }
-  .lab-shelf-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 7px; }
-  .lab-shelf-item { min-height: 46px; padding: 8px 10px; }
-  .lab-shelf-item-name { font-size: 13px; }
-  .lab-exp-preview { padding: 9px 11px; }
-  .lab-exp-swatch { width: 30px; height: 30px; }
-  .lab-exp-prev-name { font-size: 14px; }
-  .lab-eq { font-size: 16px; }
+  .lab-input, .lab-select { font-size: 16px; min-height: 38px; padding: 7px 10px; }
+  .lab-exp-cat { min-height: 30px; padding: 5px 9px; font-size: 12px; }
+  .lab-exp-chip { font-size: 12px; padding: 4px 8px; }
+  .lab-exp-sub { font-size: 12.5px; }
+  .lab-exp-reagent { min-height: 34px; }
+  .lab-shelf-grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; }
+  .lab-shelf-item { min-height: 42px; padding: 6px 8px; }
+  .lab-shelf-item-name { font-size: 12.5px; }
+  .lab-exp-preview { padding: 7px 9px; }
+  .lab-exp-swatch { width: 28px; height: 28px; }
+  .lab-exp-prev-name { font-size: 13px; }
+  .lab-eq { font-size: 15px; }
 
-  /* 准星提示条：贴底放在物品栏上方，大按钮拇指可点 */
+  /* 准星提示条：贴底放在物品栏上方，按钮落在左右拇指区，不遮中央 3D 视野 */
   .lab-use-hint {
-    top: auto; bottom: calc(env(safe-area-inset-bottom, 0px) + 86px);
-    max-width: 96vw; white-space: normal; flex-wrap: wrap;
-    justify-content: center; gap: 7px; padding: 8px 12px; border-radius: 14px;
-    font-size: 13.5px;
+    top: auto; bottom: calc(env(safe-area-inset-bottom, 0px) + 82px);
+    left: max(8px, env(safe-area-inset-left, 0px));
+    right: auto;
+    max-width: min(52vw, 420px); white-space: normal; flex-wrap: wrap;
+    justify-content: flex-start; gap: 6px; padding: 7px 10px; border-radius: 12px;
+    font-size: 12.5px;
   }
-  .lab-use-btn { min-width: 68px; height: 40px; padding: 0 14px; font-size: 14px; }
-  .lab-use-hint .lab-use-bag { font-size: 12px; }
+  .lab-use-btn { min-width: 60px; height: 36px; padding: 0 12px; font-size: 13px; }
+  .lab-use-hint .lab-use-bag { font-size: 11.5px; }
 
   /* 专注视角条：大按钮、名称让位 */
-  .lab-focus-bar { gap: 7px; padding: 5px 7px 5px 11px; }
-  .lab-focus-name { max-width: 28vw; font-size: 13px; }
-  .lab-focus-use, .lab-focus-exit { min-height: 38px; padding: 0 13px; font-size: 13px; }
+  .lab-focus-bar { gap: 6px; padding: 4px 6px 4px 10px; }
+  .lab-focus-name { max-width: 24vw; font-size: 12px; }
+  .lab-focus-use, .lab-focus-exit { min-height: 34px; padding: 0 11px; font-size: 12px; }
 }
 @media (pointer: coarse) and (orientation: portrait) {
-  .lab-panel { height: min(78%, 620px); }
-  .lab-use-hint { bottom: calc(env(safe-area-inset-bottom, 0px) + 204px); }
+  .lab-panel { width: min(86vw, 420px); top: calc(env(safe-area-inset-top, 0px) + 50px); }
+  .lab-use-hint { bottom: calc(env(safe-area-inset-bottom, 0px) + 202px); max-width: 92vw; }
+}
+/* 极矮横屏（如 844×360）：进一步收紧面板与底栏，保住中央实验视野 */
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 400px) {
+  .lab-panel { top: calc(env(safe-area-inset-top, 0px) + 40px); }
+  .lab-head { padding: 5px 9px; }
+  .lab-body { padding: 6px 9px 10px; }
+  .lab-card { padding: 6px 8px; margin-bottom: 5px; }
+  .lab-btn, .lab-btn--sm { min-height: 30px; }
+  .lab-use-hint { bottom: calc(env(safe-area-inset-bottom, 0px) + 76px); }
 }

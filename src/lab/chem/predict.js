@@ -5,17 +5,23 @@
 // 规则是无序二物质对：容器里同时存在 a 与 b 就命中（先命中先算）。
 // 每条规则写「未配平」的方程即可，配平与热力学全部由引擎计算，不写死数字。
 // fx 是给场景的视觉现象码：boom 爆炸 / flash 强光 / smoke 烟 / heat 放热 / gas 气泡 /
-//   precipitate 沉淀 / color 变色。没写 fx 的按 analyze 的现象派生。
+//   precipitate 沉淀 / color 变色 / sparks 火星四射 / foam 泡沫溢出（大象牙膏）/ boil 剧烈放热沸腾。
+//   没写 fx 的按 analyze 的现象派生。
 // 组合不在库里时：面板提示「未收录」，玩家可以切到「化学」数据面板手输方程式让引擎演算兜底。
 import { analyze } from './index.js';
 
 // 预设实验库（无序二物质对）
 const RULES = [
   // ===================== 一、剧烈反应 / 爆炸 / 强现象 =====================
-  { a: 'Na', b: 'H2O', eq: 'Na + H2O -> NaOH + H2', title: '钠与水反应（浮熔游响红·爆燃）', fx: ['boom', 'flash', 'smoke', 'gas'] },
-  { a: 'K', b: 'H2O', eq: 'K + H2O -> KOH + H2', title: '钾与水反应（剧烈爆燃）', fx: ['boom', 'flash', 'smoke', 'gas'] },
-  { a: 'Na2O', b: 'H2O', eq: 'Na2O + H2O -> NaOH', title: '氧化钠溶于水（放热）', fx: ['heat'] },
-  { a: 'CaO', b: 'H2O', eq: 'CaO + H2O -> Ca(OH)2', title: '生石灰遇水（放热沸腾）', fx: ['heat', 'smoke'] },
+  { a: 'Fe', b: 'O2', eq: 'Fe + O2 -> Fe3O4', title: '铁丝在氧气中燃烧（火星四射·生成黑色 Fe3O4）', fx: ['sparks', 'flash', 'heat'] },
+  { a: 'Mg', b: 'O2', eq: 'Mg + O2 -> MgO', title: '镁条在氧气中燃烧（耀眼白光·火星）', fx: ['flash', 'sparks', 'smoke'] },
+  { a: 'H2', b: 'O2', eq: 'H2 + O2 -> H2O', title: '氢气在氧气中燃烧（爆鸣·爆炸）', fx: ['boom', 'flash', 'heat'] },
+  { a: 'H2O2', b: 'KI', eq: 'H2O2 -> H2O + O2', title: '大象牙膏（碘化钾催化双氧水·泡沫喷涌溢出）', fx: ['foam', 'heat', 'gas'] },
+  { a: 'H2O2', b: 'MnO2', eq: 'H2O2 -> H2O + O2', title: '二氧化锰催化双氧水（剧烈放氧·泡沫溢出）', fx: ['foam', 'gas', 'heat'] },
+  { a: 'Na', b: 'H2O', eq: 'Na + H2O -> NaOH + H2', title: '钠与水反应（浮熔游响红·爆燃）', fx: ['boom', 'flash', 'sparks', 'boil', 'smoke', 'gas'] },
+  { a: 'K', b: 'H2O', eq: 'K + H2O -> KOH + H2', title: '钾与水反应（剧烈爆燃）', fx: ['boom', 'flash', 'sparks', 'boil', 'foam', 'smoke', 'gas'] },
+  { a: 'Na2O', b: 'H2O', eq: 'Na2O + H2O -> NaOH', title: '氧化钠溶于水（剧烈放热沸腾）', fx: ['boil', 'heat'] },
+  { a: 'CaO', b: 'H2O', eq: 'CaO + H2O -> Ca(OH)2', title: '生石灰遇水（放热沸腾）', fx: ['boil', 'heat', 'smoke'] },
   { a: 'NaClO', b: 'HCl', eq: 'NaClO + HCl -> NaCl + Cl2 + H2O', title: '84 消毒液遇洁厕灵（产生有毒氯气）', fx: ['gas', 'smoke'] },
   { a: 'KMnO4', b: 'HCl', eq: 'KMnO4 + HCl -> KCl + MnCl2 + Cl2 + H2O', title: '高锰酸钾氧化浓盐酸（黄绿色气体）', fx: ['gas', 'smoke', 'color'] },
   // ===================== 二、金属 + 酸（置换氢气）=====================
@@ -108,6 +114,9 @@ export const FX_LABEL = {
   gas: '气泡',
   precipitate: '沉淀',
   color: '变色',
+  sparks: '火星四射',
+  foam: '泡沫溢出',
+  boil: '剧烈放热沸腾',
 };
 
 // 常见产物颜色（视觉：溶液变色 / 沉淀 / 金属析出）；未知物种用默认淡色

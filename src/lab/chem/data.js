@@ -47,6 +47,8 @@ export const SPECIES_DATA = {
   // B. 氧化物
   // =========================================================================
   'H2O':    { dHf: -285.83, S: 69.95,  E: null, state: 'l' },
+  'H2O2':   { dHf: -187.78, S: 109.6,  E: null, state: 'l' },   // 过氧化氢（液态，纯品）
+  'MnO2':   { dHf: -520.0,  S: 53.1,   E: null, state: 's' },   // 二氧化锰
   'CO':     { dHf: -110.53, S: 197.7,  E: null, state: 'g' },
   'CO2':    { dHf: -393.51, S: 213.8,  E: null, state: 'g' },
   'SO2':    { dHf: -296.8,  S: 248.2,  E: null, state: 'g' },
@@ -94,6 +96,7 @@ export const SPECIES_DATA = {
   // =========================================================================
   'NaCl':      { dHf: -411.15, S: 72.13,  E: null, state: 's' },  // 固态
   'KCl':       { dHf: -436.5,  S: 82.59,  E: null, state: 's' },  // 固态
+  'KI':        { dHf: -327.9,  S: 106.3,  E: null, state: 's' },  // 碘化钾（固态）
   'MnCl2':     { dHf: -481.3,  S: 118.2,  E: null, state: 's' },  // 固态（无水）
   'NaNO3':     { dHf: -467.0,  S: 116.5,  E: null, state: 's' },  // 固态
   'KNO3':      { dHf: -494.63, S: 133.05, E: null, state: 's' },  // 固态

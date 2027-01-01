@@ -1033,6 +1033,13 @@ export class Game {
       if (act && act.fn) { act.fn(); return; }
       this._interactKey(); // 候选还没准备好时退回旧分派（首帧兜底）
     });
+    // 实验室：P 暂停 / 恢复反应（暂停期间不反应，只可操作仪器）
+    window.addEventListener('keydown', (e) => {
+      if (e.code !== 'KeyP' || e.repeat || !this._lab) return;
+      if (isEditableTarget(document.activeElement)) return;
+      e.preventDefault();
+      this._toggleLabPause();
+    });
     // 鼠标左键按住状态：钓鱼搏鱼也接受鼠标左键（Input gate 期间 _keys 被清空，这里独立记）
     window.addEventListener('mousedown', (e) => { if (e.button === 0 && this.familyFun) this.familyFun.tap(); });
     // F 松开：蓄力未满就取消（满了在 update 里已自动扣分并清零）
@@ -2471,15 +2478,20 @@ export class Game {
         return b;
       };
       this._classroomExitBtn = mkBtn('退出教室', () => this._switchMap(''));
+      this._labPauseBtn = mkBtn('暂停反应', () => this._toggleLabPause());
       mkBtn('操作', () => {
         const h = document.querySelector('.kui-classroom-help');
         if (h) h.remove();
         else {
           const help = document.createElement('div');
           help.className = 'kui-classroom-help';
-          help.textContent = this._coarsePointer
-            ? '左摇杆 移动 / 右半屏 转视角 / 跳跃键 跳 · 底部物品栏横滑选仪器'
-            : 'WASD 移动 / 空格 跳跃 / 鼠标 转视角 / Esc 释放鼠标 · 底部物品栏选仪器（滚轮可滚）';
+          help.textContent = this._mapId === 'lab'
+            ? (this._coarsePointer
+              ? '左摇杆 移动 / 右半屏 转视角 · 东墙试剂架取瓶，对准容器点「使用」倾倒，点「放桌上」放下；右上「暂停反应」'
+              : 'WASD 移动 / 鼠标 转视角 · 东墙试剂架取瓶 / 手输化学式配制 / 对准容器 E 倾倒 / F 放桌上 / Q 取仪器 / T 专注 / P 暂停反应')
+            : (this._coarsePointer
+              ? '左摇杆 移动 / 右半屏 转视角 / 跳跃键 跳 · 底部物品栏横滑选仪器'
+              : 'WASD 移动 / 空格 跳跃 / 鼠标 转视角 / Esc 释放鼠标 · 底部物品栏选仪器（滚轮可滚）');
           document.body.appendChild(help);
         }
       });
@@ -2495,6 +2507,17 @@ export class Game {
     if (this._classroomExitBtn) {
       this._classroomExitBtn.textContent = this._mapId === 'lab' ? '退出实验室' : '退出教室';
     }
+    if (this._labPauseBtn) {
+      this._labPauseBtn.style.display = this._mapId === 'lab' ? '' : 'none';
+      this._labPauseBtn.textContent = (this._lab && this._lab.paused) ? '继续反应' : '暂停反应';
+    }
+  }
+  /** 暂停 / 恢复实验室化学反应（暂停期间仍可拿取、倾倒、摆放仪器） */
+  _toggleLabPause() {
+    if (!this._lab) return;
+    const on = this._lab.setPaused(!this._lab.paused);
+    this._syncClassroomBar();
+    this._toast(on ? '反应已暂停：可继续取药与摆放仪器，恢复后继续反应' : '反应已继续');
   }
   _MAP_ENTRIES() {
     return { '教室': 'classroom', '操场': 'playground', '实验室': 'lab' };
@@ -2605,13 +2628,19 @@ export class Game {
     await this._lab.build();
     const spawn = this._lab.getSpawnPoint();
     // 实验室仪器尺寸接近真实（试管 15cm、烧杯 7cm），1.7m 学生显得过大 →
-    // 进实验室时把体型缩到 0.62（眼睛与桌面几乎齐平，小玻璃仪器看得清），离开恢复。
-    const LAB_STUDENT_SCALE = 0.62;
+    // 学生缩到 0.46，同时相机眼位抬到桌面之上 0.12m、FOV 收窄到 55°（仪器在画面中放大约 1.4 倍）。
+    // 眼位抬升只改相机、不改物理碰撞高度，离开时全部恢复。
+    const LAB_STUDENT_SCALE = 0.46;
+    const LAB_EYE_Y = 1.02;
     setStudentSceneScale(LAB_STUDENT_SCALE);
     if (this.localPlayer && this.localPlayer.physics) {
       this.localPlayer.physics.sizeScale = LAB_STUDENT_SCALE;
       this.localPlayer.physics.sizeTarget = LAB_STUDENT_SCALE;
+      this.localPlayer.eyeLift = LAB_EYE_Y - Config.PLAYER_HEIGHT * LAB_STUDENT_SCALE;
     }
+    this.camera.fov = 55;
+    this.camera.near = 0.02;
+    this.camera.updateProjectionMatrix();
     if (spawn) this._teleportLocal(spawn.x, spawn.y, spawn.z);
     // 专注视角：相机飞近某件仪器（拖动环绕 / 滚轮或双指缩放）；建造模式与准星交互共用同一个 onFocus
     this._labFocus = new LabFocus({
@@ -2728,6 +2757,12 @@ export class Game {
     setStudentSceneScale(1);
     if (this.localPlayer && this.localPlayer.physics) {
       this.localPlayer.physics.sizeTarget = 1;
+    }
+    if (this.localPlayer) this.localPlayer.eyeLift = 0;
+    if (this.camera.fov !== 70 || this.camera.near !== 0.1) {
+      this.camera.fov = 70;
+      this.camera.near = 0.1;
+      this.camera.updateProjectionMatrix();
     }
     // 专注视角先拆：它挂着 window 事件与相机覆盖，晚于 labScene.dispose 会读到空 root
     if (this._labFocus) {

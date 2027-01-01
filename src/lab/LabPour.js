@@ -214,6 +214,39 @@ export class ReagentPourSystem {
     if (b.parent) b.parent.remove(b);
   }
 
+  /** 把手里放下的试剂瓶摆到桌面（可再次取回或复用）；返回瓶对象或 null */
+  placeBottle(reagent, x, z) {
+    if (!reagent || !this.lab || !this.lab.root) return null;
+    if (this.bottles.length >= MAX_BOTTLES) {
+      let old = null;
+      for (const b of this.bottles) {
+        if (b.userData && b.userData.busy) continue;
+        if (!old || (b.userData.uses || 0) < (old.userData.uses || 0)) old = b;
+      }
+      if (old) this._removeBottle(old);
+    }
+    const t = this.lab._tableAt(x, z);
+    const tb = t && t.table;
+    if (tb) {
+      x = Math.max(tb.x - tb.w / 2 + 0.05, Math.min(tb.x + tb.w / 2 - 0.05, x));
+      z = Math.max(tb.z - tb.d / 2 + 0.05, Math.min(tb.z + tb.d / 2 - 0.05, z));
+    }
+    let y = t ? t.y : this.lab.getTopSurfaceY(x, z);
+    if (!Number.isFinite(y)) y = 0.9;
+    // 与已有瓶保持间距，避免叠在一起
+    for (let k = 0; k < 10 && this._blockedAt(x, z, null); k++) {
+      const a = k * 0.9 + 0.4;
+      const nx = x + Math.cos(a) * 0.065, nz = z + Math.sin(a) * 0.065;
+      const nt = this.lab._tableAt(nx, nz);
+      if (!nt) continue;
+      x = nx; z = nz; y = nt.y;
+    }
+    const b = this._buildBottle(reagent, { x, y, z });
+    b.userData.busy = false;
+    this.bottles.push(b);
+    return b;
+  }
+
   /** 手持试剂瓶模型：共享几何/材质，不登记到桌上瓶位，供 LabInteract 挂在相机前 */
   makeBottleModel(reagent) {
     if (!reagent) return null;

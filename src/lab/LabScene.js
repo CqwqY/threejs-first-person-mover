@@ -25,8 +25,10 @@ import { SPECIES_DATA, SPECIES_DATA_AQ } from './chem/data.js';
 import { describeAppearance } from './chem/appearance.js';
 import { computeStoich, formulaMw, kindDoseMass } from './chem/stoich.js';
 import { predictReaction } from './chem/predict.js';
+import { analyze } from './chem/index.js';
 import { CIRCUIT_META, isCircuitItem, solveLabCircuit } from './physics/circuitLab.js';
 import { ReagentPourSystem } from './LabPour.js';
+import { LabFloatText } from './LabFloatText.js';
 
 const DEG = Math.PI / 180; // rotY 全项目单位是「度」（AGENTS.md 静默失效第 9 条），写进 rotation.y 前必须乘 DEG
 const SHADOW_MAP = 2048;   // 主方向光 shadow map 尺寸（全场唯一一盏投影灯）
@@ -282,6 +284,14 @@ function liquidLevelOf(liquids) {
   return Math.max(0.03, Math.min(0.62, 0.12 * (mass / 10)));
 }
 
+// 固体外观形态：条/片/钉（细长金属）、块/粒/晶（多面体）、其余按粉末晶粒（与取用工具判定一致）
+function solidFormOf(s) {
+  const n = (s && s.name || '') + ' ' + (s && s.formula || '');
+  if (/条|片|钉|针/.test(n)) return 'strip';
+  if (/块|粒|晶|大理石|石灰石|锌|钠|钾|钙/.test(n)) return 'lump';
+  return 'powder';
+}
+
 // 固体产物量 → 沉淀铺底程度（0.12..1）：按生成质量（mol × M）算，2 g 及以上铺满
 function precipAmountOf(solidMass) {
   return Math.max(0.12, Math.min(1, (Number(solidMass) || 0) / 2));
@@ -318,7 +328,9 @@ export class LabScene {
     this._nextWireId = 1;
     this._wireMat = null;          // 导线共用材质（dispose 时释放）
     this.circuitState = null;      // solveLabCircuit 的返回（CircuitExpPanel 读它）
-    this._bursts = [];             // 瞬态现象特效（爆炸/强光/烟/放热），update(dt) 推进、到期释放
+    this._bursts = [];             // 瞬态现象特效（爆炸/强光/烟/放热/火星/泡沫/沸腾），update(dt) 推进、到期释放
+    this.paused = false;           // 暂停反应：冻结反应推进与现象，但仍可摆放/取用/倾倒仪器
+    this._floatText = null;        // 反应容器上方飘字（首次有反应时创建）
     this._footprints = {};         // 仪器名 → 占位尺寸缓存 { w, d, h, r }
     // 仪器互联（导气管连接两台容器，气体产物沿连接送到接收容器）
     this.links = [];               // [{ id, aId, bId, kind: 'gas', mesh }]
@@ -854,6 +866,7 @@ export class LabScene {
       // 中央岛台（避开两端 x≈±1.14 的洗涤槽与 z≈-0.34 的水龙头）
       ['beaker_250', 0, -0.32], ['flask_conical', 0.42, 0.15], ['test_tube', -0.55, 0.3],
       ['iron_stand', -0.78, -0.05], ['alcohol_burner', -0.45, -0.32], ['graduated_cylinder', 0.85, -0.28],
+      ['gas_jar', 0.62, -0.05], // 集气瓶：用导气管连到产气容器即可收集气体
       // 试管架 + 两支插在架上的试管、洗瓶、镊子（演示取用试剂的常用器具）
       ['test_tube rack', 1.0, 0.32], ['test_tube', 1.0, 0.32], ['test_tube', 1.03, 0.33],
       ['wash_bottle', 0.68, 0.44], ['tweezers', 1.30, 0.30],
@@ -898,7 +911,8 @@ export class LabScene {
 
   /** 玩家出生点：门内一步（北墙门洞在 x=3.2），y 是眼睛高度（PLAYER_HEIGHT） */
   getSpawnPoint() {
-    return { x: 3.2, y: 1.7, z: 3.4 };
+    // y =  eye 高度（脚底 0 + 实验室体型 0.46 × 1.7m）
+    return { x: 3.2, y: 0.782, z: 3.4 };
   }
 
   /** 可活动边界（空气墙），房间内缩 0.4m。Game 把它交给 _applyBoundary 即可。 */
@@ -1703,6 +1717,7 @@ export class LabScene {
   _disposeTree(root) {
     root.traverse((o) => {
       if (!o.isMesh) return;
+      if (o.isInstancedMesh && o.dispose) o.dispose();
       if (o.geometry) o.geometry.dispose();
       const mats = Array.isArray(o.material) ? o.material : [o.material];
       for (const m of mats) { if (m && m.dispose) m.dispose(); }
@@ -1713,6 +1728,8 @@ export class LabScene {
     item._bubbles = null;
     item._liquid = null;
     item._rxPrecip = null;
+    item._grains = null;
+    item._meniscus = null;
     const g = item._fx;
     if (!g) return;
     for (const c of g.children.slice()) { this._disposeTree(c); g.remove(c); }
@@ -1777,6 +1794,7 @@ export class LabScene {
     L.body.scale.y = h;
     L.body.position.y = L.bottom + h / 2 + 0.001;
     L.surf.position.y = L.bottom + h + 0.0015;
+    if (item._meniscus) item._meniscus.position.y = L.bottom + h + 0.001;
     S.phase += dt * (item._bubbles ? 5.5 : 1.8);
     const amp = item._bubbles ? 0.03 : 0.011;
     const rip = Math.sin(S.phase) * amp;
@@ -1834,43 +1852,141 @@ export class LabScene {
       surf.receiveShadow = false;
       surf.name = 'lab-surface';
       g.add(surf);
+      // 弯月面：贴壁一圈细环，让液面与玻璃壁的接触更真实（跟液面同步升降）
+      const men = new THREE.Mesh(
+        new THREE.TorusGeometry(pr * 0.985, 0.0011, 6, 24),
+        mat,
+      );
+      men.rotation.x = Math.PI / 2;
+      men.position.y = bottom + h0 + 0.001;
+      men.renderOrder = 12;
+      men.castShadow = false;
+      men.name = 'lab-meniscus';
+      g.add(men);
+      item._meniscus = men;
       item._liquid = { body, surf, mat, bottom, height, radius: pr };
     } else if (S.has) {
       S.levelTarget = 0; // 液体被倒空：液面平滑降到 0
     }
-    let sy = bottom + 0.002;
+    // ---- 固体：真实颗粒 / 块状 / 条状堆积（InstancedMesh，一类形态一次 draw）----
+    const groups = [];
     for (const s of solid.slice(0, 6)) {
-      const mat = new THREE.MeshStandardMaterial({ color: s.color || '#c8ccd4', roughness: 0.78, metalness: 0.05 });
-      const m = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.5, radius * 0.52, 0.006, 14), mat);
-      m.position.set(0, sy + 0.003, 0);
-      m.castShadow = false;
-      m.receiveShadow = false;
-      m.name = 'lab-solid';
-      g.add(m);
-      sy += 0.006;
+      const form = solidFormOf(s);
+      const color = s.color || '#c8ccd4';
+      let grp = groups.find((x) => x.form === form && x.color === color);
+      if (!grp) { grp = { form, color, n: 0 }; groups.push(grp); }
+      grp.n++;
     }
+    const grains = [];
+    for (const grp of groups) {
+      const n = Math.min(26, grp.form === 'powder' ? 16 * grp.n : grp.form === 'strip' ? 5 * grp.n : 7 * grp.n);
+      const geo = grp.form === 'powder' ? new THREE.IcosahedronGeometry(1, 0)
+        : grp.form === 'strip' ? new THREE.BoxGeometry(1, 0.24, 0.24)
+        : new THREE.DodecahedronGeometry(1, 0);
+      const mat = new THREE.MeshStandardMaterial({
+        color: grp.color, roughness: grp.form === 'powder' ? 0.92 : 0.42,
+        metalness: grp.form === 'powder' ? 0.02 : 0.55,
+      });
+      const im = new THREE.InstancedMesh(geo, mat, n);
+      im.name = 'lab-solid';
+      im.castShadow = false;
+      im.receiveShadow = false;
+      const base = grp.form === 'powder' ? 0.0014 : grp.form === 'strip' ? 0.0045 : 0.0038;
+      const data = [];
+      for (let i = 0; i < n; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const rr = Math.sqrt(Math.random()) * radius * 0.58;
+        const sz = base * (0.7 + Math.random() * 0.6);
+        const y = bottom + sz + (grp.form === 'powder' ? (i / n) * 0.004 : (i / n) * 0.008);
+        data.push({
+          x: Math.cos(a) * rr, y, z: Math.sin(a) * rr, sz,
+          rot: new THREE.Euler(Math.random() * 3, Math.random() * 6, Math.random() * 3),
+          vy: 0,
+        });
+      }
+      im.userData = { form: grp.form, data, bottom, radius };
+      g.add(im);
+      grains.push(im);
+    }
+    // 沉淀：细絮状颗粒悬浮在液体中，逐帧缓缓下沉、随反应进度析出
     if (precip) {
-      const mat = new THREE.MeshStandardMaterial({ color: (solid[0] && solid[0].color) || '#f0f0e8', roughness: 0.92 });
-      const m = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.58, radius * 0.6, 0.005, 16), mat);
-      m.position.set(0, bottom + 0.0025, 0);
-      m.castShadow = false;
-      m.receiveShadow = false;
-      m.name = 'lab-precip';
-      g.add(m);
+      const n = 22;
+      const im = new THREE.InstancedMesh(
+        new THREE.IcosahedronGeometry(1, 0),
+        new THREE.MeshStandardMaterial({ color: (solid[0] && solid[0].color) || '#f0f0e8', roughness: 0.95 }),
+        n,
+      );
+      im.name = 'lab-precip';
+      const liqTop = bottom + Math.max(0.008, S.level * height);
+      const data = [];
+      for (let i = 0; i < n; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const rr = Math.sqrt(Math.random()) * radius * 0.62;
+        data.push({
+          x: Math.cos(a) * rr,
+          y: bottom + 0.003 + Math.random() * Math.max(0.004, liqTop - bottom),
+          z: Math.sin(a) * rr, sz: 0.0012 + Math.random() * 0.0015,
+          rot: new THREE.Euler(Math.random() * 3, Math.random() * 6, 0),
+          vy: -0.004 - Math.random() * 0.006,
+        });
+      }
+      im.userData = { form: 'precip', data, bottom, radius };
+      g.add(im);
+      grains.push(im);
     }
-    // 气体：容器中上部一团带颜色的半透明气雾（氯气黄绿、二氧化氮红棕…）
+    item._grains = grains;
+    this._updateGrains(item, 0);
+    // 气体：集气瓶按收集量自下而上充满，其余容器在瓶内上部成团气雾
     if (gas.length) {
       const gc = gas[0].color || '#eef4ff';
-      const mat = new THREE.MeshBasicMaterial({ color: gc, transparent: true, opacity: 0.26, depthWrite: false });
-      const gh = Math.max(height * 0.34, 0.02);
-      const m = new THREE.Mesh(new THREE.SphereGeometry(radius * 0.78, 12, 8), mat);
-      m.scale.set(1, gh / Math.max(radius * 0.78, 1e-4) * 0.5, 1);
-      m.position.set(0, bottom + height * 0.62, 0);
+      const mat = new THREE.MeshBasicMaterial({ color: gc, transparent: true, opacity: 0.28, depthWrite: false });
+      let m;
+      if (item.name === 'gas_jar') {
+        const fill = Math.min(0.82, 0.14 + gas.length * 0.14);
+        const gh = Math.max(0.015, height * fill);
+        m = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.92, radius * 0.92, gh, 16, 1, true), mat);
+        m.position.set(0, bottom + gh / 2 + 0.002, 0);
+      } else {
+        const gh = Math.max(height * 0.34, 0.02);
+        m = new THREE.Mesh(new THREE.SphereGeometry(radius * 0.78, 12, 8), mat);
+        m.scale.set(1, gh / Math.max(radius * 0.78, 1e-4) * 0.5, 1);
+        m.position.set(0, bottom + height * 0.62, 0);
+      }
       m.renderOrder = 12;
       m.castShadow = false;
       m.receiveShadow = false;
       m.name = 'lab-gas';
       g.add(m);
+    }
+  }
+
+  /** 固体颗粒沉降 + 反应中逐渐溶解 / 沉淀析出（每帧，每类一次矩阵更新） */
+  _updateGrains(item, dt) {
+    if (!item._grains || !item._grains.length) return;
+    const r = item.reaction;
+    const p = r ? r.progress : 0;
+    const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), V = new THREE.Vector3(), S = new THREE.Vector3();
+    for (const im of item._grains) {
+      const ud = im.userData;
+      if (!ud || !ud.data) continue;
+      const isPrecip = ud.form === 'precip';
+      const shrink = isPrecip ? (0.25 + 0.75 * p) : (r ? Math.max(0.18, 1 - p * 0.75) : 1);
+      for (let i = 0; i < ud.data.length; i++) {
+        const d = ud.data[i];
+        if (dt > 0) {
+          const target = ud.bottom + d.sz;
+          if (isPrecip) d.y = Math.max(target, d.y + d.vy * dt);
+          else if (d.y > target) d.y = Math.max(target, d.y - 0.012 * dt);
+        }
+        const s = d.sz * shrink;
+        if (ud.form === 'strip') S.set(s * 1.6, s, s);
+        else S.setScalar(s);
+        Q.setFromEuler(d.rot);
+        V.set(d.x, d.y, d.z);
+        M.compose(V, Q, S);
+        im.setMatrixAt(i, M);
+      }
+      im.instanceMatrix.needsUpdate = true;
     }
   }
 
@@ -1890,6 +2006,12 @@ export class LabScene {
     const r = b.userData.reagent;
     this._pour._removeBottle(b);
     return r;
+  }
+
+  /** 把手里的试剂瓶放到桌面上（与试剂架取用互为补充，可再次取回） */
+  placeBottle(reagent, x, z) {
+    if (!this._pour) this._pour = new ReagentPourSystem({ lab: this });
+    return this._pour.placeBottle(reagent, x, z);
   }
 
   /** 手持试剂瓶的模型（给 LabInteract 画面右下角显示，不占桌上瓶位） */
@@ -1916,7 +2038,7 @@ export class LabScene {
    * 返回 reaction 对象或 null；面板进度条与 toast 都读它。
    */
   autoReact(item) {
-    if (!item || item.reaction) return null;
+    if (this.paused || !item || item.reaction) return null;
     const formulas = (item.contents || []).map((c) => c.formula).filter(Boolean);
     if (!formulas.length) return null;
     const heat = this.isHeated(item);
@@ -1924,6 +2046,16 @@ export class LabScene {
     try { hit = predictReaction(formulas, heat ? { T: 373.15, forceFast: true, heat: true } : {}); }
     catch (e) { hit = null; }
     if (!hit || !hit.result || !hit.result.ok) return null;
+    // 催化（大象牙膏）与点燃（氢氧爆鸣）：热力学表只判热力学、不判动力学，
+    // 规则明确标了 foam / boom 时按「有催化剂 / 已点燃」重算（forceFast），让反应真实发生。
+    const fx = hit.rule && Array.isArray(hit.rule.fx) ? hit.rule.fx : [];
+    if ((hit.result.verdict === 'impossible' && fx.indexOf('foam') >= 0)
+      || (hit.result.verdict === 'slow' && fx.indexOf('boom') >= 0)) {
+      try {
+        const cat = analyze(hit.equation, { forceFast: true, T: 310.15 });
+        if (cat && cat.ok && (cat.verdict === 'feasible' || cat.verdict === 'equilibrium')) hit = { ...hit, result: cat };
+      } catch (e) { /* 保持原判定 */ }
+    }
     const v = hit.result.verdict;
     if (v !== 'feasible' && v !== 'equilibrium') return null;
     return this.startReaction(item, hit);
@@ -2203,6 +2335,8 @@ export class LabScene {
       label: (hit.rule && hit.rule.title) || hit.result.equation || '',
     };
     item.reaction = reaction;
+    this._ensureFloatText();
+    if (this._floatText) this._floatText.update(0, [item], this.paused, this);
     // 立刻有反馈：产气先冒泡；放热 / 烟等在开始时先出一波（爆炸等进度到 0.3 再炸）
     if (gasPhen) this._startBubbles(item);
     if (reaction.boomAt < 0 && plan.fx.length) {
@@ -2405,6 +2539,12 @@ export class LabScene {
     this._syncContents(item);
     if (item.phenomena.indexOf('gas') >= 0) this._startBubbles(item);
     if (spawnFx && item.phenomena.length) this._spawnPhenomenaFx(item, item.phenomena);
+    // 反应结束（含瞬时反应）也在容器上方留一条结果飘字
+    const fxList = plan.fx || [];
+    if (plan.label && (spawnFx || fxList.length)) {
+      this._ensureFloatText();
+      if (this._floatText) this._floatText.showBrief(item, plan.label, fxList.slice(0, 2).join(' · '), this);
+    }
   }
 
   /** 取消正在进行的反应（清空 / 还原 / 移除容器） */
@@ -2595,12 +2735,96 @@ export class LabScene {
     this._bursts.push({ kind: 'heat', group: grp, t: 0, life: 1.6, light, light0: 2.2 });
   }
 
+  /** 火星四射：铁丝在氧气中燃烧 / 钠钾遇水等 */
+  _spawnSparks(item) {
+    const p = this._containerFxAnchor(item);
+    const grp = new THREE.Group();
+    grp.name = 'lab-fx-sparks';
+    grp.position.copy(p);
+    const geo = new THREE.SphereGeometry(0.0028, 6, 4);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffc25a, transparent: true, opacity: 1, depthWrite: false, blending: THREE.AdditiveBlending });
+    const sparks = [];
+    for (let i = 0; i < 36; i++) {
+      const m = new THREE.Mesh(geo, mat);
+      const a = Math.random() * Math.PI * 2;
+      const sp = 0.35 + Math.random() * 0.75;
+      m.userData.v = new THREE.Vector3(Math.cos(a) * sp, 0.45 + Math.random() * 0.95, Math.sin(a) * sp);
+      grp.add(m);
+      sparks.push(m);
+    }
+    this.root.add(grp);
+    this._bursts.push({ kind: 'sparks', group: grp, t: 0, life: 1.5, mat, sparks });
+  }
+
+  /** 大象牙膏：H2O2 催化分解产生大量泡沫，从容器口喷出并溢出到桌面 */
+  _spawnFoam(item) {
+    const p = this._containerFxAnchor(item);
+    const grp = new THREE.Group();
+    grp.name = 'lab-fx-foam';
+    grp.position.copy(p);
+    const geo = new THREE.SphereGeometry(0.018, 10, 8);
+    const mat = new THREE.MeshStandardMaterial({ color: 0xfff4dc, roughness: 0.85, transparent: true, opacity: 0.92 });
+    const tableRelY = (item.y || 0.9) - p.y + 0.018;
+    const puffs = [];
+    // 12 团向上喷出成泡沫柱
+    for (let i = 0; i < 12; i++) {
+      const m = new THREE.Mesh(geo, mat);
+      const a = (i / 12) * Math.PI * 2;
+      const rr = 0.012 + Math.random() * 0.014;
+      m.position.set(Math.cos(a) * rr, i * 0.024 + 0.01, Math.sin(a) * rr);
+      m.userData = { grow: 0.7 + Math.random() * 0.9, delay: i * 0.045, rise: 0.025 + Math.random() * 0.03 };
+      grp.add(m);
+      puffs.push(m);
+    }
+    // 18 团沿容器外壁溢出、堆到桌面
+    for (let i = 0; i < 18; i++) {
+      const m = new THREE.Mesh(geo, mat);
+      const a = (i / 18) * Math.PI * 2 + Math.random() * 0.3;
+      const d = 0.045 + (i % 3) * 0.028;
+      m.position.set(Math.cos(a) * d, 0.01, Math.sin(a) * d);
+      m.userData = { grow: 0.9 + Math.random() * 0.8, delay: 0.12 + (i % 5) * 0.06, fall: tableRelY };
+      grp.add(m);
+      puffs.push(m);
+    }
+    this.root.add(grp);
+    this._bursts.push({ kind: 'foam', group: grp, t: 0, life: 4.2, mat, puffs });
+  }
+
+  /** 剧烈放热沸腾：白蒸汽上涌 + 橙红热光 */
+  _spawnBoil(item) {
+    const p = this._containerFxAnchor(item);
+    const grp = new THREE.Group();
+    grp.name = 'lab-fx-boil';
+    grp.position.copy(p);
+    const light = new THREE.PointLight(0xff7a3c, 2.6, 2.2, 2);
+    light.position.set(0, 0.05, 0);
+    grp.add(light);
+    const geo = new THREE.SphereGeometry(0.022, 8, 6);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xf2f4f6, transparent: true, opacity: 0.55, depthWrite: false });
+    const puffs = [];
+    for (let i = 0; i < 10; i++) {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set((Math.random() - 0.5) * 0.04, 0.01 + i * 0.008, (Math.random() - 0.5) * 0.04);
+      m.userData.v = new THREE.Vector3((Math.random() - 0.5) * 0.12, 0.22 + Math.random() * 0.2, (Math.random() - 0.5) * 0.12);
+      grp.add(m);
+      puffs.push(m);
+    }
+    this.root.add(grp);
+    this._bursts.push({ kind: 'boil', group: grp, t: 0, life: 2.6, mat, puffs, light, light0: 2.6 });
+  }
+
   _spawnPhenomenaFx(item, phen) {
     if (!item || !phen || !phen.length || !this.root) return;
     if (phen.indexOf('boom') >= 0) this._spawnBoom(item);
     if (phen.indexOf('flash') >= 0) this._spawnFlash(item);
     if (phen.indexOf('smoke') >= 0) this._spawnSmoke(item);
     if (phen.indexOf('heat') >= 0) this._spawnHeat(item);
+    if (phen.indexOf('sparks') >= 0) this._spawnSparks(item);
+    if (phen.indexOf('foam') >= 0) this._spawnFoam(item);
+    if (phen.indexOf('boil') >= 0) {
+      this._spawnBoil(item);
+      this._startBubbles(item);
+    }
   }
 
   _updateBursts(dt) {
@@ -2630,6 +2854,30 @@ export class LabScene {
         }
       } else if (b.kind === 'heat') {
         b.light.intensity = Math.max(0, b.light0 * Math.sin(Math.PI * k));
+      } else if (b.kind === 'sparks') {
+        b.mat.opacity = Math.max(0, 1 - k * k);
+        for (const m of b.sparks) {
+          m.userData.v.y -= 2.2 * dt;
+          m.position.addScaledVector(m.userData.v, dt);
+          m.scale.setScalar(Math.max(0.1, 1 - k * 0.7));
+        }
+      } else if (b.kind === 'foam') {
+        b.mat.opacity = k < 0.75 ? 0.92 : Math.max(0, 0.92 * (1 - (k - 0.75) / 0.25));
+        for (let pi = 0; pi < b.puffs.length; pi++) {
+          const m = b.puffs[pi];
+          const kk = Math.max(0, Math.min(1, (b.t - (m.userData.delay || 0)) / 0.55));
+          const s = 0.18 + kk * (m.userData.grow || 1);
+          m.scale.setScalar(s);
+          if (m.userData.fall !== undefined) m.position.y = m.userData.fall * kk;
+          else m.position.y += (m.userData.rise || 0) * dt;
+        }
+      } else if (b.kind === 'boil') {
+        b.light.intensity = Math.max(0, b.light0 * (1 - k));
+        b.mat.opacity = Math.max(0, 0.55 * (1 - k));
+        for (const m of b.puffs) {
+          m.position.addScaledVector(m.userData.v, dt);
+          m.scale.setScalar(1 + k * 1.8);
+        }
       }
       if (k >= 1) {
         if (b.kind === 'boom' && b.item && b.item.object) b.item.object.scale.setScalar(1);
@@ -2640,9 +2888,36 @@ export class LabScene {
     }
   }
 
+  _ensureFloatText() {
+    if (this._floatText || !this.root) return;
+    try { this._floatText = new LabFloatText(this.root); }
+    catch (e) { console.warn('[LabScene] 飘字初始化失败:', e); }
+  }
+
+  /** 暂停 / 恢复反应：暂停期间只冻结化学反应与现象，取放仪器、倾倒等一切操作照常可用 */
+  setPaused(on) {
+    const next = !!on;
+    if (this.paused === next) return this.paused;
+    this.paused = next;
+    if (!next) {
+      // 恢复后把暂停期间加进容器的药品自动启动反应
+      for (const item of this.placed.slice()) {
+        try { this.autoReact(item); } catch (e) { console.warn('[LabScene] 恢复反应失败:', e); }
+      }
+    }
+    return this.paused;
+  }
+
   /** 每帧：反应推进 + 加热自动触发 + 液体模拟 + 冒泡动画 + 瞬态现象特效（Game 主循环在实验室里调用） */
   update(dt) {
     if (!this.root) return;
+    // 加药动效属于「操作」，暂停时仍可完成投放
+    if (this._pour) this._pour.update(dt);
+    this._ensureFloatText();
+    if (this.paused) {
+      if (this._floatText) this._floatText.update(dt, this.placed, true, this);
+      return;
+    }
     // 化学变化是直接开始的：酒精灯/本生灯点着（或面板加热）的容器，满足受热反应条件就自动启动
     this._heatScanT += dt;
     if (this._heatScanT >= 0.4) {
@@ -2652,6 +2927,7 @@ export class LabScene {
     for (const item of this.placed) {
       if (item.reaction) this._updateReaction(item, dt);
       this._updateLiquid(item, dt);
+      this._updateGrains(item, dt);
       const bg = item._bubbles;
       if (!bg) continue;
       const ud = bg.userData;
@@ -2664,8 +2940,8 @@ export class LabScene {
         m.position.x = Math.cos(m.userData.ph + ud.t * 3) * rr;
       }
     }
-    if (this._pour) this._pour.update(dt);
     this._updateBursts(dt);
+    if (this._floatText) this._floatText.update(dt, this.placed, false, this);
   }
 
   listItems() {
@@ -2705,6 +2981,7 @@ export class LabScene {
       if (b.group.parent) b.group.parent.remove(b.group);
     }
     this._bursts.length = 0;
+    if (this._floatText) { this._floatText.dispose(); this._floatText = null; }
     if (this._pour) { this._pour.dispose(); this._pour = null; }
     this.scene.remove(this.root);
     // 自建的房间几何 / 材质：按 mesh 逐个释放（克隆体与原型共享资源，单独处理）

@@ -135,19 +135,44 @@ export class LabShelfPanel {
       b.addEventListener('click', () => { this._cat = cat; this.render(); });
       catRow.appendChild(b);
     }
-    const grid = el('div', 'lab-shelf-grid');
+    // 同一化学式只占一个条目（溶液 / 固体 / 粉末 / 铁钉等形态做成组内小标签），
+    // 避免 NaCl 在列表里同时出现「氯化钠溶液」和「氯化钠」两条。
+    const groups = new Map();
     for (const r of REAGENTS.filter((x) => x.category === this._cat)) {
+      const key = r.formula || r.name;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(r);
+    }
+    const grid = el('div', 'lab-shelf-grid');
+    for (const [key, list] of groups) {
+      const main = list[0];
       const b = el('button', 'lab-shelf-item', { type: 'button' });
-      b.appendChild(el('span', 'lab-exp-dot', { style: { background: r.color || '#cfe8ff' } }));
+      b.appendChild(el('span', 'lab-exp-dot', { style: { background: main.color || '#cfe8ff' } }));
       b.appendChild(el('span', 'lab-shelf-item-txt', null,
-        el('span', 'lab-shelf-item-name', { text: r.name }),
-        el('span', 'lab-shelf-item-formula', { text: r.formula })));
-      b.title = r.name + '（' + r.formula + '）' + (r.note ? '：' + r.note : '');
-      b.addEventListener('click', () => { this.onTakeBottle(r); });
+        el('span', 'lab-shelf-item-name', { text: main.name }),
+        el('span', 'lab-shelf-item-formula', { text: main.formula + (list.length > 1 ? ' · ' + list.length + ' 种形态' : '') })));
+      b.title = list.map((r) => r.name + (r.note ? '：' + r.note : '')).join('\n');
+      b.addEventListener('click', () => { this.onTakeBottle(main); });
+      if (list.length > 1) {
+        const forms = el('span', 'lab-shelf-forms');
+        for (const r of list) {
+          const chip = el('span', 'lab-shelf-form', {
+            text: r.name,
+            title: stateText(r.kind, r.state) + ' · ' + r.name,
+          });
+          chip.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this.onTakeBottle(r);
+          });
+          forms.appendChild(chip);
+        }
+        b.appendChild(forms);
+      }
       grid.appendChild(b);
     }
     body.appendChild(el('div', 'lab-card', null,
-      el('div', 'lab-exp-sub', { text: '架上试剂瓶（点选拿到手里）' }),
+      el('div', 'lab-exp-sub', { text: '架上试剂瓶（点选拿到手里；同化学式可按形态切换）' }),
       catRow, grid));
   }
 

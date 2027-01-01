@@ -74,15 +74,19 @@ function injectCss() {
 .lab-pal-hint b{color:#e4e6eb;font-weight:600}
 .lab-pal-hint .is-bad{color:#ff8b80}
 .lab-pal-hint .is-good{color:#8fe3d8}
-/* 触屏（横屏）：贴底一条分类筛选 + 仪器横向滚动，避开左下摇杆与右下跳跃键 */
-.lab-hotbar.is-touch{bottom:calc(env(safe-area-inset-bottom,0px) + 8px);max-width:min(64vw,560px);padding:4px;gap:3px}
+/* 触屏（横屏）：物品栏贴右下、动作条在其上方；左下留给摇杆，中央留给 3D 视野 */
+.lab-hotbar.is-touch{left:auto;right:max(8px,env(safe-area-inset-right,0px));transform:none;
+  bottom:calc(env(safe-area-inset-bottom,0px) + 8px);max-width:min(48vw,420px);padding:4px;gap:3px}
 .lab-hotbar.is-touch .lab-hot-btn{height:34px;padding:0 9px;font-size:12px}
 .lab-hotbar.is-touch .lab-hot-cat{height:34px;padding:0 8px;font-size:12px}
-.lab-hot-actions.is-touch{bottom:calc(env(safe-area-inset-bottom,0px) + 50px);gap:5px}
-.lab-hot-actions.is-touch .lab-act-btn{min-width:54px;height:36px;padding:0 10px;font-size:13px}
+.lab-hot-actions.is-touch{left:auto;right:max(8px,env(safe-area-inset-right,0px));transform:none;
+  bottom:calc(env(safe-area-inset-bottom,0px) + 50px);gap:5px}
+.lab-hot-actions.is-touch .lab-act-btn{min-width:50px;height:34px;padding:0 9px;font-size:12.5px}
+.lab-pal-hint.is-touch{left:auto;right:max(8px,env(safe-area-inset-right,0px));transform:none;
+  bottom:calc(env(safe-area-inset-bottom,0px) + 92px);max-width:min(48vw,420px)}
 @media (orientation: portrait) {
-  .lab-hotbar.is-touch{bottom:calc(env(safe-area-inset-bottom,0px) + 126px);max-width:92vw}
-  .lab-hot-actions.is-touch{bottom:calc(env(safe-area-inset-bottom,0px) + 170px)}
+  .lab-hotbar.is-touch{right:max(8px,env(safe-area-inset-right,0px));bottom:calc(env(safe-area-inset-bottom,0px) + 126px);max-width:92vw}
+  .lab-hot-actions.is-touch{right:max(8px,env(safe-area-inset-right,0px));bottom:calc(env(safe-area-inset-bottom,0px) + 170px)}
 }
 `;
   document.head.appendChild(style);

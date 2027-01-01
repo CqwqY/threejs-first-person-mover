@@ -35,6 +35,9 @@ export class LocalPlayer {
     this.colliders = colliders || [];
     // 移动锁定：true 时物理读空输入（见 update 里的说明）。默认 false，由外部模式按需开关。
     this.movementLocked = false;
+    // 场景级眼位抬升（米）：实验室里学生体型缩小，但视线仍需越过 0.9m 高的实验台，
+    // 所以只抬相机、不改玩家碰撞高度；离开场景归零。
+    this.eyeLift = 0;
 
     // 相机旋转顺序固定为 YXZ：先绕 Y（yaw）水平转向，再绕 X（pitch）俯仰，避免万向锁混乱
     this.camera.rotation.order = 'YXZ';
@@ -149,11 +152,12 @@ export class LocalPlayer {
 
     // ---- 3. 同步相机位置与旋转（从 state 读取） ----
     // 水平朝向用 viewYaw（缓动跟上的车头 + 自由视角偏移）：骑车时能左右转头看而不影响行驶方向。
+    const lift = this.eyeLift || 0;
     if (this.state.ride) {
       // 骑车第一人称：相机在眼睛基础上再下沉一点，低头就能看见车把（默认相机太高，只看得见前方路）。
       this.camera.position.set(this.state.x, this.state.y - Config.RIDE_EYE_DROP, this.state.z);
     } else {
-      this.camera.position.set(this.state.x, this.state.y, this.state.z);
+      this.camera.position.set(this.state.x, this.state.y + lift, this.state.z);
     }
     this.camera.rotation.y = this.viewYaw;
     this.camera.rotation.x = this.state.pitch;

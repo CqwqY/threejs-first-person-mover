@@ -71,6 +71,7 @@ export const REAGENTS = [
 
   // ===================== 盐 · 固体 =====================
   R('nacl_s', '氯化钠', 'NaCl', 'salt', 'solid', '#f4f5f6', '白色晶体（食盐）'),
+  R('ki', '碘化钾', 'KI', 'salt', 'solid', '#f2f0e6', '白色晶体，催化双氧水分解（大象牙膏）'),
   R('nahco3', '小苏打', 'NaHCO3', 'salt', 'solid', '#f4f1e6', '白色粉末（碳酸氢钠）'),
   R('na2co3_s', '碳酸钠', 'Na2CO3', 'salt', 'solid', '#f2f2ee', '白色粉末（纯碱）'),
   R('k2co3_s', '碳酸钾', 'K2CO3', 'salt', 'solid', '#f2f2ee', '白色粉末'),
@@ -113,9 +114,12 @@ export const REAGENTS = [
   R('i2', '碘', 'I2', 'element', 'solid', '#3a2a4f', '紫黑色晶体，受热升华成紫色蒸气'),
   R('br2', '液溴', 'Br2', 'element', 'liquid', '#8c2f1c', '深红棕色发烟液体'),
   R('ag', '银片', 'Ag', 'element', 'solid', '#d9dde2', '银白色金属'),
+  R('o2', '氧气', 'O2', 'element', 'gas', '#e6f3ff', '无色无味气体，助燃（铁丝在其中火星四射）', 'g'),
+  R('h2', '氢气', 'H2', 'element', 'gas', '#eef6ff', '无色可燃气体，点燃爆鸣', 'g'),
 
   // ===================== 氧化物 =====================
   R('h2o', '水', 'H2O', 'oxide', 'liquid', '#cfe8ff', '无色透明液体', 'l'),
+  R('h2o2', '双氧水', 'H2O2', 'oxide', 'liquid', '#e6f2ff', '无色液体，遇碘化钾/二氧化锰剧烈分解放氧（大象牙膏）', 'l'),
   R('cuo', '氧化铜', 'CuO', 'oxide', 'solid', '#232327', '黑色粉末'),
   R('fe2o3', '氧化铁', 'Fe2O3', 'oxide', 'solid', '#8e3b1e', '红棕色粉末（铁锈主要成分）'),
   R('fe3o4', '四氧化三铁', 'Fe3O4', 'oxide', 'solid', '#23262b', '黑色晶体，有磁性'),

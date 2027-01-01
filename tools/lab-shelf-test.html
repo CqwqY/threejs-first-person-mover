@@ -80,7 +80,11 @@ try {
     interact.update(0.016);
     return interact._hover ? interact._hover.name : null;
   };
-  window.__key = (code) => window.dispatchEvent(new KeyboardEvent('keydown', { code, bubbles: true }));
+  window.__key = (code) => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { code, bubbles: true }));
+    // 游戏里 F 由 Game._interactKey 分派到 LabInteract.assembleKey，这里补同一条链路
+    if (code === 'KeyF' && interact.isEnabled()) interact.assembleKey();
+  };
   window.__step = (dt = 0.016) => { interact.update(dt); focus.update(dt); tool.update(); lab.update(dt); renderer.render(scene, camera); };
   window.__step();
   // 持续渲染帧：让 CSS 过渡（底部抽屉滑入）在无头浏览器里也能推进
