@@ -333,12 +333,19 @@ export function stepThermal(item, Q, dt = 0, opts = {}) {
   return { T: item.temperatureK, events, changed, Qused };
 }
 
-/** 环境散热功率（W）：牛顿冷却 + 线性化辐射（4σ ε A T³ ΔT，玻璃 ε≈0.85） */
-export function coolingPower(temperatureK, areaCm2 = 40, h = 0.0012, emissivity = 0.85) {
+/**
+ * 环境散热功率（W）：牛顿冷却 + 线性化辐射（4σ ε A T³ ΔT，玻璃 ε≈0.85）。
+ * h 的单位是 W/(m²·K)（桌面自然对流 ≈ 8），面积按 cm² 传入、内部换算成 m²。
+ * 60 cm² 的烧杯在 100 ℃ 时：对流 ≈ 8×0.006×75 = 3.6 W，辐射 ≈ 0.45 W —— 与真实量级一致；
+ * 此前 h 取 0.0012 且面积未换算，散热只有真实值的约 1/5，关火后要一小时才凉。
+ */
+export function coolingPower(temperatureK, areaCm2 = 40, h = 8, emissivity = 0.85) {
   const dT = temperatureK - T_AMBIENT;
-  const A = Math.max(1, areaCm2);
-  const conv = h * A * dT;
-  const rad = 4 * 5.670374419e-8 * emissivity * (A * 1e-4)
+  const A = Math.max(1, areaCm2) * 1e-4; // cm² → m²
+  // 热得越厉害自然对流越强（瑞利数 ∝ ΔT）：h 随过热度线性增大到 2 倍（ΔT ≥ 80 K）
+  const hEff = h * Math.min(2, 1 + Math.max(0, dT) / 80);
+  const conv = hEff * A * dT;
+  const rad = 4 * 5.670374419e-8 * emissivity * A
     * Math.pow(Math.max(1, temperatureK), 3) * dT;
   return conv + rad;
 }

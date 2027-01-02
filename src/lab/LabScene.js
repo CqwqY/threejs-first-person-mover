@@ -124,7 +124,8 @@ export const LAB_ITEMS = [
   { name: 'rubber_stopper_hole', label: '带孔橡胶塞', category: 'gas', glb: 'equipment' },
   { name: 'gas_bag', label: '气囊 2L', category: 'gas', glb: 'equipment' },
   { name: 'gas_valve', label: '玻璃活塞阀', category: 'gas', glb: 'equipment' },
-  { name: 'rubber_hose', label: '橡胶软管', category: 'gas', glb: 'equipment' },
+  // 橡胶软管：不直接摆放（hidden），由「手持导气管对准另一根导气管按 F」生成 —— 胶塞 → 导气管 → 胶管 → 导气管 → 收集容器
+  { name: 'rubber_hose', label: '橡胶软管', category: 'gas', glb: 'equipment', hidden: true },
   { name: 'matchbox', label: '火柴盒', category: 'heat', glb: 'equipment' },
   { name: 'match', label: '火柴', category: 'heat', glb: 'equipment' },
   { name: 'test_tube_holder', label: '试管夹', category: 'equipment', glb: 'equipment' },
@@ -136,6 +137,10 @@ export const LAB_ITEMS = [
   { name: 'bulb_holder', label: '小灯泡 2.5V', category: 'circuit', glb: 'physics' },
   { name: 'switch_single', label: '单刀开关', category: 'circuit', glb: 'physics' },
   { name: 'resistor_10', label: '定值电阻 10Ω', category: 'circuit', glb: 'physics' },
+  // 电解器材（模型在 lab-electro.glb，由 blender/build_lab_electro.py 无头生成）：电解槽本体带两根碳棒 + 两个接线柱；
+  // 碳棒电极可单独插进烧杯做简易电解。接线柱坐标见 physics/circuitLab.js 的 CIRCUIT_META。
+  { name: 'electrolysis_cell', label: '电解槽（碳棒电极）', category: 'circuit', glb: 'electro' },
+  { name: 'electrode_carbon', label: '碳棒电极', category: 'circuit', glb: 'electro' },
 ];
 const LABELS_HINT = new Map(LAB_ITEMS.map((i) => [i.name, i.label]));
 
@@ -181,10 +186,19 @@ function box(w, h, d, mat, x, y, z) {
 export const CONTAINERS = new Set([
   'beaker_250', 'beaker_100', 'beaker_500', 'flask_conical', 'flask_round', 'volumetric_flask',
   'test_tube', 'graduated_cylinder', 'gas_jar', 'evaporating_dish', 'crucible', 'watch_glass',
-  'gas_bag', 'burette', 'pipette',
+  'gas_bag', 'burette', 'pipette', 'electrolysis_cell',
 ]);
 // 带活塞、能把液体向下排放到接收容器的仪器（阀门开度 = 流量）：分液漏斗分层放液、滴定管/移液管逐滴
 const LIQUID_DISPENSERS = new Set(['separatory_funnel', 'burette', 'pipette']);
+// 分液时判断上下层用的密度（g/cm³）：重相在下、先从活塞放出。未列出的按水处理
+const LIQUID_DENSITY = Object.freeze({ CCl4: 1.59, CHCl3: 1.48, CH2Cl2: 1.33, CS2: 1.26, C6H6: 0.88, C6H5CH3: 0.87, CH3CH2OH: 0.79, C4H10O: 0.71, C2H5OC2H5: 0.71 });
+function liquidDensity(c) {
+  const f = c && c.formula;
+  if (f && LIQUID_DENSITY[f]) return LIQUID_DENSITY[f];
+  if (f && /^(Br2|CHBr3)$/.test(f)) return 2.9;
+  if (c && c.density > 0) return c.density;
+  return 1.0;
+}
 
 // 温度计几何常量（米，实验室局部单位）：总高≈0.255，底部玻璃泡接地；液柱顶端与刻度板 0~100℃ 一一对应
 const THERMO_GEO = Object.freeze({
@@ -638,6 +652,11 @@ const ASSEMBLY = {
     { role: 'clamp', hosts: ['iron_stand'] },
     { role: 'inside', hosts: ['beaker_250', 'beaker_500', 'beaker_100', 'flask_conical', 'flask_round', 'test_tube'] },
   ],
+  // 碳棒电极：插进盛液容器（两根插在同一容器 = 一个电解池），也可夹在铁架台上
+  electrode_carbon: [
+    { role: 'inside', hosts: ['beaker_250', 'beaker_500', 'beaker_100', 'electrolysis_cell', 'gas_jar'] },
+    { role: 'clamp', hosts: ['iron_stand'] },
+  ],
   dropper: [
     { role: 'clamp', hosts: ['iron_stand'] },
     { role: 'inside', hosts: ['test_tube', 'beaker_250', 'flask_conical', 'gas_jar'] },
@@ -670,6 +689,8 @@ const ASSEMBLY = {
     { role: 'hose_end', hosts: ['rubber_hose'] },
     { role: 'onTop', hosts: ['flask_conical', 'flask_round', 'gas_jar', 'beaker_250', 'test_tube'] },
     { role: 'clamp', hosts: ['iron_stand'] },
+    // 手持导气管对准另一根导气管的出气臂按 F：两者之间自动生成一段橡胶软管把管口套住（真实操作：导管→胶管→导管）
+    { role: 'hoseJoin', hosts: ['delivery_tube'], heldOnly: true },
   ],
   rubber_hose: [
     { role: 'hose', hosts: ['delivery_tube'] },
@@ -701,8 +722,13 @@ const MATCH_GAP_MAX = 0.05;     // 最高：距口 5 cm
 const MATCH_GAP_STEP = 0.008;   // 每次调高一档 8 mm
 const MATCH_IGNITE_MAX_GAP = 0.03; // 火焰够得到瓶口的最大距离（再高就点不着逸出气体）
 const STOPPER_POP_ATM = 1.35;      // 封闭容器受热膨胀：瓶内压强超过约 1.35 atm（137 kPa）把橡胶塞顶飞
+const THERMO_TIME_SCALE = 6;       // 热学时钟倍率（见 _updateThermal）：只放大热量的时间积分，不改沸点 / 潜热 / 散热规律
 const GAS_GEN_RATE = 0.02;         // 反应产气释放进物理气腔的速率（mol/s）：快反应的产气也陆续冒出，不在一帧内塞满瓶子
 const TUBE_AIM_TARGETS = new Set(['rubber_hose', 'delivery_tube', 'gas_jar', 'water_trough', 'gas_bag', 'gas_valve']);
+// 导气管可拉长（参考 NB 实验室）：长端默认 0.068 m，按住 G 上下拖动可延长，排空气法要伸到瓶底
+const TUBE_BASE_LEN = 0.068;       // 模型长端长度（米）
+export const TUBE_STRETCH_MAX = 0.45; // 最多再延长 45 cm（总长 ≈ 52 cm，够到桌上 25 cm 高的集气瓶底）
+const TUBE_STRETCH_STEP = 0.03;    // 只按一下 G（不拖动）每档 3 cm
 // 反向索引：host -> [{ child, role }]，host 后放时把附近散落的子件吸过来
 const HOST_CHILDREN = {};
 for (const [child, rules] of Object.entries(ASSEMBLY)) {
@@ -922,10 +948,11 @@ export class LabScene {
     const load = (file) => new Promise((resolve, reject) => {
       loader.load(this.assetBaseUrl + file, resolve, undefined, reject);
     });
-    const [g, e, p] = await Promise.all([
+    const [g, e, p, el] = await Promise.all([
       load('lab-glassware.glb').catch((err) => { console.warn('[LabScene] 玻璃仪器模型加载失败:', err); return null; }),
       load('lab-equipment.glb').catch((err) => { console.warn('[LabScene] 设备模型加载失败:', err); return null; }),
       load('lab-physics.glb').catch((err) => { console.warn('[LabScene] 电学元件模型加载失败:', err); return null; }),
+      load('lab-electro.glb').catch((err) => { console.warn('[LabScene] 电解器材模型加载失败:', err); return null; }),
     ]);
     const collect = (gltf, bucket) => {
       if (!gltf || !gltf.scene) return 0;
@@ -967,6 +994,7 @@ export class LabScene {
     const ng = collect(g, this.prototypes.glassware = {});
     const ne = collect(e, this.prototypes.equipment = {});
     const np = collect(p, this.prototypes.physics = {});
+    const nel = collect(el, this.prototypes.electro = {});
     this._loaded = true;
     if (ng === 0 && ne === 0 && np === 0) {
       throw new Error('三个仪器模型都没加载到（lab-glassware.glb / lab-equipment.glb / lab-physics.glb）');
@@ -1705,7 +1733,7 @@ export class LabScene {
     // 接线柱色帽（罩住模型里的小圆帽，>= 模型 4.6mm 半径才能看见）
     const capGeo = new THREE.SphereGeometry(0.0052, 10, 8);
     extraGeos.push(capGeo);
-    for (let t = 0; t < 2; t++) {
+    for (let t = 0; t < m.terminals.length; t++) {
       const p = m.terminals[t];
       let mat = tm.gold;
       if (m.type === 'battery') mat = t === 0 ? tm.red : tm.black;
@@ -2145,6 +2173,15 @@ export class LabScene {
       const frac = name === 'thermometer' ? 0.10 : 0.35;
       local.set(0, rest ? (rest.min.y + (rest.max.y - rest.min.y) * frac)
         : ((hb.min.y - hp.y) + (hb.max.y - hb.min.y) * frac), 0).applyQuaternion(qh);
+      // 两根碳棒电极插在同一容器时左右分开（各偏 2.2 cm），不重叠
+      if (name === 'electrode_carbon') {
+        let n = 0;
+        for (const c of this.placed) {
+          if (c !== child && c.assembled && c.assembled.hostId === host.id && c.assembled.role === 'inside' && c.name === name) n++;
+        }
+        const off = new THREE.Vector3(n % 2 === 0 ? -0.022 : 0.022, 0, 0).applyQuaternion(qh);
+        local.add(off);
+      }
     }
     else if (role === 'onTop') {
       local.set(0, rest ? rest.max.y : (hb.max.y - hp.y), 0).applyQuaternion(qh);
@@ -2594,8 +2631,10 @@ export class LabScene {
       // 导气管是 L 形弯管（模型局部：长端自由端 (-0.068, 0.005)，短端出气口 (0.025, 0.068)）。
       // 端口必须取真实管口，不能用包围盒上下沿 —— 竖起来插进胶塞后包围盒顶/底是弯头与另端，取错会把气路建歪。
       const toLab = (x, y, z) => new THREE.Vector3(x, y, z).applyQuaternion(q).add(base);
+      // 拉长（NB 实验室式）：长端沿局部 -X 向外延长 item.tubeLen 米（0 ~ TUBE_STRETCH_MAX），管口随之移动
+      const ext = Math.max(0, Math.min(TUBE_STRETCH_MAX, Number(item.tubeLen) || 0));
       return [
-        { id: 'in', type: 'tubeIn', pos: toLab(-0.068, 0.005, 0), dir: new THREE.Vector3(0, -1, 0).applyQuaternion(q).normalize() },
+        { id: 'in', type: 'tubeIn', pos: toLab(-0.068 - ext, 0.005, 0), dir: new THREE.Vector3(0, -1, 0).applyQuaternion(q).normalize() },
         { id: 'out', type: 'tubeOut', pos: toLab(0.025, 0.068, 0), dir: new THREE.Vector3(0, 1, 0).applyQuaternion(q).normalize() },
       ];
     }
@@ -2781,11 +2820,21 @@ export class LabScene {
           for (const pb of ports[j].ports) {
             let d = pa.pos.distanceTo(pb.pos);
             const A0 = ports[i].item, B0 = ports[j].item;
-            // 导气管口正对容器口上方（水平偏差 < 1.2 cm、垂直 ≤ 30 cm）也算插入：铁架台夹着的试管位置高，
-            // 导气管够不到桌面上的集气瓶 —— 视为管子向下延长伸进瓶里（排空气法导管要伸到瓶底）
-            const aboveMouth = Math.hypot(pa.pos.x - pb.pos.x, pa.pos.z - pb.pos.z) < 0.012 && Math.abs(pa.pos.y - pb.pos.y) < 0.3
-              && ((CONTAINER_PLUGS.has(A0.name) && pb.type === 'mouth') || (CONTAINER_PLUGS.has(B0.name) && pa.type === 'mouth'));
-            if (d > 0.035 && !aboveMouth) continue;
+            // 导气管必须真的伸进容器才算插入（NB 实验室式）：管口在容器口正上方（水平偏差 < 1.2 cm）且
+            // 位于口与封闭端之间。管子悬在瓶口上方够不到 → 不连通，需要按住 G 把导气管拉长（见 setTubeStretch）。
+            const tubeInto = (tube, box0, port) => {
+              const tip = tube.ports.find((p) => p.type === 'tubeIn');
+              if (!tip) return false;
+              const h = Math.hypot(tip.pos.x - port.pos.x, tip.pos.z - port.pos.z);
+              if (h >= 0.012) return false;
+              const closed = closedEndZ(box0), mouth = port.pos.y;
+              return Math.abs(closed - mouth) < 1e-4 ? tip.pos.y < mouth + 0.005
+                : (closed > mouth ? tip.pos.y > mouth - 0.005 && tip.pos.y < closed + 0.01
+                                  : tip.pos.y < mouth + 0.005 && tip.pos.y > closed - 0.01);
+            };
+            const aboveMouth = ((CONTAINER_PLUGS.has(A0.name) && pb.type === 'mouth' && A0.name === 'delivery_tube' && tubeInto(ports[i], B0, pb))
+              || (CONTAINER_PLUGS.has(B0.name) && pa.type === 'mouth' && B0.name === 'delivery_tube' && tubeInto(ports[j], A0, pa)));
+            if (!aboveMouth && d > 0.035) continue;
             d = Math.min(d, 0.03);
             const A = ports[i].item, B = ports[j].item;
             if (A.name === 'rubber_stopper' || B.name === 'rubber_stopper') continue; // 实心塞不导气
@@ -3000,8 +3049,8 @@ export class LabScene {
     if (take <= 1e-6) return;
     let moved = 0;
     if (item.name === 'separatory_funnel') {
-      // 先放下层（按加入顺序倒序：后加的视为重相在下）
-      const order = liquids.slice().reverse();
+      // 先放下层：按密度从大到小（重相在下）。密度见 LIQUID_DENSITY，未列出的按水处理
+      const order = liquids.slice().sort((a, b) => liquidDensity(b) - liquidDensity(a));
       for (const c of order) {
         const d = Math.min(c.mass, take - moved);
         if (d <= 0) break;
@@ -3924,15 +3973,30 @@ export class LabScene {
     if (item.panelHeat) powerW += 42;
     const areaCm2 = item.name === 'test_tube' ? 26 : 60;
     const lossW = coolingPower(item.temperatureK, areaCm2);
-    let Q = (powerW - lossW) * dt;
+    // 热学时间加速：真实酒精灯把 100 mL 水烧开要十几分钟，游戏里用 6 倍热学时钟（≈ 3 min 烧开、关火 ≈ 1 min 明显变凉）。
+    // 功率、热容、潜热全部按真实值算，只是 dt 放大 —— 沸点、汽化量、散热趋势都不变。
+    const hdt = dt * THERMO_TIME_SCALE;
+    let Q = (powerW - lossW) * hdt;
+    // 敞口容器里热水的水面蒸发带走潜热（真实烧杯凉得快的主因）：
+    // 蒸发通量按相对湿度差估算（~ 2.5e-8 kg/(m²·s·Pa) × 水汽压差），100 ℃ 时约 0.03 g/s
+    const liq = (item.contents || []).filter((c) => c.kind === 'liquid' && Number(c.mass) > 0);
+    const comp0 = this.gasNetwork.get(item.id);
+    if (liq.length && comp0 && !comp0.sealed) {
+      const pSat = 610.78 * Math.exp(17.27 * (item.temperatureK - 273.15) / (item.temperatureK - 35.85)); // Pa，Magnus 公式
+      const mRate = Math.max(0, 2.5e-8 * pSat * (areaCm2 * 0.35 * 1e-4)) * hdt; // kg
+      if (mRate > 0) {
+        const evap = this._evaporateLiquids(item, mRate * 1000, item.temperatureK);
+        if (evap > 0) Q -= evap * 2257; // 汽化潜热 2257 J/g
+      }
+    }
     if (item._reactionHeatJ) {
-      const d = Math.min(Math.abs(item._reactionHeatJ), Math.abs(Q) + 200 * dt);
+      const d = Math.min(Math.abs(item._reactionHeatJ), Math.abs(Q) + 200 * hdt);
       const sign = Math.sign(item._reactionHeatJ);
       Q += sign * d;
       item._reactionHeatJ -= sign * d;
       if (Math.abs(item._reactionHeatJ) < 0.1) item._reactionHeatJ = 0;
     }
-    const res = stepThermal(item, Q, dt, { extraC: 25, maxT: 900 });
+    const res = stepThermal(item, Q, hdt, { extraC: 25, maxT: 900 });
     if (item._fluid) {
       item._fluid.viscosity = liquidViscosityAt(item.contents.filter((c) => c.kind === 'liquid'), item.temperatureK);
     }
@@ -4000,6 +4064,28 @@ export class LabScene {
       this._logExperiment({ kind: 'thermal', title: '受热膨胀顶塞', formula: 'P', T, pressureKPa: kpa });
     }
     return popped;
+  }
+
+  /** 敞口容器水面蒸发：从液体里按比例抽走 massG 克，以蒸气注入气腔；返回实际蒸发的克数 */
+  _evaporateLiquids(item, massG, T) {
+    const liq = (item.contents || []).filter((c) => c.kind === 'liquid' && Number(c.mass) > 1e-6);
+    if (!liq.length || !(massG > 0)) return 0;
+    const total = liq.reduce((s, c) => s + Number(c.mass), 0);
+    let took = 0;
+    for (const c of liq) {
+      const d = Math.min(Number(c.mass), massG * Number(c.mass) / total);
+      if (!(d > 0)) continue;
+      c.mass -= d; c.mol = c.mw ? c.mass / c.mw : null;
+      took += d;
+      const box = this._containerBox(item);
+      const z = box ? box.max.y - 0.005 : item.y;
+      this.gasNetwork.inject(item.id, c.formula, c.mw ? d / c.mw : 0, z);
+    }
+    if (took > 0) {
+      item.contents = item.contents.filter((c) => c.kind !== 'liquid' || c.mass > 1e-6);
+      this._syncContents(item);
+    }
+    return took;
   }
 
   /**
@@ -4137,6 +4223,59 @@ export class LabScene {
   matchGapOf(item) {
     if (!item || item.name !== 'match') return null;
     return Number.isFinite(item.matchGap) ? item.matchGap : MATCH_TOP_GAP;
+  }
+
+  /** 导气管当前拉长量（米，0 = 模型原长） */
+  tubeStretchOf(item) {
+    if (!item || item.name !== 'delivery_tube') return null;
+    const v = Number(item.tubeLen);
+    return Number.isFinite(v) ? Math.max(0, Math.min(TUBE_STRETCH_MAX, v)) : 0;
+  }
+
+  /**
+   * 拉长 / 缩短导气管（NB 实验室式）：长端沿局部 -X 延长 len 米，管口（tubeIn）随之移动。
+   * 视觉上在长端末尾接一段同材质玻璃细管（lab-tube-ext），原弯管网格不缩放变形。
+   * 返回 { ok, len }。
+   */
+  setTubeStretch(item, len) {
+    if (!item || item.name !== 'delivery_tube' || !item.object) return { ok: false };
+    const v = Math.max(0, Math.min(TUBE_STRETCH_MAX, Number(len) || 0));
+    item.tubeLen = v;
+    let ext = item.object.getObjectByName('lab-tube-ext');
+    if (v > 1e-4) {
+      if (!ext) {
+        let srcMat = null;
+        item.object.traverse((o) => { if (!srcMat && o.isMesh && o.material && o.material.isMeshStandardMaterial) srcMat = o.material; });
+        const geo = new THREE.CylinderGeometry(0.004, 0.004, 1, 10, 1, true);
+        geo.rotateZ(Math.PI / 2); // 轴向 → 局部 X
+        const mat = srcMat ? srcMat.clone() : new THREE.MeshStandardMaterial({
+          color: 0xdfeef2, roughness: 0.08, metalness: 0, transparent: true, opacity: 0.45, depthWrite: false,
+        });
+        ext = new THREE.Mesh(geo, mat);
+        ext.name = 'lab-tube-ext';
+        ext.userData.proc = true;
+        ext.renderOrder = 11;
+        item.object.add(ext);
+      }
+      ext.visible = true;
+      ext.scale.set(v, 1, 1);
+      ext.position.set(-TUBE_BASE_LEN - v * 0.5, 0.005, 0);
+    } else if (ext) {
+      ext.visible = false;
+    }
+    item.object.updateMatrixWorld(true);
+    this.rebakeItem(item);
+    this.recomputeGasTopology();
+    return { ok: true, len: v };
+  }
+
+  /** 导气管尖端到某容器封闭端（正放瓶底 / 倒置瓶顶）还差多少米；不在容器口正上方返回 null */
+  tubeReachGap(item, jar) {
+    if (!item || item.name !== 'delivery_tube' || !jar) return null;
+    const tip = this.portsOf(item).find((p) => p.type === 'tubeIn');
+    const mp = this.portsOf(jar).find((p) => p.type === 'mouth');
+    if (!tip || !mp) return null;
+    return Math.hypot(tip.pos.x - mp.pos.x, tip.pos.z - mp.pos.z) < 0.012 ? tip.pos.y - mp.pos.y : null; // >0：管口悬在瓶口上方，差这么多才伸进瓶
   }
 
   /**
@@ -5309,6 +5448,7 @@ export class LabScene {
       clampPivot: p._clampPivot ? { ...p._clampPivot } : null,
       lit: !!p.lit, inverted: !!p.inverted, tiltDeg: p.tiltDeg || 0,
       gap: p.name === 'match' && Number.isFinite(p.matchGap) ? p.matchGap : undefined,
+      tubeLen: p.name === 'delivery_tube' ? (Number(p.tubeLen) || 0) : undefined,
       contents: Array.isArray(p.contents) ? p.contents.map((c) => ({ ...c })) : [],
       dx: p.x - root.x,
       dy: p.object.position.y - root.object.position.y,
@@ -5332,6 +5472,7 @@ export class LabScene {
       else item.lit = true;
     }
     if (part.clampPivot) item._clampPivot = { ...part.clampPivot };
+    if (item.name === 'delivery_tube' && Number(part.tubeLen) > 0) this.setTubeStretch(item, part.tubeLen);
     const pitch = part.pitch != null ? part.pitch : (part.tiltDeg || 0);
     const yaw = part.yaw != null ? part.yaw : (part.rotY || 0);
     if (item.name === 'match' && item.assembled && item.assembled.role === 'onTop') {
@@ -5378,6 +5519,13 @@ export class LabScene {
     const attach = opts && opts.attachTo;
     const multi = combo.parts.length > 1;
     let root;
+    if (attach && attach.role === 'hoseJoin') {
+      // 手持导气管对准另一根导气管按 F：两者之间生成软管（见 joinTubesWithHose）
+      const jr = this.joinTubesWithHose(attach.host, null, x, z);
+      if (!jr.ok) return { ok: false, reason: jr.reason };
+      this._restorePartState(jr.tube, rootPart);
+      return { ok: true, items: [jr.tube, jr.hose] };
+    }
     if (attach && attach.host && this.placed.indexOf(attach.host) >= 0) {
       root = this.placeItem(rootPart.name, attach.host.x, attach.host.z, rotY, { skipAssemble: true });
       if (!root) return { ok: false, reason: '放置失败' };
@@ -5475,16 +5623,60 @@ export class LabScene {
   findAssemblyForHeld(combo, hover) {
     if (!combo || !Array.isArray(combo.parts) || !combo.parts.length || !hover || !hover.name) return null;
     if (hover.isBottle || hover.name === 'reagent_shelf' || hover.name === 'fume_hood') return null;
+    // 接胶管：手里只有一根导气管、准星指着另一根「出气臂还空着」的导气管 → 在两者之间生成软管
+    if (combo.parts.length === 1 && combo.parts[0].name === 'delivery_tube' && hover.name === 'delivery_tube'
+      && !this._tubeOutBusy(hover)) {
+      return { mode: 'attachToHover', role: 'hoseJoin', host: hover, childName: 'delivery_tube' };
+    }
     for (const part of combo.parts) {
       const rules = ASSEMBLY[part.name];
       if (!rules) continue;
       for (const rule of rules) {
+        if (rule.heldOnly) continue; // heldOnly 规则只走上面的专门判定
         if (rule.hosts.indexOf(hover.name) >= 0) {
           return { mode: 'attachToHover', role: rule.role, host: hover, childName: part.name };
         }
       }
     }
     return null;
+  }
+
+  /** 导气管的出气臂是否已经被软管 / 别的导气管占用（占用后就不能再接胶管） */
+  _tubeOutBusy(tube) {
+    return this.placed.some((p) => p !== tube && p.assembled && p.assembled.hostId === tube.id
+      && (p.assembled.role === 'hose' || p.assembled.role === 'hose_end'));
+  }
+
+  /**
+   * 手持导气管 newTube 对准 hostTube 按 F：在两者之间生成橡胶软管。
+   * 软管套住 hostTube 的出气臂（role=hose），新导气管再套到软管另一端（role=hose_end），
+   * 新导气管落在软管出气方向、距 hostTube 0.22 m 处（桌面高度），之后玩家可 Q 取起它移到收集容器口。
+   * 返回 { ok, hose, tube } 或 { ok:false, reason }。
+   */
+  joinTubesWithHose(hostTube, newTube, x, z) {
+    if (!hostTube) return { ok: false, reason: '没有可连接的导气管' };
+    if (this._tubeOutBusy(hostTube)) return { ok: false, reason: '这根导气管的出气口已经接了软管' };
+    const hose = this.placeItem('rubber_hose', hostTube.x, hostTube.z, 0, { skipAssemble: true });
+    if (!hose) return { ok: false, reason: '软管放置失败' };
+    if (!this._attachTo(hostTube, hose, 'hose')) { this.removeItem(hose.id); return { ok: false, reason: '无法套住出气口' }; }
+    this.rebakeItem(hose);
+    // 新导气管落在软管另一端的出气方向上；玩家给了目标点就用它（限 0.12 ~ 1.4 m）
+    // 新导气管的位置由 _attachTo(hose, tube, 'hose_end') 按软管 hoseB 口精确定位，这里只需放到附近（玩家给的目标点方向）
+    const pb = this.portsOf(hose).find((p) => p.type === 'hoseB');
+    let dir = pb && pb.dir ? pb.dir.clone() : new THREE.Vector3(1, 0, 0);
+    dir.y = 0;
+    if (dir.lengthSq() < 1e-6) dir.set(1, 0, 0);
+    dir.normalize();
+    const anchor = pb ? pb.pos : hose.object.position;
+    const tube = this.placeItem('delivery_tube', anchor.x + dir.x * 0.02, anchor.z + dir.z * 0.02, 0, { skipAssemble: true });
+    if (!tube) { this.removeItem(hose.id); return { ok: false, reason: '导气管放置失败' }; }
+    if (!this._attachTo(hose, tube, 'hose_end')) {
+      this.removeItem(tube.id); this.removeItem(hose.id);
+      return { ok: false, reason: '导气管无法套到软管上' };
+    }
+    this.rebakeItem(tube);
+    this.recomputeGasTopology();
+    return { ok: true, hose, tube };
   }
 
   /**
@@ -6108,6 +6300,111 @@ export class LabScene {
   }
 
   /**
+   * 电解（法拉第定律）：每 0.4 s 汇总一次各电解池的电流，Q = I·t，产物的物质的量 = Q / (z·F)。
+   *  - 电解槽（electrolysis_cell）：本体就是液体容器，两根碳棒固定在槽里。
+   *  - 碳棒电极（electrode_carbon）：必须插在同一个盛液容器里，经「溶液节点」与另一根导通。
+   * 溶液决定产物与电阻：
+   *  - 含 CuSO4：阴极析铜（红色固体）、阳极放 O2（2CuSO4 + 2H2O → 2Cu + O2 + 2H2SO4）
+   *  - 含 NaCl：阴极 H2、阳极 Cl2，溶液生成 NaOH（2NaCl + 2H2O → H2 + Cl2 + 2NaOH）
+   *  - 其它（水 / 稀硫酸 / 稀 NaOH）：2H2O → 2H2 + O2
+   * 气体经 _routeGasMol 注入容器的物理气腔，再由导管 / 排水法收集。
+   */
+  _scanElectrolysis() {
+    const F = 96485;
+    const dt = 0.4;
+    const st = this.circuitState;
+    let dirty = false;
+    for (const item of this.placed) {
+      const m = CIRCUIT_META[item.name];
+      if (!m || (m.type !== 'cell' && m.type !== 'electrode')) continue;
+      // ---- 判定这根电极浸在哪个容器里 ----
+      let box = item;
+      if (m.type === 'electrode') {
+        box = item.assembled ? this.placed.find((p) => p.id === item.assembled.hostId) : null;
+      }
+      const liquid = box && Array.isArray(box.contents) ? box.contents.filter((c) => c && c.kind === 'liquid' && Number(c.mass) > 0) : [];
+      const host = liquid.length ? box : null;
+      const hostId = host ? host.id : 0;
+      // 电阻：无液体断路；纯水很大；含电解质明显变小
+      let R = 1e9;
+      if (host) {
+        const f = liquid.map((c) => c.formula);
+        const strong = f.some((x) => /^(NaCl|KCl|CuSO4|H2SO4|NaOH|KOH|KNO3|Na2SO4|HCl|Na2CO3|BaCl2|ZnSO4)$/.test(x || ''));
+        R = strong ? 6 : 2000;
+      }
+      // 两根电极共用一份溶液：每根各承担一半电阻
+      const cellR = m.type === 'electrode' ? R / 2 : R;
+      if (item.cellHost !== hostId || item.cellR !== cellR) {
+        item.cellHost = hostId; item.cellR = cellR; dirty = true;
+      }
+      // ---- 电量 → 产物 ----
+      const r = st && st.perItem ? st.perItem[item.id] : null;
+      const I = r ? Math.abs(r.current) : 0;
+      if (!host || !(I > 1e-5)) continue;
+      item._cellQ = (item._cellQ || 0) + I * dt;
+      const q = item._cellQ;
+      const FQ = q / F;            // Q/F：单位「mol 电子」
+      item._cellQ = 0;
+      const f = liquid.map((c) => c.formula);
+      const gases = {};            // formula -> mol
+      let solid = null, prod = null;
+      if (f.includes('CuSO4')) {
+        gases.O2 = FQ / 4;
+        solid = { formula: 'Cu', name: '铜', mass: FQ / 2 * 63.5 };
+      } else if (f.includes('NaCl')) {
+        gases.H2 = FQ / 2; gases.Cl2 = FQ / 2;
+        prod = { id: 'naoh', name: '氢氧化钠', formula: 'NaOH', kind: 'liquid', color: '#cfe8ff', colorless: true };
+      } else {
+        gases.H2 = FQ / 2; gases.O2 = FQ / 4;
+      }
+      // 消耗水 / CuSO4 / NaCl（按摩尔计量）；返回 false = 反应物已耗尽
+      const use = (formula, mol) => {
+        const c = liquid.find((x) => x.formula === formula && Number(x.mol) > 0);
+        if (!c) return false;
+        const take = Math.min(Number(c.mol), mol);
+        c.mol = Number(c.mol) - take;
+        c.mass = c.mw ? c.mol * c.mw : c.mass;
+        return take > 0;
+      };
+      // 盐溶液（NaCl / CuSO4 试剂）里的溶剂水不单独记在 contents 里，视为足量；只有纯水时才真的扣水
+      let ok;
+      if (f.includes('CuSO4')) {
+        ok = use('CuSO4', FQ / 2);
+      } else if (f.includes('NaCl')) {
+        ok = use('NaCl', FQ);
+      } else {
+        ok = use('H2O', FQ / 2);
+      }
+      if (!ok) continue;
+      if (!host._bubbles) this._startBubbles(host);
+      for (const g in gases) {
+        if (!(gases[g] > 1e-9)) continue;
+        // 累计产量（敞口电解槽里 H2 很快逸出，气腔存量不代表产量）
+        item._cellProduced = item._cellProduced || {};
+        item._cellProduced[g] = (item._cellProduced[g] || 0) + gases[g];
+        this._routeGasMol(host, g, gases[g]);
+      }
+      this._electroToastT = Math.max(0, (this._electroToastT || 0) - dt);
+      if (this.onToast && this._electroToastT <= 0) {
+        this._electroToastT = 8;
+        const what = f.includes('CuSO4') ? '阴极析出红色铜，阳极放出氧气' : f.includes('NaCl') ? '阴极放出氢气，阳极放出氯气，溶液生成氢氧化钠' : '阴极放出氢气，阳极放出氧气（体积比约 2:1）';
+        this.onToast('电解进行中：' + what + '（' + (I * 1000).toFixed(0) + ' mA）');
+      }
+      // 固体 / 溶液产物攒够 0.2 mmol 才真正加入 contents（避免每 0.4 s 塞一条）
+      host._elecAcc = host._elecAcc || {};
+      if (solid) {
+        host._elecAcc.Cu = (host._elecAcc.Cu || 0) + solid.mass;
+        if (host._elecAcc.Cu >= 63.5 * 2e-4) { this.contentsAdd(host, { id: 'cu', name: '铜', formula: 'Cu', kind: 'solid', color: '#b8603a' }, host._elecAcc.Cu); host._elecAcc.Cu = 0; }
+      }
+      if (prod) {
+        host._elecAcc.NaOH = (host._elecAcc.NaOH || 0) + FQ;
+        if (host._elecAcc.NaOH >= 2e-4) { this.contentsAdd(host, prod, host._elecAcc.NaOH * 40); host._elecAcc.NaOH = 0; }
+      }
+    }
+    if (dirty) this._refreshCircuit();
+  }
+
+  /**
    * 焰色反应（NB 实验室风格）：点着的酒精灯 / 本生灯上方有铂丝、燃烧匙或盛盐容器时，
    * 火焰按金属离子真实显色，仪器上方飘字并给出观察说明。
    */
@@ -6570,6 +6867,7 @@ export class LabScene {
       this._scanMatchIgnition();
       this._scanSpoonInGas();
       this._scanFlameTests();
+      this._scanElectrolysis();
     }
       this._updateDisplacement();
       for (const item of this.placed) {

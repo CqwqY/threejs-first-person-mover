@@ -11,7 +11,7 @@
 import * as THREE from 'three';
 import { isEditableTarget } from '../core/Input.js';
 import { isCoarsePointer } from '../util/isCoarse.js';
-import { LAB_ITEMS, CONTAINERS, POSEABLE } from './LabScene.js';
+import { LAB_ITEMS, CONTAINERS, POSEABLE, TUBE_STRETCH_MAX } from './LabScene.js';
 import { reagentToolOf } from './LabPour.js';
 import { kindDoseMass } from './chem/stoich.js';
 import { isCircuitItem } from './physics/circuitLab.js';
@@ -53,8 +53,8 @@ const INFO = {
   funnel_glass: '漏斗：过滤时架在锥形瓶/烧杯上，或放在铁圈上',
   separatory_funnel: '分液漏斗：分离互不相溶的液体，夹在铁架台上',
   condenser: '直形冷凝管：蒸馏时通冷水冷凝蒸气，夹在铁架台上',
-  delivery_tube: '导气管：手持对准带孔胶塞按 F 捅进塞孔；橡胶软管套住两根导气管后，气体按真实压差/浮力自行流动',
-  rubber_hose: '橡胶软管：手持对准导气管自由端按 F 套住，另一端再套第二根导气管，连接两件仪器构成物理气路',
+  delivery_tube: '导气管：对准带孔胶塞按 F 穿入；手持对准另一根导气管的出气臂按 F → 自动套上胶管把两管相接；对准收集容器口按 F 伸入；按 G / 按住 G 拖动可拉长，排空气法要伸到瓶底',
+  rubber_hose: '橡胶软管（由连接两根导气管自动生成）：套住导气管出气口，另一端接第二根导气管',
   thermometer: '温度计：竖直放置，玻璃泡浸入液体（放进烧杯/锥形瓶/试管，或夹在铁架台上）；按 V / 点「查看」读当前示数（℃ / K）',
   dropper: '胶头滴管：逐滴加入液体试剂',
   gas_jar: '集气瓶：瓶口向上收集比空气重的气体（向上排空气法）；按 G 调倾角到 180° 倒置后瓶口向下，收集比空气轻的气体（向下排空气法）；Shift+G 调朝向',
@@ -832,6 +832,14 @@ export class LabInteract {
     if (ev.code === 'KeyG') {
       // 按住 G：进入鼠标平滑调整（上下移动改倾角/火柴高度，Shift 改为左右移动改朝向）；只点一下仍走档位步进
       if (this._hover && this._beginAdjust(this._hover, ev.shiftKey ? 'yaw' : 'pitch')) return;
+      if (this._hover && this._hover.name === 'delivery_tube' && this.lab.setTubeStretch) {
+        // 只点一下 G：导气管按档拉长，拉满后回到最短
+        const cur = this.lab.tubeStretchOf(this._hover) || 0;
+        const next = cur + 0.03 > TUBE_STRETCH_MAX + 1e-6 ? 0 : cur + 0.03;
+        const r = this.lab.setTubeStretch(this._hover, next);
+        if (r.ok) this.onToast('导气管 +' + Math.round(r.len * 100) + ' cm（按住 G 上下拖动可连续调）' + this._tubeReachNote(this._hover));
+        return;
+      }
       if (ev.shiftKey) this.yawHover();
       else this.invertHover();
       return;
@@ -1388,7 +1396,16 @@ export class LabInteract {
     if (this.onContentsChanged) this.onContentsChanged(part);
   }
 
-  // ---- 姿态 / 火柴高度：按住 G 移鼠标平滑调整（手机按住按钮上下拖动） ----
+  /** 导气管尖端与其正下方容器底的差距提示（拉伸导气管时用） */
+  _tubeReachNote(tube) {
+    if (!tube || typeof this.lab.tubeReachGap !== 'function') return '';
+    const jar = this.lab.placed.find((p) => p !== tube && CONTAINERS.has(p.name) && this.lab.tubeReachGap(tube, p) != null);
+    if (!jar) return '';
+    const gap = this.lab.tubeReachGap(tube, jar);
+    return gap > 0.005 ? ' · 离' + this._label(jar.name) + '底还差 ' + Math.round(gap * 100) + ' cm' : ' · 已伸到瓶底';
+  }
+
+  // ---- 姿态 / 火柴高度 / 导气管长度：按住 G 移鼠标平滑调整（手机按住按钮上下拖动） ----
   /**
    * 进入平滑调整；返回 false 表示该目标/操作不支持平滑（调用方退回原档位切换）。
    * mode: 'pitch'（G：倾角/火柴高度/夹持倾角）| 'yaw'（Shift+G：朝向）
@@ -1403,6 +1420,8 @@ export class LabInteract {
       kind = 'clamp';
     } else if (POSEABLE.has(item.name) && typeof this.lab.adjustPose === 'function') {
       kind = mode === 'yaw' ? 'yaw' : (mode === 'roll' ? 'roll' : 'pitch');
+    } else if (item.name === 'delivery_tube' && typeof this.lab.setTubeStretch === 'function') {
+      kind = 'stretch'; // 导气管：上下拖动拉长 / 缩短（够到集气瓶底）
     }
     if (!kind) return false;
     const a = {
@@ -1446,6 +1465,11 @@ export class LabInteract {
       if (!dy && !dx) return;
       const r = this.lab.adjustPose(a.item, 0, 0, -dy * 0.5 - dx * 0.3, { live: true });
       if (r) this._showAdjTip('滚转 ' + Math.round(r.roll) + '°');
+    } else if (a.kind === 'stretch') {
+      if (!dy) return;
+      const cur = this.lab.tubeStretchOf(a.item) || 0;
+      const r = this.lab.setTubeStretch(a.item, cur - dy * 0.0006);
+      if (r && r.ok) this._showAdjTip('导管 +' + Math.round(r.len * 100) + ' cm' + this._tubeReachNote(a.item));
     } else if (a.kind === 'gap') {
       if (!dy) return;
       const g = typeof this.lab.matchGapOf === 'function' ? this.lab.matchGapOf(a.item) : null;

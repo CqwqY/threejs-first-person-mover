@@ -14,7 +14,9 @@ const CATS = [
 ];
 const PRESET_KIT = [
   'iron_stand', 'alcohol_burner', 'test_tube', 'rubber_stopper_hole',
-  'delivery_tube', 'rubber_hose', 'gas_jar', 'gas_valve', 'gas_bag', 'matchbox',
+  // 橡胶软管不再是玩家可直接摆放的器材：它是「手持导气管对准另一根导气管按 F」的连接产物（见 LabScene.joinTubesWithHose）。
+  // 预设实验套件仍会预先摆好软管。
+  'delivery_tube', 'gas_jar', 'gas_valve', 'gas_bag', 'matchbox',
 ];
 
 export class InstrumentRackPanel {
@@ -83,6 +85,7 @@ export class InstrumentRackPanel {
     );
 
     const list = LAB_ITEMS.filter((i) => {
+      if (i.hidden) return false; // 例如橡胶软管：由连接操作生成，不在面板里直接摆放
       if (i.category !== this._cat) return false;
       if (!this._query) return true;
       return (i.name + ' ' + i.label).toLowerCase().includes(this._query);

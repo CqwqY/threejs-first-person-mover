@@ -37,6 +37,18 @@ export const CIRCUIT_META = {
     type: 'resistor', value: 10, label: '定值电阻', spec: '10 Ω',
     tNames: ['左接线柱', '右接线柱'], terminals: [[-0.030, 0.028, 0], [0.030, 0.028, 0]],
   },
+  // 电解器材（模型 lab-electro.glb，blender/build_lab_electro.py 生成）。
+  // solverType = 电阻负载：电阻由槽内液体决定（LabScene 每步写 item.cellR：无液体 ≈ 断路、纯水很大、电解质溶液小）。
+  // type 'cell' / 'electrode' 是显示与电解判定用的类别；LabScene._scanElectrolysis 按 item.cellCharge 累计电量。
+  electrolysis_cell: {
+    type: 'cell', solverType: 'resistor', value: 500, label: '电解槽', spec: '碳棒电极 ×2 · 电阻随槽内液体变化',
+    tNames: ['左电极（接电源负极 = 阴极）', '右电极（接电源正极 = 阳极）'],
+    terminals: [[-0.030, 0.096, -0.022], [0.030, 0.096, -0.022]],
+  },
+  electrode_carbon: {
+    type: 'electrode', solverType: 'resistor', value: 250, label: '碳棒电极', spec: '插进盛有电解质溶液的容器；两根分别接电源正负极即构成电解池',
+    tNames: ['接线柱'], terminals: [[0, 0.112, -0.010]],
+  },
 };
 
 export function isCircuitItem(name) {
@@ -87,6 +99,9 @@ export function solveLabCircuit(items, wires) {
   };
   const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent.set(ra, rb); };
 
+  // 电解槽：按电阻负载求解，电阻取当前液体写入的 cellR（缺省用规格值）。
+  // 碳棒电极：单接线柱，另一端是「溶液节点」sol:<容器 id> —— 两根电极插在同一杯液体里才导通（item.cellHost = 容器 id，由 LabScene 写入）。
+  const solutionNode = (it) => 'sol:' + (Number(it.cellHost) > 0 ? Number(it.cellHost) : it.id + ':dry');
   for (const it of list) { find(nodeId(it.id, 0)); find(nodeId(it.id, 1)); }
   const byId = new Map(list.map((it) => [it.id, it]));
   const pairs = [];
@@ -104,6 +119,8 @@ export function solveLabCircuit(items, wires) {
   for (const it of list) {
     const type = CIRCUIT_META[it.name].type;
     if (type === 'switch' && !it.closed) continue; // 断开的开关不导通
+    // 电极接线柱经自身电阻连到溶液节点：连通性上并到一起（电阻由求解器元件体现），两根电极再经同一溶液节点相通
+    if (type === 'electrode') { union(nodeId(it.id, 0), solutionNode(it)); continue; }
     union(nodeId(it.id, 0), nodeId(it.id, 1));
   }
   // 只有和电源在同一连通块里的元件才送进求解器（悬空的会被剔掉，避免 MKL 奇异）
@@ -111,14 +128,24 @@ export function solveLabCircuit(items, wires) {
   for (const it of list) {
     if (CIRCUIT_META[it.name].type === 'battery') live.add(find(nodeId(it.id, 0)));
   }
-  const kept = list.filter((it) => live.has(find(nodeId(it.id, 0))) || live.has(find(nodeId(it.id, 1))));
+  const kept = list.filter((it) => {
+    const type = CIRCUIT_META[it.name].type;
+    if (type === 'electrode') return live.has(find(nodeId(it.id, 0))) && live.has(find(solutionNode(it)));
+    return live.has(find(nodeId(it.id, 0))) || live.has(find(nodeId(it.id, 1)));
+  });
 
   // ---- 2. 拼求解器输入 ----
   const comps = kept.map((it) => {
     const m = CIRCUIT_META[it.name];
+    if (m.type === 'electrode') {
+      const v = (Number(it.cellR) > 0 && Number(it.cellR) < 1e8) ? Number(it.cellR) : m.value;
+      return { id: 'i' + it.id, type: 'resistor', value: v, nodes: [nodeId(it.id, 0), solutionNode(it)] };
+    }
     const nodes = [nodeId(it.id, 0), nodeId(it.id, 1)];
     if (m.type === 'switch') return { id: 'i' + it.id, type: 'switch', value: !!it.closed, nodes };
-    return { id: 'i' + it.id, type: m.type, value: m.value, nodes };
+    // 电解槽 / 电极：按电阻负载求解，电阻取当前液体写入的 cellR（缺省用规格值）
+    const v = (m.solverType === 'resistor' && Number(it.cellR) > 0) ? Number(it.cellR) : m.value;
+    return { id: 'i' + it.id, type: m.solverType || m.type, value: v, nodes };
   });
   let res;
   try {
