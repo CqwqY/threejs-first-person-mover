@@ -35,7 +35,7 @@ import { analyzeCombustion, combustionProducts } from './chem/combustion.js';
 import { analyze } from './chem/index.js';
 import {
   T_AMBIENT, specificHeat, heatCapacity, phaseName, stepThermal, coolingPower, contentPhase,
-  stepDissolution, stepCrystallization,
+  stepDissolution, stepCrystallization, THERMO_PROPS,
 } from './chem/phase.js';
 import { REAGENTS } from './chem/reagents.js';
 import { initKinetics, stepKinetics, estimateDuration } from './chem/kinetics.js';
@@ -697,6 +697,8 @@ const ASSEMBLY = {
     { role: 'clamp', hosts: ['iron_stand'] },
     // 手持导气管对准另一根导气管的出气臂按 F：两者之间自动生成一段橡胶软管把管口套住（真实操作：导管→胶管→导管）
     { role: 'hoseJoin', hosts: ['delivery_tube'], heldOnly: true },
+    // 手持导气管对准冷凝管按 F：管子尖端（tubeIn）插到冷凝管进气口，胶管跟着拉过来 —— 蒸馏的接管操作
+    { role: 'toCondenser', hosts: ['condenser'], heldOnly: true },
   ],
   rubber_hose: [
     { role: 'hose', hosts: ['delivery_tube'] },
@@ -767,7 +769,7 @@ const LINK_RECEIVERS = new Set([
   'gas_bag', 'gas_valve', 'rubber_stopper_hole', 'rubber_stopper', 'delivery_tube', 'rubber_hose', 'burette',
 ]);
 // 参与物理气体网络的器件（有真实气腔或导通通道）
-export const GAS_COMPONENT_TYPES = new Set([...CONTAINERS, 'delivery_tube', 'rubber_hose', 'gas_valve', 'rubber_stopper_hole', 'rubber_stopper']);
+export const GAS_COMPONENT_TYPES = new Set([...CONTAINERS, 'delivery_tube', 'rubber_hose', 'gas_valve', 'rubber_stopper_hole', 'rubber_stopper', 'condenser']);
 const LINK_RANGE = 1.1;           // 两台仪器可连接的最大水平距离（米）
 const LINK_MAX_GAS = 3;           // 同一接收容器里同一种气体最多收集几份
 
@@ -2697,6 +2699,16 @@ export class LabScene {
         { id: 'out', type: 'deviceOut', pos: new THREE.Vector3(cx, box.min.y, cz), dir: down },
       ];
     }
+    if (item.name === 'condenser') {
+      // 直形冷凝管：沿局部 X 横放，蒸气从一端进（vaporIn，接导气管 / 烧瓶支管），冷凝液从另一端（dripOut）滴出。
+      // 夹在铁架台上时模型倾斜，端口取包围盒两端中点；drip 在出气端正下方 1.5 cm 处
+      const half = Math.max(0.02, (box.max.x - box.min.x) * 0.5 - 0.012);
+      const midY = (box.min.y + box.max.y) * 0.5;
+      return [
+        { id: 'in', type: 'vaporIn', pos: new THREE.Vector3(box.min.x + 0.012, midY, cz), dir: new THREE.Vector3(-1, 0, 0).applyQuaternion(q) },
+        { id: 'out', type: 'dripOut', pos: new THREE.Vector3(box.max.x - 0.012, midY, cz), dir: new THREE.Vector3(1, 0, 0).applyQuaternion(q) },
+      ];
+    }
     return [];
   }
 
@@ -2737,14 +2749,18 @@ export class LabScene {
       volumeL = 0.006; heightM = 0.03; layers = 1;
     } else if (item.name === 'gas_valve') {
       volumeL = 0.003; heightM = 0.03; layers = 1;
+    } else if (item.name === 'condenser') {
+      // 直形冷凝管：细长管腔 ≈ 8 mL；出液端通大气（接收瓶是敞口的），所以不密封 ——
+      // 否则蒸气 / 膨胀空气进了冷凝管无处可去，前面的烧瓶会被憋到顶飞胶塞
+      volumeL = 0.008; heightM = Math.max(0.02, size.y); layers = 1; mouthAreaM2 = 2e-4;
     } else {
       volumeL = 0.008; heightM = Math.max(0.02, size.y); layers = 1;
     }
     const pitch = item.pose ? item.pose.pitch : 0;
-    const mouthDir = pitch >= 165 ? 'down' : pitch >= 75 ? 'side' : 'up';
+    const mouthDir = item.name === 'condenser' ? 'side' : (pitch >= 165 ? 'down' : pitch >= 75 ? 'side' : 'up');
     // 导管 / 软管 / 胶塞 / 阀门是封闭管壁，开口端由拓扑边（或目标容器）表达；
     // 只有容器（瓶口）才跟外界空气做开放边界交换，否则气体会在半路导管里凭空漏光。
-    const sealed = !CONTAINERS.has(item.name)
+    const sealed = (!CONTAINERS.has(item.name) && item.name !== 'condenser')
       || !!this.placed.some((p) => p.assembled && p.assembled.hostId === item.id && p.assembled.role === 'stopper');
     const underwater = !!(item.assembled && item.assembled.role === 'inTrough');
     const old = this.gasNetwork.get(item.id);
@@ -4510,6 +4526,60 @@ export class LabScene {
   }
 
   /**
+   * 冷凝管（每 0.4 s 一次）：进入冷凝管气腔的蒸气在这里液化 —— 沸点高于冷凝管温度（≈ 室温）的组分
+   * （水蒸气、乙醇、乙酸…）全部冷凝成液体，从出液端滴进正下方的接收容器；不凝的气体（空气、CO₂）留在气腔里慢慢放空。
+   * 这就是蒸馏 / 分馏 / 石油分馏的「蒸气 → 冷凝 → 馏出液」一步。没有接收容器时馏出液滴到桌上（丢失）。
+   */
+  _scanCondensers() {
+    for (const c of this.placed) {
+      if (c.name !== 'condenser') continue;
+      const comp = this.gasNetwork.get(c.id);
+      if (!comp) continue;
+      let total = 0;
+      const take = {};
+      for (const cell of comp.cells) for (const k in cell.n) if (cell.n[k] > 1e-9) { take[k] = (take[k] || 0) + cell.n[k]; total += cell.n[k]; }
+      if (total <= 1e-9) continue;
+      const Tb = (f) => { const p = THERMO_PROPS[f]; return p && p.Tb ? p.Tb : null; };
+      const Tc = Number(c.temperatureK) || T_AMBIENT;
+      let cond = null;
+      for (const k in take) {
+        const tb = Tb(k);
+        if (tb == null || tb <= Tc + 5) continue; // 永久气体 / 低沸点：不凝
+        const mw = formulaMw(k) || 0;
+        if (!(mw > 0)) continue;
+        const got = this.gasNetwork.extract(c.id, k, take[k]);
+        if (!(got > 1e-12)) continue;
+        cond = cond || {};
+        cond[k] = (cond[k] || 0) + got * mw; // g
+      }
+      if (!cond) continue;
+      const drop = this.portsOf(c).find((p) => p.type === 'dripOut');
+      // 出液端正下方最近的一个敞口容器当接收瓶
+      let jar = null, best = 0.12;
+      if (drop) {
+        for (const p of this.placed) {
+          if (p === c || !CONTAINERS.has(p.name)) continue;
+          const dd = Math.hypot(p.x - drop.pos.x, p.z - drop.pos.z);
+          if (dd < best) { jar = p; best = dd; }
+        }
+      }
+      let gotG = 0;
+      for (const k in cond) {
+        gotG += cond[k];
+        if (jar) this.contentsAdd(jar, { id: 'distill_' + k, name: k, formula: k, kind: 'liquid', color: '#eef4f8', category: 'liquid' }, cond[k]);
+      }
+      if (gotG > 1e-6) {
+        c._distilled = (c._distilled || 0) + gotG;
+        if (!c._distillLogged && c._distilled > 0.01) {
+          c._distillLogged = true;
+          this._logExperiment({ kind: 'distillation', title: '蒸馏（蒸气经冷凝管液化）', equation: '' });
+          if (this.onToast) this.onToast(jar ? '冷凝管：蒸气已液化，馏出液滴入「' + ((LAB_ITEMS.find((i) => i.name === jar.name) || {}).label || jar.name) + '」' : '冷凝管：蒸气已液化，但出液口下方没有接收容器');
+        }
+      }
+    }
+  }
+
+  /**
    * 固体溶解（每 0.4 s 一次）：容器里有水 + 可溶固体 → 按溶解度逐渐进入溶液（带颜色），
    * 伴随溶解热（NaOH 放热、NH₄NO₃ 吸热）。不溶固体（金属 / 氧化物 / 沉淀 / SiO₂…）留在容器底。
    * 玻璃棒插在容器里时溶解速度 ×4（搅拌）。核心算法在 chem/phase.stepDissolution（纯函数）。
@@ -5639,6 +5709,33 @@ export class LabScene {
       this._restorePartState(jr.tube, rootPart);
       return { ok: true, items: [jr.tube, jr.hose] };
     }
+    if (attach && attach.role === 'toCondenser' && attach.host && attach.host.name === 'condenser') {
+      // 手持导气管对准冷凝管按 F：管子尖端（tubeIn）插到冷凝管进气口，管身立在进气口外侧、出气臂朝外；
+      // 附近一端悬空的胶管会自动拉过来套住出气臂（见 _relinkOpenHose）
+      const vin = this.portsOf(attach.host).find((p) => p.type === 'vaporIn');
+      if (!vin) return { ok: false, reason: '冷凝管没有进气口' };
+      // 导气管模型长端在局部 -X、尖端在 (-0.068, 0.005)；绕 Z 转 +90° 后尖端在 (0.005, -0.068)（长端竖直朝下）。
+      // 让尖端正好落在进气口：物体位置 = 进气口 + R(yaw)·(0.005, 0.068)，出气臂朝背离冷凝管的方向
+      const away = vin.dir && Math.hypot(vin.dir.x, vin.dir.z) > 0.2 ? Math.atan2(-vin.dir.z, vin.dir.x) : 0;
+      const yawDeg = ((away / DEG) % 360 + 360) % 360;
+      const off = new THREE.Vector3(0.005, 0.068, 0).applyQuaternion(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), away));
+      const root2 = this.placeItem('delivery_tube', vin.pos.x + off.x, vin.pos.z + off.z, 0, { skipAssemble: true, y: vin.pos.y + off.y });
+      if (!root2) return { ok: false, reason: '导气管放置失败' };
+      root2._mountRoll = Math.PI / 2;
+      root2._keepBase = true;
+      root2.pose = { pitch: 0, yaw: yawDeg };
+      this._restorePartState(root2, rootPart);
+      root2._mountRoll = Math.PI / 2;
+      root2._keepBase = true;
+      root2.pose = { pitch: 0, yaw: yawDeg };
+      this._applyPose(root2, { keepContents: true });
+      this.rebakeItem(root2);
+      const tip = this.portsOf(root2).find((p) => p.type === 'tubeIn');
+      if (tip && tip.pos.distanceTo(vin.pos) > 0.02) { this.removeItem(root2.id); return { ok: false, reason: '导气管够不到冷凝管进气口' }; }
+      const relinked = this._relinkOpenHose(root2);
+      this.recomputeGasTopology();
+      return { ok: true, items: [root2], relinked };
+    }
     if (attach && attach.host && this.placed.indexOf(attach.host) >= 0) {
       root = this.placeItem(rootPart.name, attach.host.x, attach.host.z, rotY, { skipAssemble: true });
       if (!root) return { ok: false, reason: '放置失败' };
@@ -5823,6 +5920,11 @@ export class LabScene {
     if (combo.parts.length === 1 && combo.parts[0].name === 'delivery_tube' && hover.name === 'delivery_tube'
       && !this._tubeOutBusy(hover)) {
       return { mode: 'attachToHover', role: 'hoseJoin', host: hover, childName: 'delivery_tube' };
+    }
+    // 接冷凝管：手里只有一根导气管、准星指着冷凝管 → 管子尖端插到冷凝管进气口
+    if (combo.parts.length === 1 && combo.parts[0].name === 'delivery_tube' && hover.name === 'condenser'
+      && !this._tubeOutBusy(hover)) {
+      return { mode: 'attachToHover', role: 'toCondenser', host: hover, childName: 'delivery_tube' };
     }
     for (const part of combo.parts) {
       const rules = ASSEMBLY[part.name];
@@ -7087,6 +7189,7 @@ export class LabScene {
       this._scanFlameTests();
       this._scanElectrolysis();
       this._scanDissolution();
+      this._scanCondensers();
     }
       this._updateDisplacement();
       for (const item of this.placed) {
