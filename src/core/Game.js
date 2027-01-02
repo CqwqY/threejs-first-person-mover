@@ -815,8 +815,8 @@ export class Game {
         this.toggleThirdPerson();
       }
       // 复位：回出生点，清掉载具/纸飞机/滑索/灵魂/速度（卡墙里、飞太高下不来时用）。
-      // ⚠ 建造模式下 R 是「旋转 45°」，必须避让；对战中禁用，避免靠复位作弊。
-      if (e.code === Config.RESET_KEY && !window.__BUILD_TOOL_ACTIVE__ && !e.repeat) {
+      // ⚠ 建造模式下 R 是「旋转 45°」，实验室准星交互下 R 是「拆解」，都必须避让；对战中禁用，避免靠复位作弊。
+      if (e.code === Config.RESET_KEY && !window.__BUILD_TOOL_ACTIVE__ && !(this._labInteract && this._labInteract.isEnabled()) && !e.repeat) {
         this._resetToSpawn();
       }
     });

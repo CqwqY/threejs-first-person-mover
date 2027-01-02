@@ -327,7 +327,7 @@ export class PlayerPhysics {
     this._supportY = null;
 
     if (trimeshes.length) {
-      resolveMove(state, this.velocity, trimeshes, dt); // 位置在解算器内部按子步推进
+      resolveMove(state, this.velocity, trimeshes, dt, this.sizeScale); // 位置在解算器内部按子步推进
       // trimesh 的接触解析在 solver 内部，那里拿不到「支撑面高度」；
       // 但它顶着陆后脚底就贴在面上，故用脚底高度兜底记录（脚下有东西 ≠ 平地）。
       if (state.onGround && this._supportY === null) {

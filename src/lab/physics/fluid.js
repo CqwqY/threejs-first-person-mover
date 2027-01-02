@@ -192,6 +192,11 @@ export class FluidSolver {
     const gx = gravityLocal ? gravityLocal.x : 0;
     const gy = gravityLocal ? gravityLocal.y : -this.gravity;
     const gz = gravityLocal ? gravityLocal.z : 0;
+    // 杯沿溢流闸门：只有容器明显倾斜（重力在局部水平面有分量，约 >7 度）才允许粒子翻越杯沿。
+    // 直立满杯时 PBF 压缩尖峰偶尔把表面粒子顶过杯沿，旧逻辑一律当溢出剔除 ⇒ 每几帧丢 1.2g，
+    // 液面一路塌到 0.5 还反复弹「倾斜溢出」。直立时改为顶面限制（钳回杯沿内），不丢液体。
+    const gmag = Math.hypot(gx, gy, gz) || 1;
+    this._spillOpen = Math.hypot(gx, gz) / gmag > 0.12;
     const sub = this.substeps, sdt = frame / sub;
     for (let s = 0; s < sub; s++) {
       this._substep(sdt, gx, gy, gz, impulse);
@@ -323,7 +328,17 @@ export class FluidSolver {
     let write = 0;
     for (let i = 0; i < N; i++) {
       const k = i * 3;
-      if (pos[k + 1] > top + this.h * 0.2 || pos[k + 1] < bot - this.h * 2) {
+      if (this._spillOpen && pos[k + 1] > top + this.h * 0.2) {
+        this.spillCount++;
+        this.spillMass += this.particleMass;
+        continue;
+      }
+      if (!this._spillOpen && pos[k + 1] > top) {
+        // 直立：超过杯沿的粒子钳回杯沿内（不回算为溢出）
+        pos[k + 1] = top;
+        if (vel[k + 1] > 0) vel[k + 1] = 0;
+      }
+      if (pos[k + 1] < bot - this.h * 2) {
         this.spillCount++;
         this.spillMass += this.particleMass;
         continue;
@@ -344,9 +359,11 @@ export class FluidSolver {
     const r = Math.hypot(x, z);
     if (r > R) {
       const s = R / r;
-      // 只有液面越过杯沿且仍具有向外径向速度的粒子才真正翻越溢出，其余贴壁回流
+      // 只有液面越过杯沿（局部 y 高于杯沿平面）且仍具有向外径向速度的粒子才真正翻越溢出，其余贴壁回流。
+      // 旧判据 y > top - rp*1.5 把「装满（96%）时液面附近的微小抖动」也当溢出：
+      // 直立满杯每几帧就丢粒子 → 外观液面一路塌到 0.5，还弹「倾斜溢出」toast。
       const outward = x * this.vel[k] + z * this.vel[k + 2];
-      if (openTop && y > top - this.rp * 1.5 && outward > 0) {
+      if (openTop && this._spillOpen && y > top && outward > 0) {
         this.pos[k + 1] = top + this.h * 0.5;
       } else {
         this.pos[k] = x * s;

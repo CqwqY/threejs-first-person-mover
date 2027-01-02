@@ -31,6 +31,7 @@ import {
 } from './chem/atmosphere.js';
 import { predictReaction } from './chem/predict.js';
 import { flameColorFor } from './chem/flame.js';
+import { analyzeCombustion, combustionProducts } from './chem/combustion.js';
 import { analyze } from './chem/index.js';
 import {
   T_AMBIENT, specificHeat, heatCapacity, phaseName, stepThermal, coolingPower, contentPhase,
@@ -41,6 +42,7 @@ import { FluidSolver, LIQUID_VISCOSITY } from './physics/fluid.js';
 import { GasNetwork } from './physics/gas.js';
 import { ReagentPourSystem } from './LabPour.js';
 import { LabFloatText } from './LabFloatText.js';
+import { playLabGasIgnite, playLabExplosion, playLabMatchStrike } from '../audio/Sfx.js';
 
 const DEG = Math.PI / 180; // rotY 全项目单位是「度」（AGENTS.md 静默失效第 9 条），写进 rotation.y 前必须乘 DEG
 const SHADOW_MAP = 2048;   // 主方向光 shadow map 尺寸（全场唯一一盏投影灯）
@@ -764,13 +766,15 @@ function liquidViscosityAt(liquids, temperatureK) {
   return Math.max(0.005, Math.min(0.9, mu0 * Math.exp(1800 * (1 / T - 1 / T_AMBIENT))));
 }
 
-// 液体体积 → 液面高度比例：按质量换算（水溶液 ≈ 1 g/mL，容器有效容积按 100 mL 折 0.62 满刻度）
-// 10 g 液面约 0.12；反应生成的水 0.36 g 只涨 0.004（几乎看不出）——变化量跟着质量走。
-function liquidLevelOf(liquids) {
+// 液体体积 → 液面高度比例：水溶液 ≈ 1 g/mL，液面 = 实际液体体积 / 容器有效容积（数值上 1 g ≈ 1 mL）。
+// 外观与「满没满 / 会不会溢出」用同一把尺子：只有真正超过容器容积（level > 1）才会溢出，
+// 不再用固定 0.62 上限把外观卡在半满（那会导致「看着没满实际已溢」）。
+function liquidLevelOf(liquids, capacityL) {
   if (!liquids || !liquids.length) return 0;
-  let mass = 0;
-  for (const c of liquids) mass += Number(c.mass) > 0 ? Number(c.mass) : 10;
-  return Math.max(0.03, Math.min(0.62, 0.12 * (mass / 10)));
+  let volML = 0;
+  for (const c of liquids) volML += Number(c.mass) > 0 ? Number(c.mass) : 10;
+  const capML = Math.max(1, (Number(capacityL) > 0 ? Number(capacityL) : 0.1) * 1000);
+  return Math.max(0.03, Math.min(0.96, volML / capML));
 }
 
 // 固体外观形态：条/片/钉（细长金属）、块/粒/晶（多面体）、其余按粉末晶粒（与取用工具判定一致）
@@ -841,6 +845,8 @@ export class LabScene {
     this._nextLinkId = 1;
     this.gasNetwork = new GasNetwork(); // 有限体积物理气体网络（压强/浮力/重力流/扩散）
     this._gasSyncT = 0;            // 气体投影到 contents 的节流计时
+    this._simT = 0;                // 场景模拟累计秒（音效/提示冷却用）
+    this._capSpillToastT = 0;      // 容器加满溢出提示节流
     this._flowArrowT = 0;          // 3D 流向提示节流
     this._heatScanT = 0;           // 加热自动触发扫描计时（每 0.4s 扫一次）
     this._pour = null;             // 加药动效系统（首次使用时创建，见 pourReagent）
@@ -1882,18 +1888,35 @@ export class LabScene {
     }
   }
 
-  /** 单件仪器烘一份 trimesh（只含当前可见的 LOD 变体） */
+  /** 单件仪器烘一份 trimesh（只含当前可见的 LOD 变体；排除液体/火焰/气泡等特效子树） */
   _bakeItemCollider(item) {
     if (!this._colliders || !item || !item.object || !this.root) return;
     this.root.updateMatrixWorld(true);
+    // 烘焙时临时隐藏特效组与火焰：否则液面网格/火苗会被当玻璃碰撞体烘进去
+    // （液面连动、火苗抖动，且会把容器转过去之后的碰撞变成一堆乱七八糟的斜面）
+    const fx = item._fx || null;
+    const bubble = item._bubbles || null;
+    const flame = item.flame || null;
+    const fxVis = fx ? fx.visible : null;
+    const bubVis = bubble ? bubble.visible : null;
+    const flameVis = flame ? flame.visible : null;
+    if (fx) fx.visible = false;
+    if (bubble) bubble.visible = false;
+    if (flame) flame.visible = false;
     let c = null;
     try {
       c = bakeTriMesh(item.object, { force: true });
     } catch (e) {
       console.warn('[LabScene] 仪器 trimesh 烘焙失败:', item.name, e);
-      return;
+    } finally {
+      if (fx) fx.visible = fxVis;
+      if (bubble) bubble.visible = bubVis;
+      if (flame) flame.visible = flameVis;
     }
     if (!c || c.triCount === 0) return;
+    // 玻璃仪器/器具不是可站立平台：characterSolver 对 noClimb 碰撞体只做水平推出、
+    // 禁止竖直吸附与抬脚翻越 —— 否则容器一倾斜，斜面法线朝上就会把玩家直接顶起来
+    c.noClimb = true;
     item.collider = c;
     this._addCollider(c);
   }
@@ -2774,7 +2797,7 @@ export class LabScene {
     if (!item._liqState) {
       item._liqState = {
         has: false,                 // 是否曾经有过液体（首次加水液面直接到位）
-        level: 0, levelTarget: 0,   // 液面高度占容器内容高的比例 0..0.62
+        level: 0, levelTarget: 0,   // 液面高度占容器内容高的比例 0..0.96（= 液体体积 / 容器有效容积）
         rgb: [0.82, 0.92, 1], rgbTarget: [0.82, 0.92, 1],
         tx: 0, tz: 0, vx: 0, vz: 0, // 表面偏角 / 角速度（弹簧阻尼）
         phase: Math.random() * 6.28,
@@ -2866,7 +2889,7 @@ export class LabScene {
         }
         // 同步粒子目标数，避免下一帧又补回已溢出的液体
         const volL = Math.max(0.001, this._containerVolumeL(
-          Math.max(0.004, item._liquid.radius / 0.62), Math.max(0.004, item._liquid.height),
+          Math.max(0.004, item._liquid.radius), Math.max(0.004, item._liquid.height),
         ));
         const massG = (item.contents || []).filter((c) => c.kind === 'liquid').reduce((s, c) => s + (c.mass || 0), 0);
         const ratio = massG + F.spillMass > 0 ? Math.max(0, Math.min(1, massG / (massG + F.spillMass))) : 0;
@@ -2902,7 +2925,11 @@ export class LabScene {
           const fit = c / Math.max(0.08, up.y);
           // 粒子场与体积目标平滑融合，避免低粒子数时液面抖动
           const blend = Math.min(0.85, F.n / 60);
-          hc = hc * (1 - blend) + THREE.MathUtils.clamp(fit, L.bottom + 0.001, L.bottom + L.height * 0.98) * blend;
+          const baseH = L.bottom + Math.max(0.0008, S.level * L.height);
+          // 粒子数有限（≤140），拟合出的液面偏低；限幅到体积目标 ±8% 容器高，只保留晃动不改变「满没满」
+          const lo = baseH - L.height * 0.08 - amp * 2;
+          const hi = baseH + L.height * 0.05 + amp * 2;
+          hc = baseH * (1 - blend * 0.5) + THREE.MathUtils.clamp(fit, lo, hi) * (blend * 0.5);
           let vy2 = 0;
           for (let i = 0; i < F.n; i++) vy2 += F.vel[i * 3 + 1] ** 2;
           amp += Math.min(0.0035, Math.sqrt(vy2 / F.n) * 0.0025);
@@ -3027,7 +3054,7 @@ export class LabScene {
     const S = this._initLiqState(item);
     const tint = this._indicatorTint(item);
     if (liquid.length) {
-      const targetLevel = liquidLevelOf(liquid);
+      const targetLevel = liquidLevelOf(liquid, this._liquidCapacityL(item));
       S.levelTarget = targetLevel;
       S.rgbTarget = tint ? tint.rgb : mixLiquidRgb(liquid);
       if (!S.has) { S.has = true; S.level = targetLevel; S.rgb = S.rgbTarget.slice(); }
@@ -3068,7 +3095,7 @@ export class LabScene {
       item._liquid = { body, surf, mat, bottom, height, radius: pr, seg };
 
       // PBF 求解器只算物理（重力/压力/黏性/溢出），视觉由粒子场拟合连续液面网格，不渲染颗粒球
-      const volL = this._containerVolumeL(Math.max(0.004, radius), Math.max(0.004, height));
+      const volL = this._containerVolumeL(Math.max(0.004, pr), Math.max(0.004, height));
       const massG = liquid.reduce((sum, c) => sum + (Number(c.mass) > 0 ? Number(c.mass) : 0), 0);
       try {
         if (!item._fluid) {
@@ -3251,6 +3278,40 @@ export class LabScene {
   /** 容器容积（升）：由可见玻璃模型的半径与高度按圆柱近似 */
   _containerVolumeL(radius, height) {
     return Math.max(0.02, Math.min(0.6, Math.PI * radius * radius * height * 1000));
+  }
+
+  /** 液体/气体共用的容器有效容积（升）：内半径按可视液柱 0.62× 玻璃半径、高度取未旋转局部盒高 */
+  _liquidCapacityL(item) {
+    const rest = this._restBox(item);
+    if (!rest) return 0.1;
+    const size = rest.getSize(new THREE.Vector3());
+    const radius = Math.max(0.004, Math.min(size.x, size.z) * 0.5 * 0.62);
+    const height = Math.max(0.004, size.y);
+    return this._containerVolumeL(radius, height);
+  }
+
+  /** 液体超过容器有效容积的部分按比例溢出（外观此时已灌到 0.96 满刻度，与「看似没满却溢了」说再见） */
+  _enforceLiquidCapacity(item) {
+    if (!item || !Array.isArray(item.contents)) return 0;
+    const liquids = item.contents.filter((c) => c.kind === 'liquid' && Number(c.mass) > 0);
+    if (!liquids.length) return 0;
+    const capML = this._liquidCapacityL(item) * 1000;
+    if (!(capML > 0)) return 0;
+    let total = 0;
+    for (const c of liquids) total += Number(c.mass) || 0;
+    if (total <= capML + 1e-6) return 0;
+    const excess = total - capML;
+    const keep = capML / total;
+    for (const c of liquids) {
+      c.mass = Math.round(c.mass * keep * 1000) / 1000;
+      if (c.mw) c.mol = c.mass / c.mw;
+    }
+    item.contents = item.contents.filter((c) => c.kind !== 'liquid' || Number(c.mass) > 0.001);
+    if ((this._capSpillToastT || 0) <= 0) {
+      this._capSpillToastT = 1.6;
+      if (this.onToast) this.onToast('容器已满：溢出约 ' + excess.toFixed(1) + ' g 液体');
+    }
+    return excess;
   }
 
   /** 固体颗粒沉降 + 反应中逐渐溶解 / 沉淀析出（每帧，每类一次矩阵更新） */
@@ -3649,47 +3710,103 @@ export class LabScene {
   strikeMatch(item) {
     if (!item || item.name !== 'match') return false;
     this._setMatchLit(item, true);
+    playLabMatchStrike();
     if (this.onToast) this.onToast('火柴已划燃：可移到酒精灯点火、置于试管口，或丢入容器');
     return true;
   }
 
   /**
-   * 点燃容器口 / 容器内的可燃气体：按气腔真实摩尔数消耗燃料并生成氧化产物，
-   * 浓度高时爆鸣（flash / boom），低时平静燃烧。不做「按气体名单特判收集法」。
+   * 点燃容器口 / 容器内的可燃气体：
+   * - 火焰颜色随气体种类（H2 淡蓝 / CH4 淡蓝 / CO 蓝 / C2H2 橙白 / NH3 淡绿…）
+   * - 气体不纯（混有空气）且在爆炸极限内 → 爆鸣/爆炸（boom + 颜色闪光 + 声音）
+   * - 过浓（超出爆炸上限，如纯 H2 在瓶口）→ 安静燃烧（颜色火苗 + 呼的一声）
+   * - 过稀（低于爆炸下限）→ 点不着
+   * 按真实摩尔数消耗燃料与氧气、生成氧化产物。不做按容器名特判。
    */
   igniteContainer(item, opts = {}) {
-    if (!item || !this.gasNetwork.get(item.id)) return null;
+    if (!item || !this.gasNetwork || !this.gasNetwork.get(item.id)) return null;
     const comp = this.gasNetwork.get(item.id);
-    const FUELS = { H2: 'H2O', CO: 'CO2', CH4: 'CO2', C2H2: 'CO2', C2H4: 'CO2', H2S: 'SO2', PH3: 'P4O10', NH3: 'N2' };
-    let fuelMol = 0;
-    const burned = [];
-    for (const formula in FUELS) {
-      const got = this.gasNetwork.extract(item.id, formula, 1e9);
-      if (got > 1e-7) { fuelMol += got; burned.push({ formula, mol: got }); }
+    const analysis = analyzeCombustion(comp.composition());
+    if (!analysis) return null;
+    if (analysis.tooLean) {
+      // 低于爆炸下限：点不着。0.4s 扫描会反复调用，这里做 3s 提示节流
+      if (!item._leanToastAt || this._simT - item._leanToastAt > 3) {
+        item._leanToastAt = this._simT;
+        const names = analysis.names.join(' + ');
+        if (this.onToast) this.onToast(names + ' 浓度太低（低于爆炸下限），点不着');
+        this._ensureFloatText();
+        if (this._floatText) this._floatText.flash(item, '点不着', '浓度低于爆炸下限', this);
+      }
+      return { quenched: true, tooLean: true };
     }
-    if (!(fuelMol > 1e-7)) return null;
-    const o2 = comp.composition().O2 || 0;
-    const volumeL = comp.volumeL;
-    const conc = fuelMol / Math.max(0.01, volumeL);
-    // 生成氧化产物与热量（按真实摩尔数）
-    for (const b of burned) {
-      const prod = FUELS[b.formula];
-      const nProd = b.formula === 'H2' ? b.mol : b.formula === 'CH4' ? b.mol : b.mol * 0.5;
-      this.gasNetwork.inject(item.id, prod, nProd, comp.portZ);
-      this.gasNetwork._recordFlow(item.id, item.id, b.formula, b.mol, '燃烧氧化');
-    }
-    item._reactionHeatJ = (item._reactionHeatJ || 0) + fuelMol * 240000; // 约 240 kJ/mol 燃烧热
-    const violent = o2 > fuelMol * 0.3 && conc > 0.02;
-    const fx = violent ? (conc > 0.08 ? ['boom', 'flash'] : ['flash']) : ['heat'];
-    this._spawnPhenomenaFx(item, fx);
+    const { o2Need, heatJ, products } = combustionProducts(analysis.fuels);
     this._ensureFloatText();
-    if (this._floatText) {
-      const names = burned.map((b) => b.formula).join(' + ');
-      this._floatText.flash(item, names + ' 被点燃', violent ? '可燃气体爆鸣' : '安静燃烧', this);
+    const labels = analysis.fuels.map((f) => f.info.name).join('、');
+    const names = analysis.names.join(' + ');
+    const flame = analysis.flame;
+    if (analysis.explosive) {
+      // 爆炸强度按放热量分档：小试管微爆只是「噗」一声，大瓶混气是重爆
+      const strength = Math.max(0.35, Math.min(1.6, 0.35 + Math.sqrt(heatJ) / 40));
+      // 试管里的小爆也是爆：烟环/爆炸光/点光齐出，强度与尺度随放热量缩放（strength 已做下限 0.4）
+      const fx = ['boom', 'flash'];
+      // 真实消耗：抽掉全部可燃气体 + 按化学计量抽氧气 + 生成氧化产物
+      for (const f of analysis.fuels) {
+        this.gasNetwork.extract(item.id, f.formula, f.mol);
+        this.gasNetwork._recordFlow(item.id, item.id, f.formula, f.mol, '爆鸣氧化');
+      }
+      const o2Avail = comp.composition().O2 || 0;
+      const o2Used = this.gasNetwork.extract(item.id, 'O2', Math.min(o2Avail, o2Need));
+      if (o2Used > 1e-7) this.gasNetwork._recordFlow(item.id, item.id, 'O2', o2Used, '助燃消耗');
+      for (const p of products) {
+        if (p.mol > 1e-8) this.gasNetwork.inject(item.id, p.formula, p.mol, comp.portZ);
+      }
+      item._reactionHeatJ = (item._reactionHeatJ || 0) + heatJ;
+      this._spawnPhenomenaFx(item, fx, { color: flame.color, inner: flame.inner, strength });
+      if (flame.smoke) this._spawnSmoke(item);
+      playLabExplosion(strength);
+      const why = analysis.impure ? '气体不纯（混有空气） · ' : '';
+      if (this._floatText) this._floatText.flash(item, names + ' 爆鸣', why + flame.name, this);
+      if (this.onToast) this.onToast((analysis.impure ? '气体不纯（混有空气）：' : '') + labels + ' 在爆炸极限内爆鸣！' + flame.name);
+      this._logExperiment({
+        kind: 'ignition', formulas: analysis.names, mol: analysis.fuelMol,
+        violent: true, explosive: true, impure: analysis.impure, flame: flame.name, heatJ,
+      });
+      return {
+        fuelMol: analysis.fuelMol, burned: analysis.fuels.map((f) => ({ formula: f.formula, mol: f.mol })),
+        violent: true, explosive: true, impure: analysis.impure, flame, fx, strength, heatJ,
+      };
     }
-    if (this.onToast) this.onToast(violent ? '可燃气体遇明火爆鸣！' : '可燃气体在瓶口安静燃烧');
-    this._logExperiment({ kind: 'ignition', formulas: burned.map((b) => b.formula), mol: fuelMol, violent });
-    return { fuelMol, burned, violent, fx };
+    // 非爆炸：瓶口安静燃烧（纯气体超出爆炸上限，或没有足够助燃气）
+    for (const f of analysis.fuels) {
+      this.gasNetwork.extract(item.id, f.formula, f.mol);
+      this.gasNetwork._recordFlow(item.id, item.id, f.formula, f.mol, '燃烧氧化');
+    }
+    const o2Avail = comp.composition().O2 || 0;
+    const o2Used = this.gasNetwork.extract(item.id, 'O2', Math.min(o2Avail, o2Need));
+    if (o2Used > 1e-7) this.gasNetwork._recordFlow(item.id, item.id, 'O2', o2Used, '助燃消耗');
+    for (const p of products) {
+      if (p.mol > 1e-8) this.gasNetwork.inject(item.id, p.formula, p.mol, comp.portZ);
+    }
+    item._reactionHeatJ = (item._reactionHeatJ || 0) + heatJ;
+    const dur = Math.max(1.4, Math.min(3.2, 1.2 + analysis.fuelMol * 600));
+    this._spawnGasFlame(item, flame, { duration: dur });
+    if (flame.smoke) this._spawnSmoke(item);
+    playLabGasIgnite({ duration: Math.max(0.25, Math.min(0.55, 0.25 + analysis.fuelMol * 120)) });
+    if (this._floatText) this._floatText.flash(item, names + ' 安静燃烧', flame.name, this);
+    if (this.onToast) {
+      const extra = analysis.overRich ? '（气体过浓，超出爆炸上限，在瓶口燃烧）'
+        : (analysis.richO2 ? '（在纯氧中燃烧）' : '（在瓶口与空气接触燃烧）');
+      this.onToast(labels + ' 安静燃烧：' + flame.name + extra);
+    }
+    this._logExperiment({
+      kind: 'ignition', formulas: analysis.names, mol: analysis.fuelMol,
+      violent: false, explosive: false, impure: analysis.impure, flame: flame.name, heatJ,
+    });
+    return {
+      fuelMol: analysis.fuelMol, burned: analysis.fuels.map((f) => ({ formula: f.formula, mol: f.mol })),
+      violent: false, explosive: false, impure: analysis.impure, flame, fx: ['gasflame'], heatJ,
+      overRich: analysis.overRich,
+    };
   }
 
   /** 把点燃的火柴丢入容器：引燃可燃气体 / 点燃可燃固体 / 只留火星 */
@@ -3704,7 +3821,8 @@ export class LabScene {
       this._spawnPhenomenaFx(container, ['sparks']);
       if (this.onToast) this.onToast('火柴引燃了 ' + (flammableSolid.name || flammableSolid.formula));
     }
-    const txt = res ? ('火柴丢入容器：' + (res.violent ? '可燃气体爆鸣' : '可燃气体燃烧'))
+    const txt = res && !res.quenched
+      ? ('火柴丢入容器：' + (res.explosive ? (res.impure ? '不纯气体爆鸣' : '混合气爆鸣') : '可燃气体燃烧'))
       : flammableSolid ? '火柴引燃了容器内固体' : '火柴熄灭于容器内';
     if (this._floatText) this._floatText.flash(container, txt, '火柴', this);
     return { ignition: res, flammableSolid: !!flammableSolid };
@@ -3725,6 +3843,8 @@ export class LabScene {
   /** 物理气体网络每帧推进 + 投影 + NO 氧化 */
   _updateGas(dt) {
     if (!(dt > 0)) return;
+    this._simT += dt;
+    this._capSpillToastT = Math.max(0, (this._capSpillToastT || 0) - dt);
     this._gasEscapeToastT = Math.max(0, this._gasEscapeToastT - dt);
     this._valveToastT = Math.max(0, this._valveToastT - dt);
     this._flameToastT = Math.max(0, this._flameToastT - dt);
@@ -4126,6 +4246,8 @@ export class LabScene {
       mol: mw ? m / mw : null,       // 物质的量（mol）= m / M
       phase: kind,
     });
+    // 液体溢出：先按容器有效容积削掉超出部分，再重画（视觉液面与溢出判定同一刻度）
+    if (kind === 'liquid') this._enforceLiquidCapacity(item);
     this._syncContents(item);
   }
 
@@ -4804,7 +4926,7 @@ export class LabScene {
       ];
       // 液面涨幅跟着「生成/剩余液体的质量」走（不是按种数）
       const liqFinal = r.finalContents.filter((c) => c.kind === 'liquid');
-      if (liqFinal.length) S.levelTarget = liquidLevelOf(liqFinal);
+      if (liqFinal.length) S.levelTarget = liquidLevelOf(liqFinal, this._liquidCapacityL(item));
     }
     // 沉淀逐渐析出
     if (r.finalContents.some((c) => c.kind === 'solid')) this._growPrecip(item, r, p);
@@ -4890,11 +5012,12 @@ export class LabScene {
   _applyFinal(item, plan, spawnFx) {
     item.contents = (plan.finalContents || []).map((c) => ({ ...c }));
     item.phenomena = (plan.finalPhen || []).slice();
+    this._enforceLiquidCapacity(item);
     const S = item._liqState;
     if (S) {
       const liq = item.contents.filter((c) => c.kind === 'liquid');
       if (liq.length) {
-        S.levelTarget = liquidLevelOf(liq);
+        S.levelTarget = liquidLevelOf(liq, this._liquidCapacityL(item));
         S.rgbTarget = mixLiquidRgb(liq);
       }
     }
@@ -5101,22 +5224,23 @@ export class LabScene {
     return new THREE.Vector3(item.x, item.y + 0.1, item.z);
   }
 
-  _spawnBoom(item) {
+  _spawnBoom(item, color = 0xffc36b, strength = 1) {
     const p = this._containerFxAnchor(item);
     const grp = new THREE.Group();
     grp.name = 'lab-fx-boom';
     grp.position.copy(p);
-    const light = new THREE.PointLight(0xffb347, 1.8, 3.2, 2);
+    const k = Math.max(0.4, Math.min(1.6, Number(strength) || 1));
+    const light = new THREE.PointLight(color, 1.8 * k, 3.2 + k, 2);
     light.position.set(0, 0.06, 0);
     grp.add(light);
     const ringGeo = new THREE.RingGeometry(0.03, 0.055, 28);
-    const ringMat = new THREE.MeshBasicMaterial({ color: 0xffc36b, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending });
+    const ringMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending });
     const ring = new THREE.Mesh(ringGeo, ringMat);
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.01;
     grp.add(ring);
     const ballGeo = new THREE.SphereGeometry(0.04, 14, 10);
-    const ballMat = new THREE.MeshBasicMaterial({ color: 0xfff0b0, transparent: true, opacity: 1, depthWrite: false, blending: THREE.AdditiveBlending });
+    const ballMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 1, depthWrite: false, blending: THREE.AdditiveBlending });
     const ball = new THREE.Mesh(ballGeo, ballMat);
     ball.position.y = 0.07;
     grp.add(ball);
@@ -5132,24 +5256,62 @@ export class LabScene {
       puffs.push(m);
     }
     this.root.add(grp);
-    this._bursts.push({ kind: 'boom', group: grp, t: 0, life: 1.0, light, light0: 1.8, ring, ringMat, ball, ballMat, smokeMat, puffs, item });
+    this._bursts.push({ kind: 'boom', group: grp, t: 0, life: 1.0, light, light0: 1.8 * k, ring, ringMat, ball, ballMat, smokeMat, puffs, item, strength: k });
   }
 
-  _spawnFlash(item) {
+  _spawnFlash(item, color = 0xfff6d8, strength = 1) {
     const p = this._containerFxAnchor(item);
     const grp = new THREE.Group();
     grp.name = 'lab-fx-flash';
     grp.position.copy(p);
-    const light = new THREE.PointLight(0xfff6d8, 2.4, 4, 2);
+    const k = Math.max(0.4, Math.min(1.6, Number(strength) || 1));
+    const light = new THREE.PointLight(color, 2.4 * k, 4, 2);
     light.position.set(0, 0.05, 0);
     grp.add(light);
     const geo = new THREE.SphereGeometry(0.045, 12, 10);
-    const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 1, depthWrite: false, blending: THREE.AdditiveBlending });
+    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 1, depthWrite: false, blending: THREE.AdditiveBlending });
     const ball = new THREE.Mesh(geo, mat);
     ball.position.y = 0.05;
     grp.add(ball);
     this.root.add(grp);
-    this._bursts.push({ kind: 'flash', group: grp, t: 0, life: 0.7, light, light0: 2.4, ball, ballMat: mat });
+    this._bursts.push({ kind: 'flash', group: grp, t: 0, life: 0.7, light, light0: 2.4 * k, ball, ballMat: mat, strength: k });
+  }
+
+  /** 可燃气体安静燃烧：容器口持续数秒的彩色火苗（颜色随气体种类，H2 淡蓝 / C2H2 橙白 / NH3 淡绿…） */
+  _spawnGasFlame(item, flame, opts = {}) {
+    if (!item || !flame || !this.root) return null;
+    const p = this._containerFxAnchor(item);
+    const grp = new THREE.Group();
+    grp.name = 'lab-fx-gasflame';
+    grp.position.copy(p);
+    const outerCol = new THREE.Color(flame.color != null ? flame.color : 0x9fd8ff);
+    const innerCol = new THREE.Color(flame.inner != null ? flame.inner : 0xffffff);
+    // 用普通透明混合而不是加色：桌面偏亮，加色会糊成白色看不出颜色区别
+    const mkCone = (r, h, col, opacity, y, order) => {
+      const mat = new THREE.MeshBasicMaterial({
+        color: col, transparent: true, opacity, depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const m = new THREE.Mesh(new THREE.ConeGeometry(r, h, 12, 1, true), mat);
+      m.position.y = y;
+      m.renderOrder = order;
+      m.castShadow = false;
+      m.receiveShadow = false;
+      return m;
+    };
+    // 外焰（气体本色） + 中焰（偏亮） + 焰心（最亮）
+    const outer = mkCone(0.019, 0.085, outerCol, 0.85, 0.042, 22);
+    const mid = mkCone(0.012, 0.06, outerCol.clone().lerp(new THREE.Color(0xffffff), 0.35), 0.8, 0.030, 23);
+    const core = mkCone(0.006, 0.034, innerCol, 0.9, 0.017, 24);
+    grp.add(outer, mid, core);
+    this.root.add(grp);
+    const burst = {
+      kind: 'gasflame', group: grp, t: 0, life: Math.max(1.2, Number(opts.duration) || 2),
+      cones: [outer, mid, core], mats: [outer.material, mid.material, core.material],
+      baseOpacity: [0.85, 0.8, 0.9], phase: Math.random() * 6.28,
+    };
+    this._bursts.push(burst);
+    return burst;
   }
 
   _spawnSmoke(item) {
@@ -5266,10 +5428,10 @@ export class LabScene {
     this._bursts.push({ kind: 'boil', group: grp, t: 0, life: 2.6, mat, puffs });
   }
 
-  _spawnPhenomenaFx(item, phen) {
+  _spawnPhenomenaFx(item, phen, opts = {}) {
     if (!item || !phen || !phen.length || !this.root) return;
-    if (phen.indexOf('boom') >= 0) this._spawnBoom(item);
-    if (phen.indexOf('flash') >= 0) this._spawnFlash(item);
+    if (phen.indexOf('boom') >= 0) this._spawnBoom(item, opts.color != null ? opts.color : 0xffc36b, opts.strength || 1);
+    if (phen.indexOf('flash') >= 0) this._spawnFlash(item, opts.color != null ? opts.color : 0xfff6d8, opts.strength || 1);
     if (phen.indexOf('smoke') >= 0) this._spawnSmoke(item);
     if (phen.indexOf('heat') >= 0) this._spawnHeat(item);
     if (phen.indexOf('sparks') >= 0) this._spawnSparks(item);
@@ -5287,9 +5449,9 @@ export class LabScene {
       b.t += dt;
       const k = Math.min(1, b.t / b.life);
       if (b.kind === 'boom') {
-        b.ring.scale.setScalar(1 + k * 16);
+        b.ring.scale.setScalar(1 + k * 16 * (b.strength || 1));
         b.ringMat.opacity = Math.max(0, 0.95 * (1 - k));
-        b.ball.scale.setScalar(1 + k * 2.6);
+        b.ball.scale.setScalar(1 + k * 2.6 * (b.strength || 1));
         b.ballMat.opacity = Math.max(0, 1 - k * 2.0);
         b.smokeMat.opacity = Math.max(0, 0.7 * (1 - k));
         b.light.intensity = Math.max(0, b.light0 * (1 - k * 2.2));
@@ -5317,6 +5479,17 @@ export class LabScene {
           m.userData.v.y -= 2.2 * dt;
           m.position.addScaledVector(m.userData.v, dt);
           m.scale.setScalar(Math.max(0.1, 1 - k * 0.7));
+        }
+      } else if (b.kind === 'gasflame') {
+        // 彩色气体火焰：火苗抖动 + 首尾淡入淡出
+        const fadeIn = Math.min(1, b.t / 0.12);
+        const fadeOut = k > 0.7 ? Math.max(0, (1 - k) / 0.3) : 1;
+        const amp = 1 + 0.1 * Math.sin(b.t * 26 + b.phase) + 0.05 * Math.sin(b.t * 41 + b.phase * 2);
+        b.group.scale.set(1, amp, 1);
+        for (let ci = 0; ci < b.cones.length; ci++) {
+          b.cones[ci].rotation.y = b.t * (2.2 + ci * 0.9);
+          const mat = b.mats[ci];
+          if (mat) mat.opacity = b.baseOpacity[ci] * fadeIn * fadeOut;
         }
       } else if (b.kind === 'foam') {
         b.mat.opacity = k < 0.75 ? 0.92 : Math.max(0, 0.92 * (1 - (k - 0.75) / 0.25));

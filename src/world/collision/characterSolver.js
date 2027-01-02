@@ -128,10 +128,13 @@ function boxTriMTV(cx, cy, cz, hx, hy, hz, ax, ay, az, bx, by, bz, ex, ey, ez, f
 // 复用的候选三角形编号数组
 const _cand = [];
 
-// 取当前最深接触并解析（多轮去穿透）。
-function resolvePenetration(state, velocity, trimeshes) {
-  const R = Config.PLAYER_RADIUS;
-  const hh = Config.PLAYER_HEIGHT * 0.5;
+// 取当前最深接触并解析（多轮去穿透）。返回本帧是否被「不可站立」碰撞体（noClimb，如实验玻璃仪器）挡过。
+// scale：玩家体型倍率（实验室里学生缩到 0.42）；碰撞盒必须跟实际体型一致，
+// 否则在实验室会被当成 1.7m 大个子去撞 1.62m 的桌面/桌上容器，一旋转就被顶起来。
+function resolvePenetration(state, velocity, trimeshes, scale) {
+  const R = Config.PLAYER_RADIUS * scale;
+  const hh = Config.PLAYER_HEIGHT * 0.5 * scale;
+  let blockedNoClimb = false;
   for (let iter = 0; iter < Config.TRIMESH_CONTACT_ITERATIONS; iter++) {
     const cx = state.x, cy = state.y - hh, cz = state.z;
     const minX = cx - R, minY = cy - hh, minZ = cz - R;
@@ -139,6 +142,7 @@ function resolvePenetration(state, velocity, trimeshes) {
 
     let bestDepth = MIN_DEPTH;
     let bnx = 0, bny = 0, bnz = 0;
+    let bestNoClimb = false;
 
     for (let mi = 0; mi < trimeshes.length; mi++) {
       const tm = trimeshes[mi];
@@ -175,13 +179,16 @@ function resolvePenetration(state, velocity, trimeshes) {
         }
         if (dep > bestDepth) {
           bestDepth = dep; bnx = dx; bny = dy; bnz = dz;
+          bestNoClimb = !!tm.noClimb;
         }
       }
     }
 
     if (bestDepth <= MIN_DEPTH) break;
-    applyContact(state, velocity, bnx, bny, bnz, bestDepth);
+    if (bestNoClimb) blockedNoClimb = true;
+    applyContact(state, velocity, bnx, bny, bnz, bestDepth, bestNoClimb);
   }
+  return blockedNoClimb;
 }
 
 // 应用一个接触：
@@ -189,8 +196,31 @@ function resolvePenetration(state, velocity, trimeshes) {
 //     水平不回推 → 输入为零时能稳稳停在坡上；同时清掉向下速度并标记着地。
 //   - 天花板（法线竖直分量 ≤ -阈值）：沿法线（朝下）推出并挡掉向上速度 → 跳跃/上升不会穿顶。
 //   - 墙 / 陡面：沿法线推出，并把速度的法向分量去掉 → 沿墙滑动而不是硬停。
-function applyContact(state, velocity, nx, ny, nz, depth) {
+function applyContact(state, velocity, nx, ny, nz, depth, noClimb) {
   const slope = Config.SLOPE_MAX_NORMAL_Y;
+  if (noClimb) {
+    // 不可站立的障碍（实验玻璃仪器 / 器件）：只做水平推出，绝不沿法线向上顶起玩家
+    const hl = Math.hypot(nx, nz);
+    if (hl > 0.25) {
+      const px = nx / hl, pz = nz / hl;
+      const push = Math.min(depth / Math.max(0.35, hl), depth * 2.5);
+      state.x += px * push;
+      state.z += pz * push;
+      const vh = velocity.x * px + velocity.z * pz;
+      if (vh < 0) { velocity.x -= vh * px; velocity.z -= vh * pz; }
+      return;
+    }
+    if (ny < 0) {
+      // 玩家头顶/身体顶到它底面：向下推开
+      state.x += nx * depth; state.y += ny * depth; state.z += nz * depth;
+      if (velocity.y > 0) velocity.y = 0;
+    } else {
+      // 踩在玻璃顶面：向下脱离，不站上去
+      state.y -= depth;
+      if (velocity.y > 0) velocity.y = 0;
+    }
+    return;
+  }
   if (ny >= slope) {
     state.y += depth / ny;
     if (velocity.y < 0) velocity.y = 0;
@@ -212,14 +242,15 @@ function applyContact(state, velocity, nx, ny, nz, depth) {
 }
 
 // 单个子步：推进位移 → 去穿透 → 水平被挡时尝试 step-up。
-function substep(state, velocity, trimeshes, mx, my, mz) {
+function substep(state, velocity, trimeshes, mx, my, mz, scale) {
   const px = state.x, py = state.y, pz = state.z;
 
   state.x += mx; state.y += my; state.z += mz;
-  resolvePenetration(state, velocity, trimeshes);
+  const blockedNoClimb = resolvePenetration(state, velocity, trimeshes, scale);
 
   const wantH = Math.sqrt(mx * mx + mz * mz);
   if (wantH <= 1e-6) return; // 纯垂直位移：阶梯逻辑无关
+  if (blockedNoClimb) return; // 被玻璃仪器挡住：禁止抬脚翻越（否则会被 step-up 顶上去）
   const gotH = Math.sqrt((state.x - px) * (state.x - px) + (state.z - pz) * (state.z - pz));
   if (gotH >= wantH * 0.5) return; // 水平推进没被明显挡住，正常行走，不触发 step-up
 
@@ -228,7 +259,7 @@ function substep(state, velocity, trimeshes, mx, my, mz) {
   const bvx = velocity.x, bvy = velocity.y, bvz = velocity.z;
   state.x = px; state.y = py + Config.TRIMESH_STEP_UP_HEIGHT; state.z = pz;
   state.x += mx; state.z += mz;
-  resolvePenetration(state, velocity, trimeshes);
+  resolvePenetration(state, velocity, trimeshes, scale);
   const gotH2 = Math.sqrt((state.x - px) * (state.x - px) + (state.z - pz) * (state.z - pz));
   const climbed = state.y - py;
   if (gotH2 > gotH + 1e-3 && climbed <= Config.TRIMESH_STEP_UP_HEIGHT + 1e-4) {
@@ -241,8 +272,9 @@ function substep(state, velocity, trimeshes, mx, my, mz) {
 
 // 主入口：把本帧位移交给子步进解算（state 直接被改写；velocity 的法向分量会被消掉）。
 // trimeshes：complex 模式烘焙出的 trimesh 碰撞体数组。
-export function resolveMove(state, velocity, trimeshes, dt) {
+export function resolveMove(state, velocity, trimeshes, dt, sizeScale) {
   if (!trimeshes || trimeshes.length === 0) return;
+  const scale = Number(sizeScale) > 0 ? Number(sizeScale) : 1;
   const dx = velocity.x * dt, dy = velocity.y * dt, dz = velocity.z * dt;
   const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
   if (!(dist > 1e-9)) return;
@@ -262,7 +294,7 @@ export function resolveMove(state, velocity, trimeshes, dt) {
   // 这里整帧回滚到进入解算前的位置，把故障限制在一帧内。
   const ox = state.x, oy = state.y, oz = state.z;
   const ovx = velocity.x, ovy = velocity.y, ovz = velocity.z;
-  for (let i = 0; i < n; i++) substep(state, velocity, trimeshes, sx, sy, sz);
+  for (let i = 0; i < n; i++) substep(state, velocity, trimeshes, sx, sy, sz, scale);
   if (!Number.isFinite(state.x) || !Number.isFinite(state.y) || !Number.isFinite(state.z)) {
     state.x = ox; state.y = oy; state.z = oz;
     velocity.x = 0; velocity.y = 0; velocity.z = 0;
