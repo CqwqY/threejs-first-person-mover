@@ -11,7 +11,7 @@
 // 同一容器多次加药按队列串行（不出现两个瓶子同时往一个烧杯里倒）；同一试剂复用同一个试剂瓶。
 // 所有模型/材质按需创建并缓存，dispose() 统一释放。
 import * as THREE from 'three';
-import { gasAppearance } from './chem/appearance.js';
+import { gasAppearance, describeAppearance } from './chem/appearance.js';
 
 const DEG = Math.PI / 180;
 const UP = new THREE.Vector3(0, 1, 0);
@@ -150,7 +150,15 @@ export class ReagentPourSystem {
     const H = wide ? 0.088 : 0.112;
     const neck = wide ? 0.017 : 0.0105;
     const ga = kind === 'gas' ? gasAppearance(reagent.formula) : null;
-    const color = ga ? ga.color : (reagent.color || '#cfe8ff');
+    // 无色溶液：瓶内液体按近中性透明渲染（不把水/稀盐酸画成浅蓝）
+    let colorlessLiq = false;
+    if (kind === 'liquid') {
+      colorlessLiq = reagent.colorless === true;
+      if (!colorlessLiq && reagent.colorless !== false) {
+        try { colorlessLiq = describeAppearance(reagent.formula).colorless === true; } catch (e) { colorlessLiq = false; }
+      }
+    }
+    const color = ga ? ga.color : (colorlessLiq ? '#f0f6f9' : (reagent.color || '#cfe8ff'));
     const group = new THREE.Group();
     group.name = 'lab-reagent-bottle';
     const body = new THREE.Mesh(this._geo(wide ? 'bottle-wide' : 'bottle-narrow', () => this._bottleProfile(wide)), this._glassMat(amber));
@@ -160,7 +168,7 @@ export class ReagentPourSystem {
     let inner = null;
     if (kind === 'liquid') {
       const h = H * 0.60;
-      inner = new THREE.Mesh(this._geo('bottle-liquid', () => new THREE.CylinderGeometry(1, 1, 1, 14)), this._flatMat(color, { rough: 0.15, opacity: 0.84 }));
+      inner = new THREE.Mesh(this._geo('bottle-liquid', () => new THREE.CylinderGeometry(1, 1, 1, 14)), this._flatMat(color, { rough: 0.15, opacity: colorlessLiq ? 0.3 : 0.84 }));
       inner.scale.set(R * 0.84, h, R * 0.84);
       inner.position.y = 0.004 + h / 2;
       inner.renderOrder = 12;
@@ -421,6 +429,11 @@ export class ReagentPourSystem {
     if (task.applied) return;
     if (!this.lab || this.lab.placed.indexOf(task.item) < 0) return;
     task.applied = true;
+    // 漏斗（内有滤纸）：倾倒到达漏斗口时按过滤规则分流 —— 液体进下方接收容器，不溶固体留在滤纸上
+    if (task.item.name === 'funnel_glass' && typeof this.lab.filterApply === 'function') {
+      task.filterResult = this.lab.filterApply(task.item, task.reagent, task.mass || undefined) || null;
+      return;
+    }
     this.lab.contentsAdd(task.item, task.reagent, task.mass || undefined);
     // 倒入 / 滴入给液面一点侧向冲量（真实晃动）
     const S = task.item._liqState;

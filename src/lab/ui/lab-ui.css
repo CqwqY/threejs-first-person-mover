@@ -754,3 +754,110 @@ body.kui-classroom .kui-classroom-bar .kui-cb { padding: 6px 9px; font-size: 12p
     width: 44px; height: 44px;
   }
 }
+
+/* ---- 倾倒调量条（LabInteract）：电脑按住 E 上下移鼠标 / 手机专注后按住竖条拖动；最底 = 不添加 ---- */
+.lab-prep-bar {
+  position: fixed;
+  right: calc(env(safe-area-inset-right, 0px) + 4vw);
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 70;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 118px;
+  padding: 12px 10px 10px;
+  border-radius: 16px;
+  background: rgba(16, 20, 27, 0.88);
+  border: 1px solid rgba(79, 209, 197, 0.6);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.5);
+  color: #e8ebf0;
+  font: 500 12px/1.3 system-ui, "Microsoft YaHei", sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
+  touch-action: none;
+}
+.lab-prep-bar.is-coarse { pointer-events: auto; touch-action: none; }
+.lab-prep-head { font-weight: 700; color: #8fe3d8; letter-spacing: 0.4px; }
+.lab-prep-name { font-size: 11px; color: #c8ccd4; text-align: center; word-break: break-all; }
+.lab-prep-track {
+  position: relative;
+  width: 34px;
+  height: 170px;
+  margin: 10px 0 12px;
+  border-radius: 17px;
+  background: #1c2430;
+  border: 1px solid #3b4658;
+  pointer-events: auto;
+}
+.lab-prep-fill {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  bottom: 3px;
+  height: 0;
+  border-radius: 14px;
+  background: linear-gradient(0deg, #2a7f77, #58e0d0);
+  pointer-events: none;
+}
+.lab-prep-knob {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  width: 30px;
+  height: 18px;
+  border-radius: 9px;
+  background: #f4f6fa;
+  border: 2px solid #4fd1c5;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  transform: translate(-50%, 50%);
+  pointer-events: none;
+}
+.lab-prep-val { font-weight: 700; font-variant-numeric: tabular-nums; color: #9bf2e7; font-size: 14px; white-space: nowrap; }
+.lab-prep-zero { font-size: 10.5px; color: #9aa0ab; text-align: center; }
+.lab-prep-tip { font-size: 10.5px; color: #9aa0ab; text-align: center; line-height: 1.35; }
+.lab-prep-bar.is-zero .lab-prep-val { color: #f0a3a3; }
+.lab-prep-bar.is-zero .lab-prep-fill { background: transparent; }
+
+/* 平滑调整浮标（按住 G 移鼠标 / 触屏按住姿态按钮拖动时的实时读数） */
+.lab-adj-tip {
+  position: fixed;
+  left: 50%;
+  top: 63%;
+  transform: translateX(-50%);
+  z-index: 69;
+  display: none;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(16, 20, 27, 0.86);
+  border: 1px solid rgba(79, 209, 197, 0.5);
+  color: #9bf2e7;
+  font: 600 13px/1.2 system-ui, "Microsoft YaHei", sans-serif;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+/* 电脑端提示条：「更多」折叠区与按钮（默认收起，按住 Alt 或点「更多」展开） */
+.lab-use-hint .lab-use-sub { display: none; align-items: center; gap: 14px; flex-wrap: wrap; }
+.lab-use-hint .lab-use-sub.is-open { display: inline-flex; }
+.lab-use-hint .lab-use-more-btn {
+  pointer-events: auto;
+  min-width: 0;
+  height: 24px;
+  padding: 0 10px;
+  font-size: 12px;
+  background: rgba(43, 52, 67, 0.9);
+  border-color: #465166;
+  color: #d5dae2;
+}
+.lab-use-hint .lab-use-more-btn.is-open { border-color: #4fd1c5; color: #9bf2e7; }
+.lab-use-btn[data-lab-drag] { touch-action: none; }
+
+@media (max-width: 680px) {
+  .lab-prep-bar { width: 100px; right: calc(env(safe-area-inset-right, 0px) + 8px); padding: 10px 6px 8px; }
+  .lab-prep-track { height: 140px; }
+  .lab-prep-tip { font-size: 10px; }
+  .lab-adj-tip { top: 60%; font-size: 12px; }
+}

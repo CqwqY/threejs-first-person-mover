@@ -50,6 +50,7 @@ try {
     onOpenExp: (it, opts) => exp.openFor(it, opts),
     onOpenShelf: () => shelf.open(),
     onFocus: (it) => focus.focus(it),
+    onUnfocus: () => { if (focus.isActive()) focus.exit(true); },
     onOpenInstrumentRack: () => rack.open(),
   });
   interact.setEnabled(true);

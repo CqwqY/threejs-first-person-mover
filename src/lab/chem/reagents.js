@@ -231,7 +231,10 @@ export function reagentFromFormula(raw) {
   const preset = REAGENTS.find((r) => r.formula === formula);
   const app = describeAppearance(formula);
   if (preset) {
-    return { ...preset, known: true, appearanceKnown: true, estimated: false };
+    return {
+      ...preset, known: true, appearanceKnown: true, estimated: false,
+      colorless: (preset.kind === 'liquid') && (preset.colorless === true || app.colorless === true),
+    };
   }
 
   const has = (tbl, k) => Object.prototype.hasOwnProperty.call(tbl, k);
@@ -257,6 +260,7 @@ export function reagentFromFormula(raw) {
     state,
     kind,
     color,
+    colorless: kind === 'liquid' && app.colorless === true,
     note: app.note,
     known: !!(aq || entry),
     appearanceKnown: app.known,

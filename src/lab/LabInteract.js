@@ -13,6 +13,7 @@ import { isEditableTarget } from '../core/Input.js';
 import { isCoarsePointer } from '../util/isCoarse.js';
 import { LAB_ITEMS, CONTAINERS, POSEABLE } from './LabScene.js';
 import { reagentToolOf } from './LabPour.js';
+import { kindDoseMass } from './chem/stoich.js';
 import { isCircuitItem } from './physics/circuitLab.js';
 
 const LABELS = new Map(LAB_ITEMS.map((i) => [i.name, i.label]));
@@ -84,10 +85,10 @@ const INFO = {
 
 const DEG = Math.PI / 180;
 /** 手持试剂瓶 / 滴管 / 药匙可以投放到的目标（含铂丝蘸取，排除只存气的气囊） */
-const canPourInto = (name) => (CONTAINERS.has(name) && name !== 'gas_bag') || name === 'platinum_wire';
+const canPourInto = (name) => (CONTAINERS.has(name) && name !== 'gas_bag') || name === 'platinum_wire' || name === 'funnel_glass';
 
 export class LabInteract {
-  constructor({ labScene, camera, onToast, onOpenChem, onOpenExp, onOpenCircuit, onOpenShelf, onOpenInstrumentRack, onFocus, onPickItem, onContentsChanged } = {}) {
+  constructor({ labScene, camera, onToast, onOpenChem, onOpenExp, onOpenCircuit, onOpenShelf, onOpenInstrumentRack, onFocus, onUnfocus, onPickItem, onContentsChanged } = {}) {
     this.lab = labScene;
     this.camera = camera;
     this.onToast = typeof onToast === 'function' ? onToast : () => {};
@@ -104,7 +105,25 @@ export class LabInteract {
     this.onFocus = typeof onFocus === 'function' ? onFocus : null;
     this.onPickItem = typeof onPickItem === 'function' ? onPickItem : null;
     this.onContentsChanged = typeof onContentsChanged === 'function' ? onContentsChanged : null;
+    // 手机端倾倒：点击后专注目标容器，倒入完成/取消时退出专注
+    this.onUnfocus = typeof onUnfocus === 'function' ? onUnfocus : null;
     this.enabled = false;
+    this._prep = null;                 // 倾倒调量状态 { item, reagent, amount, max, initial, mode, ... }
+    this._gauge = null;                // 调量条 DOM
+    this._gaugeDrag = false;
+    this._adjust = null;               // 鼠标平滑调整姿态/火柴状态
+    this._moreOpenFor = null;          // 电脑端「更多」菜单当前展开的仪器
+    this._suppressHintClickUntil = 0;  // 触屏拖动调整后抑制一次 click
+    this._unfocusAfterPour = false;
+    this._altMore = false;             // 电脑端按住 Alt 展开全部按键提示
+    this._adjTip = null;               // 平滑调整浮标 DOM
+    this._prepTrack = null;            // 调量条轨道（拖动换算用）
+    this._prepFill = null;
+    this._prepKnob = null;
+    this._prepVal = null;
+    this._prepName = null;
+    this._prepTip = null;
+    this._prepZero = null;
     this.bag = [];                        // 旧字段（已弃用，保留空数组避免旧引用报错）
     // 单手持：最多一件「组合仪器」或一瓶试剂（显示在画面右下）
     this.held = null;                     // { name, rotY, parts:[...], ... }，见 LabScene.collectAssembly
@@ -122,7 +141,22 @@ export class LabInteract {
     this._hintKey = '';
     this._t = 0;
     this._onKey = this._handleKey.bind(this);
+    this._onKeyUp = this._handleKeyUp.bind(this);
     window.addEventListener('keydown', this._onKey);
+    window.addEventListener('keyup', this._onKeyUp);
+    // 调量条指针事件（手机端可拖动；电脑端 CSS pointer-events:none，不触发）
+    this._onPrepMove = this._onPrepMove.bind(this);
+    this._onPrepWheel = this._onPrepWheel.bind(this);
+    this._onPrepCtx = (e) => { if (this._prep) { e.preventDefault(); this._cancelPrep(false); } };
+    this._onAdjustMove = this._onAdjustMove.bind(this);
+    this._onGaugeDown = this._onGaugeDown.bind(this);
+    this._onGaugeMove = this._onGaugeMove.bind(this);
+    this._onGaugeUp = this._onGaugeUp.bind(this);
+    this._onBlur = () => {
+      if (this._prep) this._cancelPrep(true);
+      if (this._adjust) this._endAdjust(false);
+    };
+    window.addEventListener('blur', this._onBlur);
   }
 
   isEnabled() { return !!this.enabled; }
@@ -170,9 +204,29 @@ export class LabInteract {
       return;
     }
     if (this.heldBottle) {
-      if (canPourInto(item.name)) { this.pourHeldBottle(item); return; }
+      if (canPourInto(item.name)) {
+        // 调量倾倒：手机点按 → 专注目标容器 + 竖条拖动、松手倒入；电脑按住 E → 呼出鼠标上下移动调量
+        const mode = this._coarse ? 'coarse' : 'pc';
+        if (this._beginPourHold(item, mode)) return;
+        this.pourHeldBottle(item);
+        return;
+      }
       this.onToast('手里拿着「' + (this.heldBottle.name || this.heldBottle.formula) + '」：对准容器按 E 倾倒，按 F 放桌上');
       return;
+    }
+    // 手持装有混合液的容器对准漏斗：过滤（同样进入调量：手机专注 + 竖条拖动，电脑按住 E 上下调量）
+    if (this.held && !this.heldBottle && item && item.name === 'funnel_glass') {
+      const hc = this._heldFilterContents();
+      if (hc) {
+        const mode = this._coarse ? 'coarse' : 'pc';
+        if (this._beginPourHold(item, mode)) return;
+        this._commitFilterHeld(item, hc.reduce((s, c) => s + (Number(c.mass) || 0), 0));
+        return;
+      }
+      if (Array.isArray(this.held.parts) && this.held.parts.length === 1 && CONTAINERS.has(this.held.parts[0].name)) {
+        this.onToast('手里的「' + this._label(this.held.name) + '」没有可过滤的液体或固体（气体不经过滤纸）');
+        return;
+      }
     }
     // 手持火柴：划燃 / 点灯 / 置于容器口 / 丢入容器 —— 优先于一般仪器分派
     const heldMatch = this.held && Array.isArray(this.held.parts) && this.held.parts.length === 1
@@ -455,7 +509,7 @@ export class LabInteract {
         : BURNERS.has(item.name) ? '点燃' + label
           : CONTAINERS.has(item.name) ? '丢入容器' : '')
         : item.isBottle ? '取回'
-          : canPour ? '倾倒'
+          : canPour ? (this._coarse ? '倾倒' : '按住倾倒')
             : isHood ? (hood && hood.sashOpen ? '关视窗' : '开视窗')
               : isStand ? '调夹持'
                 : isValve ? (item.valveOpen === false ? '开阀' : '关阀')
@@ -476,7 +530,7 @@ export class LabInteract {
       const matchTop = !held && !bottle && item.name === 'match' && !!item.assembled && item.assembled.role === 'onTop';
       const poseBtns = matchTop
         ? (this._coarse
-          ? this._hintBtn('invert', '升高') + this._hintBtn('yaw', '降低')
+          ? this._hintBtn('invert', '升高', '', 'match') + this._hintBtn('yaw', '降低', '', 'match')
           : '<span class="lab-use-k"><kbd>G</kbd> 升高</span>' +
             '<span class="lab-use-k"><kbd>⇧G</kbd> 降低</span>')
         : isHood
@@ -488,7 +542,7 @@ export class LabInteract {
           const yaw = item.pose ? Math.round(item.pose.yaw) : (item.rotY || 0);
           const t = '倾角 ' + pitch + '°', y = '朝向 ' + yaw + '°';
           return this._coarse
-            ? this._hintBtn('pose-pitch', t) + this._hintBtn('pose-yaw', y)
+            ? this._hintBtn('pose-pitch', t, '', 'pitch') + this._hintBtn('pose-yaw', y, '', 'yaw')
             : '<span class="lab-use-k"><kbd>G</kbd> ' + t + '</span>' +
               '<span class="lab-use-k"><kbd>⇧G</kbd> ' + y + '</span>';
         })() : '';
@@ -517,19 +571,34 @@ export class LabInteract {
             : (this._coarse
               ? this._hintBtn('pick', '取', primaryAct === 'pick' ? 'is-primary' : '')
               : '<span class="lab-use-k"><kbd>Q</kbd> 取</span>'));
-      this._showHint(
-        '<b>' + label + '</b>' +
-        primary +
-        inspectBtn +
-        poseBtns +
-        (isShelf || isHood || item.isBottle ? '' : (this._coarse
-          ? this._hintBtn('focus', '专注')
-          : '<span class="lab-use-k"><kbd>T</kbd> 专注</span>')) +
-        assembleBtn +
-        disasmBtn +
-        (held ? '<span class="lab-use-bag">手持 ' + this._esc(this._label(held.name)) + '</span>' : '') +
-        (bottle ? '<span class="lab-use-bag">手持试剂瓶 ' + this._esc(bLabel) + '</span>' : '')
-      );
+      const focusBtn = isShelf || isHood || item.isBottle
+        ? ''
+        : (this._coarse ? this._hintBtn('focus', '专注') : '<span class="lab-use-k"><kbd>T</kbd> 专注</span>');
+      const bag = (held ? '<span class="lab-use-bag">手持 ' + this._esc(this._label(held.name)) + '</span>' : '')
+        + (bottle ? '<span class="lab-use-bag">手持试剂瓶 ' + this._esc(bLabel) + '</span>' : '');
+      if (this._coarse) {
+        // 触屏：全部按钮平铺（带 data-lab-drag 的按钮可按住上下拖动做平滑调整）
+        this._showHint(
+          '<b>' + label + '</b>' + primary + inspectBtn + poseBtns + focusBtn +
+          assembleBtn + disasmBtn + bag
+        );
+      } else {
+        // 电脑：默认只留主行动 + 查看，其余收进「更多」（按住 Alt 或点「更多」展开），不再一整排按键堆在准星下
+        const extras = poseBtns + focusBtn + assembleBtn + disasmBtn;
+        const essential = primary + inspectBtn;
+        if (!extras) {
+          this._showHint('<b>' + label + '</b>' + essential + bag);
+        } else if (!essential) {
+          this._showHint('<b>' + label + '</b><span class="lab-use-sub is-open">' + extras + '</span>' + bag);
+        } else {
+          const open = this._altMore || this._moreOpenFor === this._itemKey(item);
+          const moreBtn = this._hintBtn('more', open ? '收起' : '更多', 'lab-use-more-btn' + (open ? ' is-open' : ''));
+          this._showHint(
+            '<b>' + label + '</b>' + essential + moreBtn +
+            '<span class="lab-use-sub' + (open ? ' is-open' : '') + '">' + extras + '</span>' + bag
+          );
+        }
+      }
     } else if (bottle || held) {
       const txt = bottle
         ? ('手持试剂瓶「' + this._esc(bLabel) + '」')
@@ -550,6 +619,7 @@ export class LabInteract {
     if (!item) return '';
     if (bottle) return canPourInto(item.name) ? 'use' : 'assemble';
     if (held) {
+      if (item.name === 'funnel_glass' && this._heldFilterContents()) return 'use';
       const heldMatch = Array.isArray(held.parts) && held.parts.length === 1
         && held.parts[0].name === 'match' ? held.parts[0] : null;
       if (heldMatch && !heldMatch.lit) return 'use';
@@ -569,9 +639,9 @@ export class LabInteract {
   }
 
   /** 触屏提示里的可点按钮（data-lab-act 由 _onHintClick 委托处理） */
-  _hintBtn(act, text, cls) {
+  _hintBtn(act, text, cls, drag) {
     return '<button type="button" class="lab-use-btn' + (cls ? ' ' + cls : '') +
-      '" data-lab-act="' + act + '">' + text + '</button>';
+      '" data-lab-act="' + act + '"' + (drag ? ' data-lab-drag="' + drag + '"' : '') + '>' + text + '</button>';
   }
 
   // ---------------------------------------------------------------------
@@ -726,11 +796,30 @@ export class LabInteract {
   // 操作（E）/ 取（Q）/ 组装（F，由 Game 统一互动键分派）/ 专注（T）
   // ---------------------------------------------------------------------
   _handleKey(ev) {
+    // 调量中：只响应 Esc 取消，其余按键一律吞掉（松开 E 之前不触发其它操作）
+    if (this._prep) {
+      if (ev.code === 'Escape' && !isEditableTarget(ev.target)) {
+        ev.preventDefault();
+        this._cancelPrep(false);
+      }
+      return;
+    }
     if (!this.enabled) return;
+    if (ev.code === 'AltLeft' || ev.code === 'AltRight') {
+      if (isEditableTarget(ev.target)) return;
+      ev.preventDefault();
+      this._altMore = true;
+      return;
+    }
+    if (ev.code === 'Escape') {
+      if (this._adjust) this._endAdjust(false);
+      return;
+    }
     if (ev.code !== 'KeyQ' && ev.code !== 'KeyE' && ev.code !== 'KeyT' && ev.code !== 'KeyG' && ev.code !== 'KeyV' && ev.code !== 'KeyR') return;
     if (ev.repeat) return;
     if (isEditableTarget(ev.target)) return;
     ev.preventDefault();
+    if (this._adjust) return;              // 正在按住 G 平滑调整：其它键先不响应
     if (ev.code === 'KeyV') { this.inspectHover(); return; }
     if (ev.code === 'KeyR') { this.disassembleHover(); return; }
     if (ev.code === 'KeyT') {
@@ -738,12 +827,33 @@ export class LabInteract {
       return;
     }
     if (ev.code === 'KeyG') {
+      // 按住 G：进入鼠标平滑调整（上下移动改倾角/火柴高度，Shift 改为左右移动改朝向）；只点一下仍走档位步进
+      if (this._hover && this._beginAdjust(this._hover, ev.shiftKey ? 'yaw' : 'pitch')) return;
       if (ev.shiftKey) this.yawHover();
       else this.invertHover();
       return;
     }
-    if (ev.code === 'KeyE') { this.activate(); return; }
+    if (ev.code === 'KeyE') {
+      // 按住 E：先呼出鼠标上下移动调量，松开 E 才真正倒入；不能调量的场景（取回/开阀/点火/打开面板…）立即执行
+      if (this._hover && this._beginPourHold(this._hover, 'pc')) return;
+      this.activate();
+      return;
+    }
     this.pickUp();
+  }
+
+  /** 松开按键：E 完成倾倒（倒入当前调量值）；G 结束平滑调整；Alt 收起「更多」 */
+  _handleKeyUp(ev) {
+    if (ev.code === 'AltLeft' || ev.code === 'AltRight') { this._altMore = false; return; }
+    if (ev.code === 'KeyE' && this._prep && this._prep.mode === 'pc') {
+      ev.preventDefault();
+      this._commitPrep();
+      return;
+    }
+    if (ev.code === 'KeyG' && this._adjust) {
+      ev.preventDefault();
+      this._endAdjust(true);
+    }
   }
 
   /** 触屏「专注」按钮 / 对外入口 */
@@ -953,8 +1063,8 @@ export class LabInteract {
     };
   }
 
-  /** 对准容器按 E：用手里的试剂瓶真实倾倒（倾倒完成后自动判定反应） */
-  pourHeldBottle(item) {
+  /** 对准容器按 E：用手里的试剂瓶真实倾倒（兼容旧调用：不传 mass 时按默认剂量倒入） */
+  pourHeldBottle(item, mass) {
     const reagent = this.heldBottle;
     if (!reagent || !item || !this.lab || typeof this.lab.pourReagent !== 'function') return;
     // 真实倾倒：容器倒置 / 大倾角时瓶口朝下或侧倾，试剂会洒在外面而不是进容器
@@ -963,23 +1073,421 @@ export class LabInteract {
       this.onToast('「' + this._label(item.name) + '」倾角 ' + Math.round(pitch) + '°，瓶口朝下/侧倾，倒不进去；按 G 调回正放再倾倒');
       return;
     }
+    const m = Number(mass) > 0 ? Number(mass) : kindDoseMass(reagent.kind);
+    this._pourAmount(item, reagent, m);
+  }
+
+  /** 实际执行一次定量倾倒（amount 克） */
+  _pourAmount(item, reagent, amount) {
+    if (!item || !reagent || !this.lab || typeof this.lab.pourReagent !== 'function') return;
+    const m = Number(amount) > 0 ? Number(amount) : kindDoseMass(reagent.kind);
     this._pouring = true;
     const tip = reagentToolOf(reagent, item.name);
-    this.onToast('倾倒 ' + (reagent.name || reagent.formula) + '（' + tip.label + '）…');
-    this.lab.pourReagent(item, reagent, { hand: this }).then((ok) => {
+    this.onToast('倾倒 ' + (reagent.name || reagent.formula) + ' ' + m.toFixed(1) + ' g（' + tip.label + '）…');
+    this.lab.pourReagent(item, reagent, { hand: this, mass: m }).then((ok) => {
       this._pouring = false;
       if (!ok) return;
-      const rx = typeof this.lab.autoReact === 'function' ? this.lab.autoReact(item) : null;
-      if (rx) {
-        this.onToast('反应开始：' + (rx.label || reagent.formula) + (rx.duration ? '（约 ' + rx.duration.toFixed(1) + ' 秒）' : ''));
-      } else {
-        this.onToast('已加入：' + (reagent.name || reagent.formula));
+      if (item.name !== 'funnel_glass') {
+        const rx = typeof this.lab.autoReact === 'function' ? this.lab.autoReact(item) : null;
+        if (rx) {
+          this.onToast('反应开始：' + (rx.label || reagent.formula) + (rx.duration ? '（约 ' + rx.duration.toFixed(1) + ' 秒）' : ''));
+        } else {
+          this.onToast('已加入：' + (reagent.name || reagent.formula));
+        }
       }
       if (this.onContentsChanged) this.onContentsChanged(item);
     }).catch((e) => {
       this._pouring = false;
       console.warn('[LabInteract] 手持倾倒失败:', e);
     });
+  }
+
+  // ---- 倾倒调量（电脑按住 E 上下移鼠标 / 手机专注后拖竖条；滑到最底 = 不添加） ----
+  _itemKey(item) {
+    if (!item) return '';
+    if (item.isBottle) return 'bottle:' + ((item.reagent && (item.reagent.formula || item.reagent.name)) || '');
+    return item.id != null ? ('id:' + item.id) : ('name:' + item.name);
+  }
+
+  /** 手持容器（单件 Container）里可过滤的内容物快照（不含气体） */
+  _heldFilterContents() {
+    const held = this.held;
+    if (!held || this.heldBottle) return null;
+    if (!Array.isArray(held.parts) || held.parts.length !== 1) return null;
+    const part = held.parts[0];
+    if (!CONTAINERS.has(part.name)) return null;
+    const list = (part.contents || []).filter((c) => c && c.formula && c.kind !== 'gas' && (Number(c.mass) || 0) > 1e-6);
+    return list.length ? list : null;
+  }
+
+  /** 当前是否具备调量倾倒条件；返回 { kind:'bottle'|'filter', item, reagent?, list?, total? } 或 null */
+  _prepTarget(item) {
+    if (!item || !this.lab) return null;
+    if (this.heldBottle && canPourInto(item.name)) {
+      const r = this.heldBottle;
+      const doseKind = r.kind === 'liquid' ? 'liquid' : r.kind === 'gas' ? 'gas' : 'solid';
+      return { kind: 'bottle', item, reagent: r, doseKind, label: r.name || r.formula || '' };
+    }
+    if (this.held && !this.heldBottle && item.name === 'funnel_glass') {
+      const list = this._heldFilterContents();
+      if (list) {
+        const total = list.reduce((s, c) => s + (Number(c.mass) || 0), 0);
+        if (total > 1e-6) return { kind: 'filter', item, list, total, label: '待过滤混合液' };
+      }
+    }
+    return null;
+  }
+
+  _prepRange(t) {
+    if (t.kind === 'filter') return { dose: t.total, max: Math.max(0.1, t.total) };
+    const dose = kindDoseMass(t.doseKind);
+    return { dose, max: Math.max(0.1, dose * 5) };
+  }
+
+  /**
+   * 进入倾倒调量：mode='pc' 呼出鼠标（退出指针锁）上下移鼠标调量、松开 E 倒入；
+   * mode='coarse' 专注目标容器并弹出可拖动竖条、松手倒入，滑到最底（0 g）取消。
+   * 返回 true 表示已接管本次倾倒（含已给出「倒不进去 / 无法过滤」提示）。
+   */
+  _beginPourHold(item, mode) {
+    if (this._prep || !item) return false;
+    const t = this._prepTarget(item);
+    if (!t) return false;
+    if (t.kind === 'bottle') {
+      const pitch = item.pose ? item.pose.pitch : (item.tiltDeg || 0);
+      if (item.name !== 'funnel_glass' && pitch >= 75) {
+        this.onToast('「' + this._label(item.name) + '」倾角 ' + Math.round(pitch) + '°，瓶口朝下/侧倾，倒不进去；按 G 调回正放再倾倒');
+        return true;
+      }
+    } else {
+      const reason = typeof this.lab.filterBlockReason === 'function' ? this.lab.filterBlockReason(item) : '';
+      if (reason) { this.onToast(reason); return true; }
+    }
+    const r = this._prepRange(t);
+    const coarse = mode === 'coarse';
+    const prep = {
+      mode: coarse ? 'coarse' : 'pc',
+      kind: t.kind, item, reagent: t.reagent || null,
+      label: t.label || '',
+      doseKind: t.doseKind || 'liquid',
+      list: t.list || null, total: t.total || 0,
+      dose: r.dose,
+      amount: Math.round(r.dose * 10) / 10,
+      max: Math.max(0.1, Math.round(r.max * 10) / 10),
+    };
+    if (prep.amount > prep.max) prep.amount = prep.max;
+    this._prep = prep;
+    if (coarse) {
+      // 手机：先专注被倾倒的容器（已在专注视角则不重复进入），再弹出可拖动竖条
+      const inFocus = typeof window !== 'undefined' && !!window.__LAB_FOCUS_ACTIVE__;
+      if (this.onFocus && !inFocus) this.onFocus(item);
+      this._unfocusAfterPour = true;
+    } else {
+      // 电脑：呼出鼠标（退出指针锁），按住 E 期间上下移动鼠标增减、滚轮微调
+      if (typeof document !== 'undefined' && document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
+      window.addEventListener('mousemove', this._onPrepMove);
+      window.addEventListener('wheel', this._onPrepWheel, { passive: false });
+      window.addEventListener('contextmenu', this._onPrepCtx);
+    }
+    this._showPrepGauge();
+    return true;
+  }
+
+  _detachPrepListeners() {
+    window.removeEventListener('mousemove', this._onPrepMove);
+    window.removeEventListener('wheel', this._onPrepWheel);
+    window.removeEventListener('contextmenu', this._onPrepCtx);
+  }
+
+  _setPrepAmount(v) {
+    const p = this._prep;
+    if (!p) return;
+    const a = Math.round(Math.max(0, Math.min(p.max, Number(v) || 0)) * 10) / 10;
+    if (a === p.amount) return;
+    p.amount = a;
+    this._updatePrepGauge();
+  }
+
+  /** 电脑端按住 E 移动鼠标：向上（movementY < 0）= 加，向下 = 减 */
+  _onPrepMove(ev) {
+    const p = this._prep;
+    if (!p || p.mode !== 'pc') return;
+    const dy = Number(ev.movementY) || 0;
+    if (!dy) return;
+    this._setPrepAmount(p.amount - dy * (p.max / 400));
+  }
+
+  _onPrepWheel(ev) {
+    const p = this._prep;
+    if (!p || p.mode !== 'pc') return;
+    ev.preventDefault();
+    const dir = ev.deltaY < 0 ? 1 : -1;
+    const step = Math.max(0.1, Math.round((p.max / 20) * 10) / 10);
+    this._setPrepAmount(p.amount + dir * step);
+  }
+
+  _showPrepGauge() {
+    let g = this._gauge;
+    if (!g) {
+      g = document.createElement('div');
+      g.className = 'lab-prep-bar';
+      g.innerHTML =
+        '<div class="lab-prep-head">准备倾倒</div>' +
+        '<div class="lab-prep-name"></div>' +
+        '<div class="lab-prep-track"><div class="lab-prep-fill"></div><div class="lab-prep-knob"></div></div>' +
+        '<div class="lab-prep-val"></div>' +
+        '<div class="lab-prep-zero"></div>' +
+        '<div class="lab-prep-tip"></div>';
+      g.addEventListener('pointerdown', this._onGaugeDown);
+      g.addEventListener('pointermove', this._onGaugeMove);
+      g.addEventListener('pointerup', this._onGaugeUp);
+      g.addEventListener('pointercancel', this._onGaugeUp);
+      document.body.appendChild(g);
+      this._gauge = g;
+      this._prepTrack = g.querySelector('.lab-prep-track');
+      this._prepFill = g.querySelector('.lab-prep-fill');
+      this._prepKnob = g.querySelector('.lab-prep-knob');
+      this._prepVal = g.querySelector('.lab-prep-val');
+      this._prepName = g.querySelector('.lab-prep-name');
+      this._prepTip = g.querySelector('.lab-prep-tip');
+      this._prepZero = g.querySelector('.lab-prep-zero');
+    }
+    g.style.display = 'flex';
+    this._updatePrepGauge();
+  }
+
+  _updatePrepGauge() {
+    const p = this._prep;
+    const g = this._gauge;
+    if (!p || !g) return;
+    g.classList.toggle('is-coarse', p.mode === 'coarse');
+    g.classList.toggle('is-zero', !(p.amount > 0));
+    const ratio = p.max > 0 ? Math.max(0, Math.min(1, p.amount / p.max)) : 0;
+    if (this._prepFill) this._prepFill.style.height = (ratio * 100).toFixed(1) + '%';
+    if (this._prepKnob) this._prepKnob.style.bottom = (ratio * 100).toFixed(1) + '%';
+    if (this._prepName) this._prepName.textContent = p.label + ' · 上限 ' + p.max.toFixed(1) + ' g';
+    if (this._prepVal) this._prepVal.textContent = p.amount > 0 ? p.amount.toFixed(1) + ' g' : '0 g · 不添加';
+    if (this._prepZero) this._prepZero.textContent = p.mode === 'coarse' ? '拖到最底 = 不添加' : '减到 0 = 不添加';
+    if (this._prepTip) this._prepTip.textContent = p.mode === 'coarse'
+      ? '按住竖条上下拖动 · 松手倒入'
+      : '上下移动鼠标调量（上增下减）· 松开 E 倒入 · 滚轮微调 · 右键/Esc 取消';
+  }
+
+  _hidePrepGauge() {
+    const g = this._gauge;
+    if (g) {
+      g.style.display = 'none';
+      g.classList.remove('is-coarse', 'is-zero');
+    }
+    this._gaugeDrag = false;
+  }
+
+  /** 手机拖动竖条：按触点纵坐标换算调量（最底 = 0 = 不添加） */
+  _gaugeSetFromY(clientY) {
+    const p = this._prep;
+    const tr = this._prepTrack;
+    if (!p || !tr) return;
+    const r = tr.getBoundingClientRect();
+    if (!(r.height > 0)) return;
+    let ratio = 1 - (clientY - r.top) / r.height;
+    ratio = Math.max(0, Math.min(1, ratio));
+    let v = ratio * p.max;
+    if (ratio <= 0.03 || v < 0.05) v = 0;
+    this._setPrepAmount(v);
+  }
+
+  _onGaugeDown(ev) {
+    const p = this._prep;
+    if (!p || p.mode !== 'coarse') return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    this._gaugeDrag = ev.pointerId;
+    this._gaugeSetFromY(ev.clientY);
+  }
+
+  _onGaugeMove(ev) {
+    if (this._gaugeDrag !== ev.pointerId || !this._prep) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    this._gaugeSetFromY(ev.clientY);
+  }
+
+  _onGaugeUp(ev) {
+    if (this._gaugeDrag !== ev.pointerId) return;
+    this._gaugeDrag = false;
+    if (!this._prep || this._prep.mode !== 'coarse') return;
+    if (ev.type === 'pointercancel') { this._cancelPrep(true); return; }
+    this._commitPrep();
+  }
+
+  /** 松手：按当前调量值真正倒入；0 g = 不添加，仅取消 */
+  _commitPrep() {
+    const p = this._prep;
+    if (!p) return;
+    const amount = p.amount;
+    this._prep = null;
+    this._detachPrepListeners();
+    this._hidePrepGauge();
+    if (p.mode === 'coarse' && this._unfocusAfterPour) {
+      this._unfocusAfterPour = false;
+      if (this.onUnfocus) this.onUnfocus();
+    }
+    if (!(amount > 0)) {
+      this.onToast('未倒入：' + (p.label || '药品') + ' 添加量 0 g（滑到最底 = 不添加）');
+      return;
+    }
+    if (p.kind === 'filter') {
+      this._commitFilterHeld(p.item, amount, p.total, p.list);
+      return;
+    }
+    this._pourAmount(p.item, p.reagent, amount);
+  }
+
+  _cancelPrep(silent) {
+    const p = this._prep;
+    if (!p) return;
+    this._prep = null;
+    this._detachPrepListeners();
+    this._hidePrepGauge();
+    if (p.mode === 'coarse' && this._unfocusAfterPour) {
+      this._unfocusAfterPour = false;
+      if (this.onUnfocus) this.onUnfocus();
+    }
+    if (!silent) {
+      this.onToast(p.mode === 'pc' ? '已取消倾倒（点击画面恢复鼠标锁定）' : '已取消倾倒');
+    }
+  }
+
+  /** 手持容器向漏斗倒入混合液过滤：amount 为倒出的总质量（< total 时按比例分流） */
+  _commitFilterHeld(funnel, amount, total, list) {
+    if (!funnel || !this.lab || typeof this.lab.filterTransferContents !== 'function') return;
+    const held = this.held;
+    const part = held && Array.isArray(held.parts) ? held.parts[0] : null;
+    if (!part) return;
+    const contents = Array.isArray(list) ? list : this._heldFilterContents();
+    if (!contents || !contents.length) { this.onToast('手里容器没有可过滤的液体或固体'); return; }
+    const sum = contents.reduce((s, c) => s + (Number(c.mass) || 0), 0);
+    const tot = Number(total) > 0 ? Number(total) : sum;
+    const amt = Number(amount) > 0 ? Math.min(Number(amount), tot) : tot;
+    const ratio = tot > 0 ? amt / tot : 1;
+    const whole = ratio >= 0.999;
+    const send = contents.map((c) => ({ ...c, mass: (Number(c.mass) || 0) * (whole ? 1 : ratio) }));
+    const res = this.lab.filterTransferContents(funnel, send);
+    if (!res || !res.ok) return;
+    // 从手持容器快照里扣除已倒出的部分（整份倒出则清空内容物）
+    if (whole) part.contents = [];
+    else {
+      part.contents = (part.contents || []).map((c) => {
+        if (!c || c.kind === 'gas') return c;
+        return { ...c, mass: (Number(c.mass) || 0) * (1 - ratio) };
+      }).filter((c) => c.kind === 'gas' || (Number(c.mass) || 0) > 1e-6);
+    }
+    if (this.onContentsChanged) this.onContentsChanged(part);
+  }
+
+  // ---- 姿态 / 火柴高度：按住 G 移鼠标平滑调整（手机按住按钮上下拖动） ----
+  /**
+   * 进入平滑调整；返回 false 表示该目标/操作不支持平滑（调用方退回原档位切换）。
+   * mode: 'pitch'（G：倾角/火柴高度/夹持倾角）| 'yaw'（Shift+G：朝向）
+   */
+  _beginAdjust(item, mode, viaTouch) {
+    if (!item || !this.lab) return false;
+    let kind = '';
+    if (item.name === 'match' && item.assembled && item.assembled.role === 'onTop') kind = 'gap';
+    else if (item.name === 'iron_stand' && typeof this.lab.adjustClampPose === 'function') {
+      // 铁架台上没有夹持的可调仪器时不进入平滑（退回档位切换，会给出提示）
+      if (this.lab.adjustClampPose(item, 0) == null) return false;
+      kind = 'clamp';
+    } else if (POSEABLE.has(item.name) && typeof this.lab.adjustPose === 'function') {
+      kind = mode === 'yaw' ? 'yaw' : 'pitch';
+    }
+    if (!kind) return false;
+    const a = {
+      item, kind, mode: mode === 'yaw' ? 'yaw' : 'pitch', via: viaTouch ? 'touch' : 'mouse',
+      moved: false, accX: 0, accY: 0, lastDeg: null,
+      step: () => { if (mode === 'yaw') this.yawHover(); else this.invertHover(); },
+    };
+    this._adjust = a;
+    if (!viaTouch) window.addEventListener('mousemove', this._onAdjustMove);
+    return true;
+  }
+
+  _onAdjustMove(ev) {
+    const a = this._adjust;
+    if (!a || !this.lab) return;
+    const dx = Number(ev.movementX) || 0;
+    const dy = Number(ev.movementY) || 0;
+    if (!a.moved) {
+      a.accX += dx; a.accY += dy;
+      if (Math.abs(a.accX) + Math.abs(a.accY) < 5) return;
+      a.moved = true;
+    }
+    if (a.kind === 'pitch') {
+      if (!dy) return;
+      const r = this.lab.adjustPose(a.item, -dy * 0.5, 0);
+      if (r) this._showAdjTip('倾角 ' + Math.round(r.pitch) + '°');
+    } else if (a.kind === 'yaw') {
+      if (!dx) return;
+      const r = this.lab.adjustPose(a.item, 0, dx * 0.7);
+      if (r) this._showAdjTip('朝向 ' + Math.round(r.yaw) + '°');
+    } else if (a.kind === 'gap') {
+      if (!dy) return;
+      const g = typeof this.lab.matchGapOf === 'function' ? this.lab.matchGapOf(a.item) : null;
+      if (g == null) return;
+      const r = this.lab.setMatchGap(a.item, g - dy * 0.00015);
+      if (r && r.ok) {
+        const mm = Math.round(r.gap * 1000);
+        this._showAdjTip('火柴高度 ' + mm + ' mm' + (r.gap > 0.03 + 1e-6 ? ' · 够不到瓶口' : ''));
+      }
+    } else if (a.kind === 'clamp') {
+      if (!dy) return;
+      const deg = this.lab.adjustClampPose(a.item, -dy * 0.5);
+      if (deg != null) {
+        a.lastDeg = deg;
+        this._showAdjTip('夹持仪器倾角 ' + Math.round(deg) + '°');
+      }
+    }
+  }
+
+  /** 结束平滑调整：没移动过（只按下没拖）= 原来的档位步进；移动过 = 给最终读数 */
+  _endAdjust(commit) {
+    const a = this._adjust;
+    if (!a) return;
+    this._adjust = null;
+    if (a.via !== 'touch') window.removeEventListener('mousemove', this._onAdjustMove);
+    this._hideAdjTip();
+    if (!commit) return;
+    if (!a.moved) { if (a.step) a.step(); return; }
+    const label = this._label(a.item.name);
+    if (a.kind === 'pitch') {
+      const d = Math.round(a.item.pose ? a.item.pose.pitch : (a.item.tiltDeg || 0));
+      this.onToast(label + '倾角 ' + d + '°（按住 G 上下移动鼠标可连续调整）');
+    } else if (a.kind === 'yaw') {
+      const d = Math.round(a.item.pose ? a.item.pose.yaw : (a.item.rotY || 0));
+      this.onToast(label + '朝向 ' + d + '°（按住 Shift+G 左右移动鼠标可连续调整）');
+    } else if (a.kind === 'gap') {
+      const g = typeof this.lab.matchGapOf === 'function' ? this.lab.matchGapOf(a.item) : null;
+      if (g != null) this.onToast('火柴高度 ' + Math.round(g * 1000) + ' mm（按住 G 上下移动鼠标可连续调整）' + (g > 0.03 + 1e-6 ? '，火焰够不到瓶口' : ''));
+    } else if (a.kind === 'clamp' && a.lastDeg != null) {
+      this.onToast('夹持仪器倾角 ' + Math.round(a.lastDeg) + '°（按住 G 上下移动鼠标可连续调整）');
+    }
+  }
+
+  _showAdjTip(text) {
+    if (!text || typeof document === 'undefined') return;
+    let el = this._adjTip;
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'lab-adj-tip';
+      document.body.appendChild(el);
+      this._adjTip = el;
+    }
+    el.textContent = text;
+    el.style.display = 'block';
+  }
+
+  _hideAdjTip() {
+    if (this._adjTip) this._adjTip.style.display = 'none';
   }
 
   // ---- 手持模型（显示在画面右下角，跟随相机轻微晃动） ----
@@ -1100,6 +1608,7 @@ export class LabInteract {
       el = document.createElement('div');
       el.className = 'lab-use-hint';
       el.addEventListener('click', (ev) => this._onHintClick(ev));
+      el.addEventListener('pointerdown', (ev) => this._onHintDown(ev));
       document.body.appendChild(el);
       this._hint = el;
     }
@@ -1107,14 +1616,53 @@ export class LabInteract {
     el.style.display = html ? 'flex' : 'none';
   }
 
-  /** 触屏提示条按钮点击：使用 / 专注 / 取 / 组装 / 放下 */
+  /** 触屏提示条按钮按住拖动（data-lab-drag）：平滑调整姿态 / 火柴高度，不触发点击 */
+  _onHintDown(ev) {
+    const t = ev.target;
+    const btn = t && t.closest ? t.closest('[data-lab-drag]') : null;
+    if (!btn || !this._hover) return;
+    const drag = btn.dataset.labDrag;
+    if (!this._beginAdjust(this._hover, drag === 'yaw' ? 'yaw' : 'pitch', true)) return;
+    const a = this._adjust;
+    const pid = ev.pointerId;
+    let lx = ev.clientX, ly = ev.clientY;
+    const move = (e) => {
+      if (e.pointerId !== pid || this._adjust !== a) return;
+      const dx = e.clientX - lx, dy = e.clientY - ly;
+      lx = e.clientX; ly = e.clientY;
+      this._onAdjustMove({ movementX: dx, movementY: dy });
+    };
+    const up = (e) => {
+      if (e.pointerId !== pid) return;
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      if (this._adjust !== a) return;
+      if (a.moved) this._suppressHintClickUntil = performance.now() + 450;
+      // 只是点了一下（没拖动）：不在这里步进，交给随后的 click 走原来的按钮逻辑
+      this._endAdjust(a.moved);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  }
+
+  /** 触屏提示条按钮点击：使用 / 专注 / 取 / 组装 / 放下 / 电脑「更多」展开 */
   _onHintClick(ev) {
     const t = ev.target;
     const btn = t && t.closest ? t.closest('[data-lab-act]') : null;
     if (!btn) return;
     ev.preventDefault();
     ev.stopPropagation();
+    if (performance.now() < this._suppressHintClickUntil) return;   // 刚拖动完的抬手不触发点击
     const act = btn.dataset.labAct;
+    if (act === 'more') {
+      if (!this._hover) return;
+      const key = this._itemKey(this._hover);
+      this._moreOpenFor = this._moreOpenFor === key ? null : key;
+      this._hintKey = '';
+      return;
+    }
     if (act === 'use') this.activate();
     else if (act === 'invert') this.invertHover();
     else if (act === 'yaw') this.yawHover();
@@ -1137,6 +1685,15 @@ export class LabInteract {
 
   dispose() {
     window.removeEventListener('keydown', this._onKey);
+    window.removeEventListener('keyup', this._onKeyUp);
+    window.removeEventListener('blur', this._onBlur);
+    this._detachPrepListeners();
+    if (this._adjust && this._adjust.via !== 'touch') window.removeEventListener('mousemove', this._onAdjustMove);
+    this._adjust = null;
+    this._prep = null;
+    this._hidePrepGauge();
+    if (this._gauge) { this._gauge.remove(); this._gauge = null; }
+    if (this._adjTip) { this._adjTip.remove(); this._adjTip = null; }
     this.setEnabled(false);
     this._unhighlight();
     if (this._hint) { this._hint.remove(); this._hint = null; }
@@ -1145,6 +1702,7 @@ export class LabInteract {
     this.held = null;
     this.heldBottle = null;
     this._pouring = false;
+    this._unfocusAfterPour = false;
     this.bag.length = 0;
     this.lab = null;
   }

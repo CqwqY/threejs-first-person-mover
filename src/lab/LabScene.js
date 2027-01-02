@@ -734,17 +734,33 @@ const LIQ_K = 38;          // 弹簧刚度（回正速度）
 const LIQ_C = 5.2;         // 阻尼（越大晃两下就停）
 const LIQ_MAX_TILT = 0.5;  // 最大表面倾角（弧度）
 
-// 液体颜色混合：多份液体按 RGB 取平均（蓝 + 无色 → 浅蓝），不再只挑最深的那瓶
+// 无色溶液的中性渲染色（近白、不偏蓝）：水 / 稀盐酸 / NaOH 溶液等「无色」液体不应染成浅蓝
+const COLORLESS_RGB = [0.93, 0.955, 0.97];
+function isColorlessLiquidContent(c) {
+  if (!c || c.kind !== 'liquid') return false;
+  if (c.colorless === true) return true;
+  if (c.colorless === false) return false;
+  // 旧存档 / 产物未带标记：按外观表备注「无色」判定
+  try { return describeAppearance(c.formula).colorless === true; } catch (e) { return false; }
+}
+
+// 液体颜色混合：多份液体按 RGB 取平均（有色 + 无色 → 被稀释变浅），不再只挑最深的那瓶
 function mixLiquidRgb(liquids) {
-  if (!liquids || !liquids.length) return [0.82, 0.92, 1];
+  if (!liquids || !liquids.length) return COLORLESS_RGB.slice();
   let r = 0, g = 0, b = 0, w = 0;
   for (const c of liquids) {
     // 按质量加权（相对分子质量换算出来的物质的量 / 质量越多，颜色越占主导）
     const wt = Number(c.mass) > 0 ? Math.max(0.05, Number(c.mass)) : 10;
-    const col = new THREE.Color(c.color || '#cfe8ff');
+    let col;
+    if (isColorlessLiquidContent(c)) {
+      col = { r: COLORLESS_RGB[0], g: COLORLESS_RGB[1], b: COLORLESS_RGB[2] };
+    } else {
+      const tc = new THREE.Color(c.color || '#cfe8ff');
+      col = { r: tc.r, g: tc.g, b: tc.b };
+    }
     r += col.r * wt; g += col.g * wt; b += col.b * wt; w += wt;
   }
-  if (w <= 0) return [0.82, 0.92, 1];
+  if (w <= 0) return COLORLESS_RGB.slice();
   return [r / w, g / w, b / w];
 }
 
@@ -2798,7 +2814,7 @@ export class LabScene {
       item._liqState = {
         has: false,                 // 是否曾经有过液体（首次加水液面直接到位）
         level: 0, levelTarget: 0,   // 液面高度占容器内容高的比例 0..0.96（= 液体体积 / 容器有效容积）
-        rgb: [0.82, 0.92, 1], rgbTarget: [0.82, 0.92, 1],
+        rgb: COLORLESS_RGB.slice(), rgbTarget: COLORLESS_RGB.slice(),
         tx: 0, tz: 0, vx: 0, vz: 0, // 表面偏角 / 角速度（弹簧阻尼）
         phase: Math.random() * 6.28,
         lastX: item.x || 0, lastZ: item.z || 0,
@@ -3060,8 +3076,10 @@ export class LabScene {
       if (!S.has) { S.has = true; S.level = targetLevel; S.rgb = S.rgbTarget.slice(); }
       const seg = 28;
       const pr = radius * 0.62;
+      // 无色溶液：更透明、近中性白（水就是透亮的）；有色溶液保持原不透明度
+      const liqOpacity = precip ? 0.88 : (liquid.some((c) => !isColorlessLiquidContent(c)) ? 0.62 : 0.36);
       const mat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(S.rgb[0], S.rgb[1], S.rgb[2]), transparent: true, opacity: precip ? 0.88 : 0.62,
+        color: new THREE.Color(S.rgb[0], S.rgb[1], S.rgb[2]), transparent: true, opacity: liqOpacity,
         roughness: 0.15, metalness: 0.0, depthWrite: false, side: THREE.DoubleSide,
       });
       const bodyGeo = new THREE.BufferGeometry();
@@ -3674,20 +3692,22 @@ export class LabScene {
   }
 
   /**
-   * 调倒置在容器口的火柴高度：dir > 0 抬高，dir < 0 降低，一档 MATCH_GAP_STEP。
+   * 设置倒置在容器口的火柴高度（米，连续值）：供鼠标平滑拖动与档位步进共用。
    * 返回 { ok, gap, changed, clamped } 或 { ok:false, reason }。
    */
-  stepMatchHeight(item, dir) {
+  setMatchGap(item, gap) {
     if (!item || item.name !== 'match' || !item.assembled || item.assembled.role !== 'onTop') {
       return { ok: false, reason: '只有倒置在容器口的火柴才能调高度' };
     }
     const host = this.placed.find((p) => p.id === item.assembled.hostId);
     if (!host) return { ok: false, reason: '容器已不在' };
     const cur = this.matchGapOf(item);
-    const step = (dir >= 0 ? 1 : -1) * MATCH_GAP_STEP;
-    const next = Math.max(MATCH_GAP_MIN, Math.min(MATCH_GAP_MAX, Math.round((cur + step) * 1e4) / 1e4));
+    const g = Number(gap);
+    if (!Number.isFinite(g)) return { ok: true, gap: cur, changed: false, clamped: false };
+    const next = Math.max(MATCH_GAP_MIN, Math.min(MATCH_GAP_MAX, Math.round(g * 1e4) / 1e4));
+    const atEdge = next <= MATCH_GAP_MIN + 1e-6 || next >= MATCH_GAP_MAX - 1e-6;
     if (Math.abs(next - cur) < 1e-6) {
-      return { ok: true, gap: cur, changed: false, clamped: true };
+      return { ok: true, gap: cur, changed: false, clamped: atEdge };
     }
     item.matchGap = next;
     const pose = this._attachPose(host, 'match', 'onTop', item);
@@ -3700,10 +3720,19 @@ export class LabScene {
     if (!item.pose) item.pose = { pitch: 180, yaw: 0 };
     item.pose.pitch = 180;
     this._applyPose(item, { keepContents: true });
-    return {
-      ok: true, gap: next, changed: true,
-      clamped: next <= MATCH_GAP_MIN + 1e-6 || next >= MATCH_GAP_MAX - 1e-6,
-    };
+    return { ok: true, gap: next, changed: true, clamped: atEdge };
+  }
+
+  /**
+   * 调倒置在容器口的火柴高度：dir > 0 抬高，dir < 0 降低，一档 MATCH_GAP_STEP。
+   * 返回 { ok, gap, changed, clamped } 或 { ok:false, reason }。
+   */
+  stepMatchHeight(item, dir) {
+    if (!item || item.name !== 'match' || !item.assembled || item.assembled.role !== 'onTop') {
+      return { ok: false, reason: '只有倒置在容器口的火柴才能调高度' };
+    }
+    const cur = this.matchGapOf(item);
+    return this.setMatchGap(item, cur + (dir >= 0 ? 1 : -1) * MATCH_GAP_STEP);
   }
 
   /** 划燃火柴（对准火柴盒摩擦条 / 空手按 E） */
@@ -4007,6 +4036,32 @@ export class LabScene {
     return this._applyPose(item);
   }
 
+  /**
+   * 姿态连续增量（度）：倾角 dp、朝向 dyaw。供鼠标/触屏平滑拖动使用（不吸附档位）。
+   * 返回新姿态 { pitch, yaw } 或 null。
+   */
+  adjustPose(item, dp, dyaw) {
+    if (!item || !POSEABLE.has(item.name)) return null;
+    const curP = item.pose ? (Number(item.pose.pitch) || 0) : (Number(item.tiltDeg) || 0);
+    const curY = item.pose ? (Number(item.pose.yaw) || 0) : (Number(item.rotY) || 0);
+    const pitch = Math.max(0, Math.min(180, curP + (Number(dp) || 0)));
+    const yaw = (((curY + (Number(dyaw) || 0)) % 360) + 360) % 360;
+    const ok = this.setPose(item, { pitch, yaw });
+    return ok ? { pitch: item.pose.pitch, yaw: item.pose.yaw } : null;
+  }
+
+  /** 铁架台夹持仪器倾角连续增量（度，0..180）：夹点不动，只摆仪器 */
+  adjustClampPose(stand, dp) {
+    if (!stand || stand.name !== 'iron_stand') return null;
+    const kids = this.placed.filter((p) => p.assembled && p.assembled.hostId === stand.id &&
+      p.assembled.role === 'clamp' && POSEABLE.has(p.name));
+    if (!kids.length) return null;
+    const cur = kids[0].pose ? (Number(kids[0].pose.pitch) || 0) : (Number(kids[0].tiltDeg) || 0);
+    const pitch = Math.max(0, Math.min(180, cur + (Number(dp) || 0)));
+    for (const c of kids) this.setPose(c, { pitch });
+    return pitch;
+  }
+
   /** 集气瓶正放 / 倒置（兼容旧接口）：倒置后瓶口向下，用向下排空气法收集比空气轻的气体 */
   setJarInverted(item, on) {
     if (!item || item.name !== 'gas_jar') return false;
@@ -4155,6 +4210,200 @@ export class LabScene {
     return this._pour.pour(item, reagent, opts);
   }
 
+  // =========================================================================
+  // 过滤操作：漏斗（内放滤纸）架在接收容器上方，混合液沿滤纸过滤
+  //   不溶固体被滤纸截留（留在滤纸上，可视化滤渣），液体与可溶物作为滤液进入下方容器。
+  // =========================================================================
+
+  /** 漏斗内的滤纸（role === 'inside' 且 host 为该漏斗） */
+  _filterPaperOf(funnel) {
+    if (!funnel || funnel.name !== 'funnel_glass') return null;
+    return this.placed.find((p) => p && p.name === 'filter_paper' && p.assembled && p.assembled.hostId === funnel.id) || null;
+  }
+
+  /** 漏斗下方的滤液接收容器：优先组装在漏斗下方的 host 容器，其次几何上位于漏斗正下方的敞口容器 */
+  _findFiltrateReceiver(funnel) {
+    if (!funnel || funnel.name !== 'funnel_glass') return null;
+    if (funnel.assembled && funnel.assembled.role === 'onTop') {
+      const host = this.placed.find((p) => p.id === funnel.assembled.hostId);
+      if (host && CONTAINERS.has(host.name) && host.name !== 'gas_bag' && host.name !== 'burette' && host.name !== 'pipette') return host;
+    }
+    const fb = this._containerBox(funnel);
+    if (!fb) return null;
+    const fc = fb.getCenter(new THREE.Vector3());
+    let best = null, bestD = 1e9;
+    for (const p of this.placed) {
+      if (!p || p === funnel || p.name === 'funnel_glass') continue;
+      if (!CONTAINERS.has(p.name) || p.name === 'gas_bag' || p.name === 'burette' || p.name === 'pipette') continue;
+      const b = this._containerBox(p);
+      if (!b) continue;
+      const c = b.getCenter(new THREE.Vector3());
+      const hd = Math.hypot(c.x - fc.x, c.z - fc.z);
+      if (hd > 0.075) continue;
+      if (b.max.y > fb.min.y + 0.03) continue;      // 必须整体在漏斗下面
+      if (fb.min.y - b.max.y > 0.12) continue;      // 太远也接不到
+      if (hd < bestD) { bestD = hd; best = p; }
+    }
+    return best;
+  }
+
+  /** 过滤时是否能通过滤纸（可溶固体随滤液通过；不溶固体 / 未知按截留处理） */
+  _isFilterSoluble(content) {
+    const f = content && content.formula;
+    if (!f) return false;
+    try {
+      const app = describeAppearance(f);
+      return app.soluble === true;
+    } catch (e) { return false; }
+  }
+
+  /** 往滤纸上累积滤渣并重画滤渣模型 */
+  _addFilterResidue(paper, solid, mass) {
+    if (!paper || !solid) return;
+    const m = Number(mass) > 0 ? Number(mass) : kindDoseMass('solid');
+    if (!Array.isArray(paper._residue)) paper._residue = [];
+    const exist = paper._residue.find((r) => r.formula === solid.formula);
+    if (exist) exist.mass += m;
+    else paper._residue.push({
+      formula: solid.formula, name: solid.name || solid.formula,
+      color: solid.color || '#d8d2c4', mass: m,
+    });
+    this._syncFilterResidue(paper);
+  }
+
+  /** 滤纸上的滤渣可视化（锥形薄层，颜色按滤渣质量加权混合，质量越多越厚） */
+  _syncFilterResidue(paper) {
+    if (!paper || !paper.object) return;
+    const old = paper._residueMesh;
+    if (old) {
+      if (old.parent) old.parent.remove(old);
+      if (old.geometry) old.geometry.dispose();
+      if (old.material) old.material.dispose();
+      paper._residueMesh = null;
+    }
+    const list = Array.isArray(paper._residue) ? paper._residue : [];
+    const total = list.reduce((s, r) => s + (Number(r.mass) || 0), 0);
+    if (!(total > 0.0005)) return;
+    let rr = 0, gg = 0, bb = 0, w = 0;
+    for (const it of list) {
+      const c = new THREE.Color(it.color || '#d8d2c4');
+      const m = Math.max(0.01, Number(it.mass) || 0);
+      rr += c.r * m; gg += c.g * m; bb += c.b * m; w += m;
+    }
+    const col = new THREE.Color(w > 0 ? rr / w : 0.8, w > 0 ? gg / w : 0.75, w > 0 ? bb / w : 0.65);
+    const fill = Math.max(0.22, Math.min(1, total / 3));
+    const geo = new THREE.ConeGeometry(0.0225, 0.028 * fill, 18, 1, false);
+    const mat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.96, metalness: 0.02 });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = 'lab-filter-residue';
+    mesh.rotation.x = Math.PI;
+    mesh.position.y = Math.max(0.014, 0.041 - 0.014 * fill);
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    paper.object.add(mesh);
+    paper._residueMesh = mesh;
+  }
+
+  /** 过滤前检查：返回阻碍原因（空串 = 可过滤） */
+  filterBlockReason(funnel) {
+    if (!funnel || funnel.name !== 'funnel_glass') return '这里不是漏斗';
+    if (!this._filterPaperOf(funnel)) return '漏斗里还没放滤纸：取一张滤纸放进漏斗（对准漏斗按 F 组装）';
+    if (!this._findFiltrateReceiver(funnel)) return '漏斗下方没有容器接滤液：把漏斗架在锥形瓶/烧杯口上再过滤';
+    return '';
+  }
+
+  filterReady(funnel) { return !this.filterBlockReason(funnel); }
+
+  /**
+   * 手持试剂瓶向漏斗倾倒（过滤）：液体作为滤液进入下方容器，固体按溶解性决定通过/留在滤纸。
+   * 由 ReagentPourSystem._apply 在动效把试剂送到漏斗口时调用。
+   */
+  filterApply(funnel, reagent, mass) {
+    const paper = this._filterPaperOf(funnel);
+    if (!paper) {
+      if (this.onToast) this.onToast('过滤前先在漏斗里放一张滤纸');
+      return { ok: false, reason: 'no_filter_paper' };
+    }
+    const recv = this._findFiltrateReceiver(funnel);
+    if (!recv) {
+      if (this.onToast) this.onToast('漏斗下方没有容器接滤液：把漏斗架在锥形瓶/烧杯口上');
+      return { ok: false, reason: 'no_receiver' };
+    }
+    if (!reagent || !reagent.formula) return { ok: false, reason: 'no_reagent' };
+    const kind = reagent.kind === 'liquid' ? 'liquid' : reagent.kind === 'gas' ? 'gas' : 'solid';
+    const m = Number(mass) > 0 ? Number(mass) : kindDoseMass(kind);
+    const recvLabel = LABELS_HINT.get(recv.name) || recv.name;
+    if (kind === 'gas') {
+      this.contentsAdd(recv, reagent, m);
+      if (this.onToast) this.onToast('气体不经过滤纸：' + (reagent.name || reagent.formula) + ' 直接通入「' + recvLabel + '」');
+      return { ok: true, gas: true, receiver: recv, paper };
+    }
+    if (kind === 'solid') {
+      const recvLiq = (recv.contents || []).some((c) => c.kind === 'liquid' && Number(c.mass) > 0);
+      if (this._isFilterSoluble(reagent) && recvLiq) {
+        this.contentsAdd(recv, { ...reagent, kind: 'liquid' }, m);
+        if (this.onToast) this.onToast('过滤：可溶的 ' + (reagent.name || reagent.formula) + ' 溶解随滤液进入「' + recvLabel + '」，滤纸无滤渣');
+        return { ok: true, filtrate: m, receiver: recv, paper };
+      }
+      this._addFilterResidue(paper, reagent, m);
+      if (this.onToast) this.onToast('过滤：不溶固体 ' + (reagent.name || reagent.formula) + ' ' + m.toFixed(1) + ' g 被滤纸截留（滤渣留在滤纸上）');
+      return { ok: true, residue: m, paper, receiver: recv };
+    }
+    this.contentsAdd(recv, reagent, m);
+    if (this.onToast) this.onToast('过滤：滤液 ' + (reagent.name || reagent.formula) + ' ' + m.toFixed(1) + ' g 经滤纸流入「' + recvLabel + '」');
+    return { ok: true, filtrate: m, receiver: recv, paper };
+  }
+
+  /**
+   * 把一只容器里的混合液倒入漏斗过滤（整份或指定量）：
+   * 液体与可溶固体 → 滤液进入下方接收容器；不溶固体 → 滤渣留在滤纸上。
+   * 返回 { ok, filtrateMass, residueMass, receiver, paper } 或 { ok:false, reason }。
+   */
+  filterTransferContents(funnel, contents) {
+    const paper = this._filterPaperOf(funnel);
+    if (!paper) {
+      if (this.onToast) this.onToast('过滤前先在漏斗里放一张滤纸');
+      return { ok: false, reason: 'no_filter_paper' };
+    }
+    const recv = this._findFiltrateReceiver(funnel);
+    if (!recv) {
+      if (this.onToast) this.onToast('漏斗下方没有容器接滤液：把漏斗架在锥形瓶/烧杯口上');
+      return { ok: false, reason: 'no_receiver' };
+    }
+    const list = Array.isArray(contents) ? contents.filter((c) => c && c.formula && (Number(c.mass) || 0) > 1e-6) : [];
+    if (!list.length) {
+      if (this.onToast) this.onToast('容器里没有可倾倒的液体或固体');
+      return { ok: false, reason: 'empty' };
+    }
+    const liquids = list.filter((c) => c.kind === 'liquid');
+    const solids = list.filter((c) => c.kind === 'solid');
+    const liquidMass = liquids.reduce((s, c) => s + (Number(c.mass) || 0), 0);
+    let filtrateMass = 0, residueMass = 0;
+    for (const c of liquids) {
+      this.contentsAdd(recv, { ...c, kind: 'liquid' }, Number(c.mass));
+      filtrateMass += Number(c.mass) || 0;
+    }
+    for (const c of solids) {
+      const m = Number(c.mass) || 0;
+      // 有液体时：可溶固体溶解随滤液通过；无液体或不可溶 → 留在滤纸上
+      if (liquidMass > 0 && this._isFilterSoluble(c)) {
+        this.contentsAdd(recv, { ...c, kind: 'liquid' }, m);
+        filtrateMass += m;
+      } else {
+        this._addFilterResidue(paper, c, m);
+        residueMass += m;
+      }
+    }
+    // 滤液若有可反应物：照常触发自动反应（与普通倾倒一致）
+    try { this.autoReact(recv); } catch (e) { /* 忽略判定异常 */ }
+    const recvLabel = LABELS_HINT.get(recv.name) || recv.name;
+    if (this.onToast) {
+      this.onToast('过滤完成：滤液 ' + filtrateMass.toFixed(1) + ' g 流入「' + recvLabel + '」' +
+        (residueMass > 0.001 ? '，不溶滤渣 ' + residueMass.toFixed(1) + ' g 留在滤纸上' : '，滤纸无滤渣'));
+    }
+    return { ok: true, filtrateMass, residueMass, receiver: recv, paper };
+  }
+
   /** 从桌上取回一个已摆出的试剂瓶：移除桌上瓶并返回药品对象 */
   takeBottle(b) {
     if (!this._pour || !b || !b.userData || !b.userData.reagent) return null;
@@ -4241,6 +4490,7 @@ export class LabScene {
       formula: reagent.formula,
       kind,
       color: reagent.color || '#cfe8ff',
+      colorless: kind === 'liquid' ? (reagent.colorless === true || describeAppearance(reagent.formula).colorless === true) : false,
       mass: m,                       // 质量（克）
       mw: mw || null,                // 相对分子质量（g/mol）
       mol: mw ? m / mw : null,       // 物质的量（mol）= m / M
@@ -4879,6 +5129,7 @@ export class LabScene {
       finalContents.push({
         id: f, name: app.known ? app.name : f, formula: f, kind,
         color: app.color || '#dfe9f4',
+        colorless: kind === 'liquid' && app.colorless === true,
         mass: Math.round(p.mass * 1000) / 1000, mw: mw || null, mol: p.mol,
       });
     }

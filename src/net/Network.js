@@ -1019,6 +1019,8 @@ export class Network {
     if ((st.veh || '') !== (p.veh || '')) return true;
     if ((st.tp | 0) !== (p.tp | 0)) return true;   // 瞬移序号变了必须立刻发，别等静止保活包
     if ((st.mt || '') !== (p.mt || '')) return true; // 挂载/解绑也要立刻发
+    if ((st.map || '') !== (p.map || '')) return true; // 换地图立刻发：服务端据此豁免室内地图的老师追击
+    if ((st.skin || '') !== (p.skin || '')) return true;
     return false;
   }
 
@@ -1026,7 +1028,7 @@ export class Network {
     return {
       x: st.x || 0, y: st.y || 0, z: st.z || 0, yaw: st.yaw || 0,
       size: st.size, health: st.health, hold: st.hold, wep: st.wep, ride: st.ride, veh: st.veh,
-      tp: st.tp, mt: st.mt,
+      tp: st.tp, mt: st.mt, map: st.map || '', skin: st.skin || '',
     };
   }
 }

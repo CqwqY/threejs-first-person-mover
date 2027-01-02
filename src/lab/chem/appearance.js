@@ -258,7 +258,10 @@ export function describeAppearance(formula) {
   if (hit) {
     const [name, state, color, soluble, note] = hit;
     const kind = state === 'g' ? 'gas' : (state === 's' ? 'solid' : 'liquid');
-    return { formula: f, name, kind, state, color, soluble: soluble === undefined ? null : soluble, note: note || '', known: true, estimated: false };
+    // 无色溶液：外观表备注里写明「无色」的液态/aq 物质按无色渲染（水、稀盐酸、NaOH 溶液……），
+    // 不能拿浅蓝表色当溶液颜色，否则整个实验室看着像全是蓝色液体。
+    const colorless = kind === 'liquid' && /无色/.test(note || '');
+    return { formula: f, name, kind, state, color, soluble: soluble === undefined ? null : soluble, note: note || '', known: true, estimated: false, colorless };
   }
   // 表里没有：按元素组成推算
   let atoms = null;
@@ -266,6 +269,7 @@ export function describeAppearance(formula) {
   const els = atoms ? Object.keys(atoms) : [];
   let color = '';
   let note = '';
+  let colorHinted = false;
   // 金属 + 非金属特征色
   if (els.indexOf('Cu') >= 0) { color = '#2f7fd8'; note = '含铜物质：铜盐溶液多呈蓝色/蓝绿色，铜单质紫红'; }
   else if (els.indexOf('Fe') >= 0) { color = '#b5622e'; note = '含铁物质：Fe3+ 棕黄、Fe2+ 浅绿，氧化物多为红棕/黑色'; }
@@ -280,6 +284,7 @@ export function describeAppearance(formula) {
   for (const [re, c, n] of ANION_HINTS) {
     if (re.test(f)) { color = c; note = n; break; }
   }
+  colorHinted = !!color;
   // 物态推断
   let kind = 'solid';
   if (GAS_FORMULAS.has(f)) kind = 'gas';
@@ -289,7 +294,8 @@ export function describeAppearance(formula) {
   if (!note) note = '未收录精确外观数据：按元素组成推算为' + (kind === 'liquid' ? '液体' : kind === 'gas' ? '气体' : '固体');
   let soluble = null;
   if (kind === 'solid') soluble = !INSOLUBLE_HINTS.some((re) => re.test(f));
-  return { formula: f, name: f, kind, state: kind === 'gas' ? 'g' : kind === 'liquid' ? 'l' : 's', color, soluble, note, known: false, estimated: true };
+  const colorless = kind === 'liquid' && !colorHinted;
+  return { formula: f, name: f, kind, state: kind === 'gas' ? 'g' : kind === 'liquid' ? 'l' : 's', color, soluble, note, known: false, estimated: true, colorless };
 }
 
 /** 化学式是否在已知外观表里 */

@@ -816,7 +816,7 @@ export class Game {
       }
       // 复位：回出生点，清掉载具/纸飞机/滑索/灵魂/速度（卡墙里、飞太高下不来时用）。
       // ⚠ 建造模式下 R 是「旋转 45°」，实验室准星交互下 R 是「拆解」，都必须避让；对战中禁用，避免靠复位作弊。
-      if (e.code === Config.RESET_KEY && !window.__BUILD_TOOL_ACTIVE__ && !(this._labInteract && this._labInteract.isEnabled()) && !e.repeat) {
+      if (e.code === Config.RESET_KEY && !window.__BUILD_TOOL_ACTIVE__ && !(this._labInteract && (this._labInteract.isEnabled() || this._labInteract._prep)) && !e.repeat) {
         this._resetToSpawn();
       }
     });
@@ -2474,6 +2474,11 @@ export class Game {
     // ⚠ 必须同时挡住快照入口：只 clear() 的话下一帧快照又把它们加回来了（教室里仍能看到学生）。
     this._npcSuppressed = clean;
     if (clean && this.schoolNpc) this.schoolNpc.clear();
+    // 独立室内地图（教室/实验室）：传送门老师 Boss 不进室内 —— 整组隐藏，回到主地图再显形
+    if (this.boss && this.boss.group) this.boss.group.visible = !clean;
+    if (this.boss && this.boss.portalGroup) this.boss.portalGroup.visible = !clean;
+
+    if (clean && this._portalHint) this._portalHint.style.display = 'none';
     if (clean) this._ensureClassroomBar();
     else if (this._classroomBar) this._classroomBar.style.display = 'none';
   }
@@ -2511,8 +2516,8 @@ export class Game {
           help.className = 'kui-classroom-help';
           help.textContent = this._mapId === 'lab'
             ? (this._coarsePointer
-              ? '左摇杆 移动 / 右半屏 转视角 · 东墙试剂架取瓶，对准容器点「倾倒」；点「查看」单独看内容物；点「倾角」「朝向」调姿态；对准铁架台点「调夹持」只转夹持仪器；手持对准可组装仪器点「组装到…」；右上「精细模式」上帝视角、「空气」「暂停反应」'
-              : 'WASD 移动 / 鼠标 转视角 · 试剂架取瓶 / 手输化学式 / 对准容器 E 倾倒 / V 查看 / Q 取 / F 组装或放下 / T 专注 / Y 精细模式(上帝视角) / G 调仪器倾角(180°倒置) / Shift+G 调朝向 / 对准铁架台 E 调夹持朝向 / P 暂停反应')
+              ? '左摇杆 移动 / 右半屏 转视角 · 东墙试剂架取瓶，对准容器点「倾倒」→ 专注容器 + 拖动竖条定量（滑到最底不加），松手倒入；按住「倾角」「朝向」上下拖可平滑调整；手持容器对准带滤纸漏斗点「过滤」；点「查看」单独看内容物；右上「精细模式」「空气」「暂停反应」'
+              : 'WASD 移动 / 鼠标 转视角 · 对准容器按住 E 上下移鼠标调量、松开倒入（上增下减，0 = 不加）· 按住 G 移鼠标平滑调倾角 / 火柴高度（Shift+G 调朝向）· 滚轮微调 · V 查看 / Q 取 / F 组装或放下 / R 拆解 / T 专注 / Y 精细模式 · 按住 Alt 展开全部按键 · P 暂停反应')
             : (this._coarsePointer
               ? '左摇杆 移动 / 右半屏 转视角 / 跳跃键 跳 · 底部物品栏横滑选仪器'
               : 'WASD 移动 / 空格 跳跃 / 鼠标 转视角 / Esc 释放鼠标 · 底部物品栏选仪器（滚轮可滚）');
@@ -2719,7 +2724,13 @@ export class Game {
       },
       onUse: (item) => this._labUseItem(item),
       onInspect: (item) => { if (this._labInteract) this._labInteract.inspectFor(item); },
-      onUseLabel: () => (this._labInteract && this._labInteract.heldBottle ? '倾倒' : '使用'),
+      onUseLabel: () => {
+        const li = this._labInteract;
+        if (!li) return '使用';
+        if (li.heldBottle) return '倾倒';
+        if (li.held && li._heldFilterContents && li._heldFilterContents()) return '过滤';
+        return '使用';
+      },
     });
     // 精细模式：人固定在实验桌范围内，上帝视角在桌区自由平移 / 环绕 / 缩放，FOV 与专注同样开阔
     this._labPrecision = new LabPrecision({
@@ -2742,6 +2753,7 @@ export class Game {
     });
     const focusItem = (item) => {
       if (!this._labFocus) return false;
+      if (this._labFocus.isActive() && this._labFocus.getItem() === item) return true;
       const prec = !!(this._labPrecision && this._labPrecision.isActive());
       if (prec) this._labPrecision.exit(true);
       const ok = this._labFocus.focus(item);
@@ -2856,13 +2868,16 @@ export class Game {
         if (this._labFocus && this._labFocus.isActive() && this._labFocus.getItem() === item) this._labFocus.exit(true);
       },
       onFocus: focusItem,
+      onUnfocus: () => {
+        if (this._labFocus && this._labFocus.isActive()) this._labFocus.exit(true);
+      },
       onContentsChanged: (item) => {
         if (this._labExp && this._labExp.isOpen() && this._labExp.getItem() === item) this._labExp.render();
       },
     });
     this._toast(this._coarsePointer
-      ? '实验室已就绪：东墙试剂架取药，对准容器点「使用」倾倒；底部物品栏放仪器'
-      : '实验室已就绪：东墙试剂架选瓶 / 输入化学式配制，手持对准容器 E 倾倒；Q 取 / F 组装 / T 专注');
+      ? '实验室已就绪：东墙试剂架取药，对准容器点「倾倒」→ 专注容器并拖动竖条定量、松手倒入；底部物品栏放仪器'
+      : '实验室已就绪：东墙试剂架选瓶 / 输入化学式配制；对准容器按住 E 上下移鼠标定量、松开倒入；Q 取 / F 组装 / T 专注 / 按住 Alt 看全部按键');
   }
 
   /** 专注视角下的「使用 / 倾倒」：与准星 E 共用同一条分派，专注时也能直接倾倒手持试剂瓶 */
@@ -2968,7 +2983,7 @@ export class Game {
       this._setLabToolActive(false, true);
       this._toast(this._coarsePointer
         ? '实验室已进入：东墙试剂架取药，手持试剂瓶对准容器点「使用」倾倒；底部物品栏放仪器'
-        : '实验室已进入：东墙试剂架选瓶 / 输入化学式配制，手持对准容器 E 倾倒；Q 取 / F 组装 / T 专注');
+        : '实验室已进入：东墙试剂架选瓶 / 输入化学式配制；对准容器按住 E 上下移鼠标定量、松开倒入；Q 取 / F 组装 / T 专注');
     });
   }
 
@@ -3357,12 +3372,14 @@ export class Game {
       }
       case 'patrolShot': {
         // 老师远程弹幕：只有目标本人需要结算，其他人只看到飞行视觉
+        if (this._npcSuppressed) break; // 室内地图（实验室/教室）不被老师影响：迟到的弹幕包直接忽略
         this._spawnPatrolShot(msg);
         break;
       }
       case 'patrolCatch': {
         // 被巡视老师抓到（服务端权威）：抬到头顶 → 扣血（不消星，只有甩掉才降）→ 抛飞
         if (msg.id === this.network.selfId) {
+          if (this._npcSuppressed) break; // 室内地图（实验室/教室）不受老师抓捕（服务端也按 map 排除了）
           const st = this.localState;
           const phys = this.localPlayer && this.localPlayer.physics;
           const tx = Number(msg.x), tz = Number(msg.z);
@@ -4961,6 +4978,12 @@ export class Game {
       this._updateBossUI();
       return;
     }
+    // 独立室内地图（实验室/教室）：老师 Boss 暂停追击与伤害结算（人在室内不受老师影响）
+    if (this._npcSuppressed) {
+      this._updateSuperSlot();
+      this._updateBossUI();
+      return;
+    }
     const me = this.localState;
     const bpos = this.boss.pos;
     // 找最近目标：**不建中间数组**。
@@ -5619,6 +5642,8 @@ export class Game {
       this._toast('邀请传送冷却中（还有 ' + Math.ceil((this._tpCdUntil - now) / 1000) + ' 秒）');
       return;
     }
+    // 室内地图（教室 / 实验室）禁用邀请传送：不能被拉走，也不能拉人进来
+    if (this._npcSuppressed) { this._toast('教室 / 实验室等室内地图内禁用邀请传送'); return; }
     if (this._tpConfirm.isOpen()) this._tpConfirm.hide(); // 别让确认框和选人框叠着
     if (!this._invitePanel.open()) this._toast('没有其他玩家在线，邀请传送要有人可邀');
   }
@@ -5627,6 +5652,11 @@ export class Game {
   _sendTpInvite(targetId) {
     const me = this.localState.id;
     if (!me || !targetId) { this._toast('先选一个要邀请的人'); return; }
+    if (this._npcSuppressed) {
+      this._invitePanel.close();
+      this._toast('教室 / 实验室等室内地图内禁用邀请传送');
+      return;
+    }
     this._invitePanel.close();
     const st = this.localState;
     this.network.sendTpInvite(String(targetId), st.x, st.y, st.z);
@@ -5638,6 +5668,12 @@ export class Game {
   // 收到邀请：弹确认；同意 → 回报 + 立刻传送到他的坐标
   _onTpInvite(msg) {
     if (!msg || !msg.from) return;
+    // 室内地图（教室 / 实验室）禁用邀请传送：自动拒绝，不弹确认框也不挪人
+    if (this._npcSuppressed) {
+      this.network.sendTpReply(String(msg.from), false);
+      this._toast('教室 / 实验室等室内地图内禁用邀请传送，已自动拒绝');
+      return;
+    }
     if (this._coopInviteConfirm && this._coopInviteConfirm.isOpen()) this._coopInviteConfirm.dismiss();
     const from = String(msg.from);
     const x = Number(msg.x), y = Number(msg.y), z = Number(msg.z);
