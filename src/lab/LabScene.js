@@ -729,6 +729,9 @@ const TUBE_AIM_TARGETS = new Set(['rubber_hose', 'delivery_tube', 'gas_jar', 'wa
 const TUBE_BASE_LEN = 0.068;       // 模型长端长度（米）
 export const TUBE_STRETCH_MAX = 0.45; // 最多再延长 45 cm（总长 ≈ 52 cm，够到桌上 25 cm 高的集气瓶底）
 const TUBE_STRETCH_STEP = 0.03;    // 只按一下 G（不拖动）每档 3 cm
+const HOSE_BASE_SPAN = 0.196;      // 橡胶软管模型两端端口间距（米）
+const HOSE_PORT_Y = 0.028;         // 软管端口在模型局部的高度
+const HOSE_REACH_MAX = 1.2;        // 软管最多能拉到多远（米）
 // 反向索引：host -> [{ child, role }]，host 后放时把附近散落的子件吸过来
 const HOST_CHILDREN = {};
 for (const [child, rules] of Object.entries(ASSEMBLY)) {
@@ -2155,7 +2158,8 @@ export class LabScene {
       const ud = (child && child.object && child.object.userData) || {};
       const anchor = role === 'hose' ? ud.hosePortA : null;
       if (anchor && child) {
-        const anchorLab = anchor.clone().applyQuaternion(child.object.quaternion).add(child.object.position);
+        const hsA = Number(child.hoseScale) > 0 ? Number(child.hoseScale) : 1;
+        const anchorLab = new THREE.Vector3(anchor.x * hsA, anchor.y, anchor.z).applyQuaternion(child.object.quaternion).add(child.object.position);
         const delta = tip.clone().sub(anchorLab);
         return { x: child.object.position.x + delta.x, y: child.object.position.y + delta.y, z: child.object.position.z + delta.z, role };
       }
@@ -2642,7 +2646,9 @@ export class LabScene {
       const ud = item.object.userData || {};
       // userData 端口是仪器局部坐标；root 有统一缩放，直接用 quaternion + object.position 换算到 lab 局部，
       // 不能乘 matrixWorld（含 root 缩放，会把端口甩到另一个高度）
-      const toLab = (v) => (v ? v.clone().applyQuaternion(q).add(base) : new THREE.Vector3(cx, box.max.y, cz));
+      // 软管可拉伸（item.hoseScale = 沿局部 X 的长度倍率，1 = 模型原长 19.6 cm）：端口随长度外移
+      const hs = Number(item.hoseScale) > 0 ? Number(item.hoseScale) : 1;
+      const toLab = (v) => (v ? new THREE.Vector3(v.x * hs, v.y, v.z).applyQuaternion(q).add(base) : new THREE.Vector3(cx, box.max.y, cz));
       return [
         { id: 'a', type: 'hoseA', pos: toLab(ud.hosePortA), dir: new THREE.Vector3(-1, 0, 0).applyQuaternion(q) },
         { id: 'b', type: 'hoseB', pos: toLab(ud.hosePortB), dir: new THREE.Vector3(1, 0, 0).applyQuaternion(q) },
@@ -5427,6 +5433,8 @@ export class LabScene {
     let root = item;
     const seen = new Set();
     while (root.assembled && !seen.has(root.id)) {
+      // 挂在胶管末端的第二根导气管：Q 只取这一根（胶管留在发生装置上变成一端悬空，玩家把管子放回去时再套上）
+      if (root.assembled.role === 'hose_end') break;
       seen.add(root.id);
       const h = this.placed.find((p) => p.id === root.assembled.hostId);
       if (!h) break;
@@ -5564,7 +5572,90 @@ export class LabScene {
       items.push(child);
     }
     this.recomputeGasTopology();
-    return { ok: true, items };
+    // 放回去的导气管若靠近一端悬空的胶管 → 胶管拉伸过来套住它（Q 取起导气管 B → 移到收集容器 → F）
+    let relinked = false;
+    if (root.name === 'delivery_tube') relinked = this._relinkOpenHose(root);
+    return { ok: true, items, relinked };
+  }
+
+  /**
+   * 把软管另一端套到导气管 childB 的出气臂上（childB 位置不动）：软管一端留在发生装置侧导气管的出气口，
+   * 另一端拉到 childB 处 —— 软管是橡胶的，长度 / 朝向随之改变（见 fitHose）。返回 { ok, reason? }。
+   */
+  relinkHoseTo(hose, childB) {
+    if (!hose || !childB || hose.name !== 'rubber_hose' || childB.name !== 'delivery_tube') return { ok: false, reason: '不是导气管' };
+    if (!(hose.assembled && hose.assembled.role === 'hose')) return { ok: false, reason: '软管没有套在导气管上' };
+    const hostA = this.placed.find((p) => p.id === hose.assembled.hostId);
+    if (!hostA) return { ok: false, reason: '软管另一端没有导气管' };
+    const pa = this.portsOf(hostA).find((p) => p.type === 'tubeOut');
+    const pb = this.portsOf(childB).find((p) => p.type === 'tubeOut');
+    if (!pa || !pb) return { ok: false, reason: '找不到管口' };
+    if (pa.pos.distanceTo(pb.pos) > HOSE_REACH_MAX) return { ok: false, reason: '导气管离胶管太远，套不上' };
+    const prev = childB.assembled ? { ...childB.assembled } : null;
+    childB.assembled = { hostId: hose.id, role: 'hose_end' };
+    childB._mountRoll = Math.PI / 2;
+    childB._keepBase = true;
+    if (!childB.pose) childB.pose = { pitch: 0, yaw: 0 };
+    childB.pose.pitch = 0;
+    if (!this.fitHose(hose, childB, pa.pos, pb.pos)) {
+      childB.assembled = prev;
+      return { ok: false, reason: '软管无法拉到这里' };
+    }
+    this.recomputeGasTopology();
+    return { ok: true };
+  }
+
+  /**
+   * 软管形状：A 口钉在 pa（发生装置侧导气管出气口），B 口拉到 pb（第二根导气管出气臂）。
+   * 软管模型是沿局部 X 的管 + 两端套口，端口在 ±0.098 m —— 沿 X 缩放 hoseScale 倍即可任意拉伸，
+   * 朝向取 pa→pb 方向；导气管 B 的 yaw 跟随软管的水平方向。
+   */
+  fitHose(hose, childB, pa, pb) {
+    const dir = pb.clone().sub(pa);
+    const L = dir.length();
+    if (!(L > 0.03)) return false;
+    dir.divideScalar(L);
+    const s = Math.max(0.25, Math.min(12, L / HOSE_BASE_SPAN));
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), dir);
+    hose.object.quaternion.copy(q);
+    hose.object.scale.set(s, 1, 1);
+    hose.hoseScale = s;
+    const off = new THREE.Vector3(0, HOSE_PORT_Y, 0).applyQuaternion(q);
+    hose.object.position.copy(pa).add(pb).multiplyScalar(0.5).sub(off);
+    hose.x = hose.object.position.x; hose.z = hose.object.position.z; hose.y = hose.object.position.y;
+    if (!hose.pose) hose.pose = { pitch: 0, yaw: 0 };
+    hose.pose.pitch = 0;
+    if (Math.hypot(dir.x, dir.z) > 0.25) hose.pose.yaw = ((Math.atan2(-dir.z, dir.x) / DEG) % 360 + 360) % 360;
+    hose._keepBase = true;
+    hose.object.updateMatrixWorld(true);
+    if (childB) {
+      childB.pose.yaw = hose.pose.yaw;
+      childB.object.updateMatrixWorld(true);
+      this.rebakeItem(childB);
+    }
+    this.rebakeItem(hose);
+    return true;
+  }
+
+  /**
+   * 导气管 tube 放下后：附近若有一端悬空的软管（已套在发生装置的导气管上、另一端没有导气管），
+   * 就把软管另一端拉到这根管子上。返回 true 表示已套上。
+   */
+  _relinkOpenHose(tube) {
+    if (!tube || tube.name !== 'delivery_tube' || this._tubeOutBusy(tube)) return false;
+    const pb = this.portsOf(tube).find((p) => p.type === 'tubeOut');
+    if (!pb) return false;
+    let best = null, bestD = Infinity;
+    for (const h of this.placed) {
+      if (h.name !== 'rubber_hose' || !(h.assembled && h.assembled.role === 'hose')) continue;
+      if (this.placed.some((c) => c !== tube && c.assembled && c.assembled.hostId === h.id && c.assembled.role === 'hose_end')) continue;
+      const d = h.object.position.distanceTo(pb.pos);
+      if (d < bestD) { best = h; bestD = d; }
+    }
+    if (!best) return false;
+    const r = this.relinkHoseTo(best, tube);
+    if (r.ok && this.onToast) this.onToast('导气管已套到胶管末端，胶管已拉伸');
+    return !!r.ok;
   }
 
   /** 手持仪器的画面模型（挂在相机前显示）：按组合件的相对位置与姿态拼出来，最长边不超过 0.24m */
