@@ -17,6 +17,7 @@ import { isCircuitItem } from './physics/circuitLab.js';
 
 const LABELS = new Map(LAB_ITEMS.map((i) => [i.name, i.label]));
 LABELS.set('fume_hood', '通风橱');
+LABELS.set('instrument_rack', '仪器架');
 
 const MAX_DIST = 4.0;                 // 准星能瞄准的最远距离（实验室局部米，随 LAB_WORLD_SCALE 放大）
 const GRID = 0.05;                    // 放置吸附网格（实验室局部米，与 LabBuildTool 一致）
@@ -52,20 +53,35 @@ const INFO = {
   tweezers: '镊子：夹取块状 / 颗粒固体药品（锌粒、铁钉、铜片……）',
   wash_bottle: '洗瓶：盛蒸馏水，冲洗内壁或定容时加水',
   volumetric_flask: '容量瓶：配制一定物质的量浓度的溶液',
+  rubber_stopper: '橡胶塞：塞紧试管 / 烧瓶 / 集气瓶口，密封气体；与带孔塞、导气管、阀门组成气路',
+  rubber_stopper_hole: '带孔橡胶塞：塞在发生装置瓶口，导气管或活塞阀可穿过小孔，把气体导往收集装置',
+  gas_valve: '玻璃活塞阀：串在气路中控制气流，按 E / 点「开阀·关阀」切换；实验面板可调开度 0~100%',
+  gas_bag: '气囊 2L：柔性密封储气，可收集任意密度气体（不受瓶口朝向限制）；按 E / 点「放气」把气体送回相连容器或排入空气',
+  platinum_wire: '铂丝（焰色反应）：先用试剂瓶对准铂丝点「倾倒」蘸取盐溶液，再把铂丝移到点着的酒精灯/本生灯火焰上方观察特征焰色；桌上摆蓝色钴玻璃可滤去钠黄看钾紫',
+  cobalt_glass: '蓝色钴玻璃：滤去钠的黄色火焰，用来观察钾盐的浅紫色焰色（摆在实验桌上即可生效）',
+  filter_paper: '滤纸：放进漏斗中，沿玻璃棒倾倒混合液进行过滤',
+  burette: '酸式滴定管：夹在铁架台上，用于酸碱中和滴定',
+  pipette: '移液管：准确移取一定体积的溶液',
+  test_tube_holder: '试管夹：夹住试管加热，可固定在铁架台或手持',
+  instrument_rack: '仪器架：按 E / 点「取仪器」打开仪器架面板，从全部玻璃仪器、加热设备、气路器件中挑一件拿在手里',
   reagent_shelf: '试剂架：点「使用」选已有试剂瓶，或输入化学式配制新试剂瓶',
   fume_hood: '通风橱：按 E / 点「开视窗」推拉玻璃视窗（同时开关排风）；按 G / 点「排风」单独开关排风，橱内台面可放仪器做有毒气体实验',
 };
 
 const DEG = Math.PI / 180;
+/** 手持试剂瓶 / 滴管 / 药匙可以投放到的目标（含铂丝蘸取，排除只存气的气囊） */
+const canPourInto = (name) => (CONTAINERS.has(name) && name !== 'gas_bag') || name === 'platinum_wire';
 
 export class LabInteract {
-  constructor({ labScene, camera, onToast, onOpenChem, onOpenExp, onOpenCircuit, onOpenShelf, onFocus, onPickItem, onContentsChanged } = {}) {
+  constructor({ labScene, camera, onToast, onOpenChem, onOpenExp, onOpenCircuit, onOpenShelf, onOpenInstrumentRack, onFocus, onPickItem, onContentsChanged } = {}) {
     this.lab = labScene;
     this.camera = camera;
     this.onToast = typeof onToast === 'function' ? onToast : () => {};
     this.onOpenChem = typeof onOpenChem === 'function' ? onOpenChem : () => {};
     // 对准试剂架按 E → 打开试剂架面板（选已有试剂瓶 / 输入化学式配制）
     this.onOpenShelf = typeof onOpenShelf === 'function' ? onOpenShelf : null;
+    // 对准北墙仪器架按 E → 打开仪器架取用面板
+    this.onOpenInstrumentRack = typeof onOpenInstrumentRack === 'function' ? onOpenInstrumentRack : null;
     // 对准玻璃容器按 E → 打开「实验面板」（加药品 / 反应）；没挂这个回调时退回旧的化学分析面板
     this.onOpenExp = typeof onOpenExp === 'function' ? onOpenExp : null;
     // 对准电学元件（电池盒/灯泡/开关/电阻）按 E → 打开「电学实验面板」（接线柱连导线 / 读数）
@@ -117,6 +133,11 @@ export class LabInteract {
       else this.onToast('试剂架面板未就绪');
       return;
     }
+    if (item.name === 'instrument_rack') {
+      if (this.onOpenInstrumentRack) this.onOpenInstrumentRack();
+      else this.onToast('仪器架面板未就绪');
+      return;
+    }
     if (item.name === 'fume_hood' && this.lab && typeof this.lab.toggleFumeSash === 'function') {
       this.lab.toggleFumeSash();
       return;
@@ -135,7 +156,7 @@ export class LabInteract {
       return;
     }
     if (this.heldBottle) {
-      if (CONTAINERS.has(item.name)) { this.pourHeldBottle(item); return; }
+      if (canPourInto(item.name)) { this.pourHeldBottle(item); return; }
       this.onToast('手里拿着「' + (this.heldBottle.name || this.heldBottle.formula) + '」：对准容器按 E 倾倒，按 F 放桌上');
       return;
     }
@@ -160,6 +181,18 @@ export class LabInteract {
       } else {
         this.onToast(label + '：电路实验面板未就绪');
       }
+      return;
+    }
+    if (item.name === 'gas_valve' && this.lab && typeof this.lab.toggleValve === 'function') {
+      this.lab.toggleValve(item);
+      return;
+    }
+    if (item.name === 'gas_bag' && this.lab && typeof this.lab.releaseBag === 'function') {
+      if (!item.bagGas || !Object.keys(item.bagGas).length) {
+        this.onToast('气囊是空的：用导气管把产气容器连到气囊即可收集');
+        return;
+      }
+      this.lab.releaseBag(item);
       return;
     }
     if (BURNERS.has(item.name)) { this._setFlame(item, !item.lit); return; }
@@ -310,10 +343,13 @@ export class LabInteract {
       const label = this._esc(item.isBottle
         ? ('试剂瓶 · ' + ((item.reagent && (item.reagent.name || item.reagent.formula)) || ''))
         : this._label(item.name));
-      const canPour = bottle && CONTAINERS.has(item.name);
+      const canPour = bottle && canPourInto(item.name);
       const isShelf = item.name === 'reagent_shelf';
+      const isRack = item.name === 'instrument_rack';
       const isHood = item.name === 'fume_hood';
       const isStand = item.name === 'iron_stand';
+      const isValve = item.name === 'gas_valve';
+      const isBag = item.name === 'gas_bag';
       const asm = held && this.lab && typeof this.lab.findAssemblyForHeld === 'function'
         ? this.lab.findAssemblyForHeld(held, item) : null;
       const canPose = !held && !bottle && !item.isBottle && POSEABLE.has(item.name);
@@ -324,9 +360,12 @@ export class LabInteract {
         : canPour ? '倾倒'
           : isHood ? (hood && hood.sashOpen ? '关视窗' : '开视窗')
             : isStand ? '调夹持'
-              : BURNERS.has(item.name) ? (item.lit ? '灭火' : '点火')
-                : isCircuitItem(item.name) ? '电路'
-                  : isShelf ? '取试剂' : '';
+              : isValve ? (item.valveOpen === false ? '开阀' : '关阀')
+                : isBag ? '放气'
+                  : BURNERS.has(item.name) ? (item.lit ? '灭火' : '点火')
+                    : isCircuitItem(item.name) ? '电路'
+                      : isShelf ? '取试剂'
+                        : isRack ? '取仪器' : '';
       const primary = !primaryAct || (bottle && !canPour) ? '' : (this._coarse
         ? this._hintBtn('use', primaryAct, 'is-primary')
         : '<span class="lab-use-k"><kbd>E</kbd> ' + primaryAct + '</span>');
@@ -344,7 +383,7 @@ export class LabInteract {
           const yaw = item.pose ? Math.round(item.pose.yaw) : (item.rotY || 0);
           const t = '倾角 ' + pitch + '°', y = '朝向 ' + yaw + '°';
           return this._coarse
-            ? this._hintBtn('invert', t) + this._hintBtn('yaw', y)
+            ? this._hintBtn('pose-pitch', t) + this._hintBtn('pose-yaw', y)
             : '<span class="lab-use-k"><kbd>G</kbd> ' + t + '</span>' +
               '<span class="lab-use-k"><kbd>⇧G</kbd> ' + y + '</span>';
         })() : '';
@@ -451,12 +490,12 @@ export class LabInteract {
     if (this.heldBottle) {
       for (const h of hits) {
         const it = owner(h);
-        if (it && CONTAINERS.has(it.name)) return it;
+        if (it && canPourInto(it.name)) return it;
       }
       const S = this.lab ? this.lab.scale : 1;
       let best = null, bestD = 0.045 * S;
       for (const p of items) {
-        if (!CONTAINERS.has(p.name)) continue;
+        if (!canPourInto(p.name)) continue;
         const box = this.lab._containerBox && this.lab._containerBox(p);
         if (!box) continue;
         // _containerBox 返回实验室局部坐标，射线与相机是玩家世界坐标 → 乘 S 换算
@@ -606,6 +645,29 @@ export class LabInteract {
     if (this.onPickItem) this.onPickItem(hover, hover.id);
     const n = combo.parts.length;
     this.onToast('已取起：' + this._label(combo.name) + (n > 1 ? '（组合仪器 ' + n + ' 件）' : '') + ' · 按 F 组装 / 放下');
+  }
+
+  /** 从仪器架面板点选一件仪器，直接拿在手里（与 Q 取共用单手持约束） */
+  takeInstrument(name) {
+    if (!this.enabled || !this.lab) return false;
+    if (this.held || this.heldBottle) {
+      this.onToast('手里已有「' + (this.heldBottle ? (this.heldBottle.name || this.heldBottle.formula) : this._label(this.held.name)) + '」，按 F 先放下才能再取');
+      return false;
+    }
+    const tmp = this.lab.placeItem(name, 0, 0, 0, { skipAssemble: true, preset: true });
+    if (!tmp) return false;
+    const combo = typeof this.lab.collectAssembly === 'function' ? this.lab.collectAssembly(tmp) : null;
+    this.lab.removeItem(tmp.id);
+    if (!combo || !combo.parts || !combo.parts.length) {
+      this.onToast('取用失败：' + name);
+      return false;
+    }
+    this.held = combo;
+    this._buildHeldView();
+    this._unhighlight();
+    this._hover = null;
+    this.onToast('已取仪器：' + this._label(combo.name) + ' · 对准桌面 / 仪器按 F 组装或放下');
+    return true;
   }
 
   /** F 组装键（Game 统一互动键分派进来）：手里有东西 → 放到准星处（兼容仪器上自动吸附组装）；空手 → 就近组装准星指的仪器 */
@@ -884,6 +946,11 @@ export class LabInteract {
     if (act === 'use') this.activate();
     else if (act === 'invert') this.invertHover();
     else if (act === 'yaw') this.yawHover();
+    else if (act === 'pose-pitch' || act === 'pose-yaw') {
+      if (this._hover && this.onOpenExp) {
+        this.onOpenExp(this._hover, { focusPose: act === 'pose-pitch' ? 'pitch' : 'yaw' });
+      }
+    }
     else if (act === 'inspect') this.inspectHover();
     else if (act === 'focus') this.focusHover();
     else if (act === 'pick') this.pickUp();

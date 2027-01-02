@@ -107,6 +107,17 @@ export class LabFloatText {
     }
   }
 
+  /** 瞬时现象飘字（如焰色反应 / 指示剂变色），不依赖 item.reaction */
+  flash(item, title, sub, lab) {
+    if (!item || !this.root) return;
+    const rec = this.items.get(item.id) || this._make(item);
+    rec.hold = 2.6;
+    const anchor = this._anchor(item, lab);
+    rec.sprite.position.set(anchor.x, anchor.y + 0.075, anchor.z);
+    rec.sprite.visible = true;
+    this._draw(rec, title, sub, false);
+  }
+
   _anchor(item, lab) {
     const box = lab && typeof lab._containerBox === 'function' ? lab._containerBox(item) : null;
     if (box && !box.isEmpty()) {

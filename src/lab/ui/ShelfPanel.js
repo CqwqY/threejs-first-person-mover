@@ -6,6 +6,7 @@
 import { REAGENTS, REAGENT_CATEGORIES, reagentFromFormula, previewFormula } from '../chem/reagents.js';
 import { formulaMw, doseMassOf } from '../chem/stoich.js';
 import { el, panelShell } from './common.js';
+import { FormulaKeyboard } from './FormulaKeyboard.js';
 
 const KIND_LABEL = { liquid: '液体', solid: '固体', gas: '气体' };
 
@@ -26,6 +27,7 @@ export class LabShelfPanel {
     this._cat = REAGENT_CATEGORIES[0] ? REAGENT_CATEGORIES[0][0] : 'acid';
     this._formulaText = '';
     this._focusFormula = false;
+    this._kb = null;
   }
 
   mount() {
@@ -37,6 +39,7 @@ export class LabShelfPanel {
   }
 
   unmount() {
+    if (this._kb) { this._kb.detach(); this._kb = null; }
     if (this.shell) { this.shell.root.remove(); this.shell = null; }
     this._mounted = false;
   }
@@ -50,6 +53,7 @@ export class LabShelfPanel {
   }
 
   close() {
+    if (this._kb) { this._kb.detach(); this._kb = null; }
     if (this.shell) this.shell.close();
   }
 
@@ -77,6 +81,7 @@ export class LabShelfPanel {
         return;
       }
       if (!this.onTakeBottle(r)) return;
+      if (this._kb) { this._kb.detach(); this._kb = null; }
       this._formulaText = '';
       this._focusFormula = true;
       this.render();
@@ -95,6 +100,10 @@ export class LabShelfPanel {
       preview,
       el('div', 'lab-muted lab-shelf-note', { text: '下标可直接写数字（H₂SO₄ 也行）。外观按真实颜色 / 物态推算；数据表中未收录的物种也能配出来。' })));
     upd();
+    // 专用虚拟键盘：触屏端不弹系统输入法，桌面端可点「键盘」展开
+    if (this._kb) this._kb.detach();
+    this._kb = new FormulaKeyboard({ onToast: this.onToast });
+    this._kb.attach(input, make);
     if (this._focusFormula) {
       this._focusFormula = false;
       setTimeout(() => { if (input.isConnected) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); } }, 0);

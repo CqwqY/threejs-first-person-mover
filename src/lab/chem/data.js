@@ -90,6 +90,7 @@ export const SPECIES_DATA = {
   'Fe(OH)3':  { dHf: -823.0,  S: 106.7,  E: null, state: 's' },  // 固态
   'Al(OH)3':  { dHf: -1276.0, S: 104.5,  E: null, state: 's' },  // 固态（S 值近似）
   'Ba(OH)2':  { dHf: -944.7,  S: 84.0,   E: null,  state: 's' }, // 固态
+  'Fe(OH)2':  { dHf: -569.0,  S: 79.9,   E: null, state: 's' },  // 固态
 
   // =========================================================================
   // E. 盐
@@ -131,6 +132,24 @@ export const SPECIES_DATA = {
   'KMnO4':     { dHf: -837.2,  S: 171.7,  E: null, state: 's' },  // 固态
   'K2Cr2O7':   { dHf: -2061.5, S: 291.2,  E: null, state: 's' },  // 固态
   'NaClO':     { dHf: -347.1,  S: 42.0,   E: null, state: 's' },  // 固态（无水，S 值近似）
+  // 初中核心有机物 / 气体 / 铵盐 / 卤化银 / 多价盐（CRC / NIST）
+  'CH4':          { dHf: -74.6,   S: 186.3,  E: null, state: 'g' },
+  'CH3CH2OH':     { dHf: -277.69, S: 160.7,  E: null, state: 'l' },
+  'C25H52':       { dHf: -696.0,  S: 750.0,  E: null, state: 's' },  // 石蜡（正二十五烷，S 近似）
+  'NH4Cl':        { dHf: -314.43, S: 94.6,   E: null, state: 's' },
+  '(NH4)2SO4':    { dHf: -1181.0, S: 187.5,  E: null, state: 's' },
+  'NH4HCO3':      { dHf: -849.4,  S: 141.9,  E: null, state: 's' },
+  'KBr':          { dHf: -393.8,  S: 95.9,   E: null, state: 's' },
+  'KClO3':        { dHf: -397.7,  S: 143.1,  E: null, state: 's' },
+  'K2MnO4':       { dHf: -1180.0, S: 160.0,  E: null, state: 's' },  // CRC 95ed
+  'Cu2(OH)2CO3':  { dHf: -1330.7, S: 152.0,  E: null, state: 's' },  // 碱式碳酸铜（孔雀石）
+  'AgBr':         { dHf: -100.37, S: 107.1,  E: null, state: 's' },
+  'AgI':          { dHf: -61.84,  S: 115.5,  E: null, state: 's' },
+  'AlCl3':        { dHf: -704.2,  S: 109.3,  E: null, state: 's' },
+  'Al2(SO4)3':    { dHf: -3440.0, S: 239.0,  E: null, state: 's' },
+  'Fe2(SO4)3':    { dHf: -2581.7, S: 264.8,  E: null, state: 's' },
+  'Fe(NO3)3':     { dHf: -287.0,  S: 210.0,  E: null, state: 's' },  // 无水，S 近似
+  'NaAlO2':       { dHf: -1135.0, S: 70.0,   E: null, state: 's' },
 
   // =========================================================================
   // F. 离子（水合，带标准还原电势 E）
@@ -171,21 +190,45 @@ export const SPECIES_DATA = {
 };
 
 // =========================================================================
-// G. 溶液态盐（aq）：与上面 E 组的固态盐是同一化学式的两种物态，热力学值不同。
-//    引擎按「反应体系是否有水相」自动选用：有水相 → 查这里；纯固/气相 → 用 E 组。
-//    来源：无限稀释态 ΔHf（H^+ aq = 0 基准），CRC Handbook。
+// G. 溶液态盐 / 碱（aq）：与 E/D 组的固态是同一化学式的两种物态，热力学值不同。
+//    引擎按「反应体系是否有水相」自动选用：有水相 → 查这里；纯固/气相 → 用基础表。
+//    所有条目统一由 F 组水合离子按化学计量加和（H^+ aq = 0 基准，无限稀释），
+//    保证 ΔHf 与 S 同源，Hess 定律自洽；不会出现「ΔHf 用 aq、S 用 s」的错配。
 // =========================================================================
 export const SPECIES_DATA_AQ = {
-  'NaCl':   { dHf: -407.3, S: 115.5, E: null, state: 'aq' },
-  'KCl':    { dHf: -436.5, S: 82.59, E: null, state: 'aq' },
-  'MnCl2':  { dHf: -506.0, S: 118.2, E: null, state: 'aq' },
-  'ZnCl2':  { dHf: -488.2, S: -0.8,  E: null, state: 'aq' },
-  'CuCl2':  { dHf: -205.9, S: 108.1, E: null, state: 'aq' },
-  'CaCl2':  { dHf: -877.1, S: 104.6, E: null, state: 'aq' },
-  'AgNO3':  { dHf: -124.4, S: 140.9, E: null, state: 'aq' },
-  'NaNO3':  { dHf: -467.0, S: 116.5, E: null, state: 'aq' },
-  'FeSO4':  { dHf: -928.4, S: 107.5, E: null, state: 'aq' },
-  'CuSO4':  { dHf: -771.4, S: 109.2, E: null, state: 'aq' },
+  'NaCl':      { dHf: -407.28,  S: 115.50, E: null, state: 'aq' },
+  'KCl':       { dHf: -419.54,  S: 159.00, E: null, state: 'aq' },
+  'MnCl2':     { dHf: -555.07,  S: 39.40,  E: null, state: 'aq' },
+  'ZnCl2':     { dHf: -488.21,  S: 0.90,   E: null, state: 'aq' },
+  'CuCl2':     { dHf: -269.55,  S: 13.40,  E: null, state: 'aq' },
+  'CaCl2':     { dHf: -877.15,  S: 59.90,  E: null, state: 'aq' },
+  'MgCl2':     { dHf: -801.17,  S: -25.10, E: null, state: 'aq' },
+  'BaCl2':     { dHf: -871.96,  S: 122.60, E: null, state: 'aq' },
+  'AgNO3':     { dHf: -99.42,   S: 219.08, E: null, state: 'aq' },
+  'NaNO3':     { dHf: -445.12,  S: 205.40, E: null, state: 'aq' },
+  'KNO3':      { dHf: -457.38,  S: 248.90, E: null, state: 'aq' },
+  'FeSO4':     { dHf: -998.37,  S: -117.60, E: null, state: 'aq' },
+  'CuSO4':     { dHf: -844.50,  S: -79.50, E: null, state: 'aq' },
+  'ZnSO4':     { dHf: -1063.16, S: -92.00, E: null, state: 'aq' },
+  'Na2SO4':    { dHf: -1389.51, S: 138.10, E: null, state: 'aq' },
+  'K2SO4':     { dHf: -1414.03, S: 225.10, E: null, state: 'aq' },
+  'Na2SO3':    { dHf: -1117.24, S: 96.00,  E: null, state: 'aq' },
+  'K2CO3':     { dHf: -1181.90, S: 148.10, E: null, state: 'aq' },
+  'KBr':       { dHf: -373.93,  S: 184.90, E: null, state: 'aq' },
+  'KI':        { dHf: -307.57,  S: 213.80, E: null, state: 'aq' },
+  'NH4Cl':     { dHf: -299.67,  S: 169.90, E: null, state: 'aq' },
+  '(NH4)2SO4': { dHf: -1174.29, S: 246.90, E: null, state: 'aq' },
+  'FeCl2':     { dHf: -423.42,  S: -24.70, E: null, state: 'aq' },
+  'FeCl3':     { dHf: -549.98,  S: -146.40, E: null, state: 'aq' },
+  'Fe2(SO4)3': { dHf: -2824.81, S: -571.50, E: null, state: 'aq' },
+  'Fe(NO3)3':  { dHf: -663.50,  S: 123.30, E: null, state: 'aq' },
+  'AlCl3':     { dHf: -1032.48, S: -152.20, E: null, state: 'aq' },
+  'Al2(SO4)3': { dHf: -3789.81, S: -583.10, E: null, state: 'aq' },
+  'NaOH':      { dHf: -470.11,  S: 48.25,  E: null, state: 'aq' },
+  'KOH':       { dHf: -482.37,  S: 91.75,  E: null, state: 'aq' },
+  'Ba(OH)2':   { dHf: -997.62,  S: -11.90, E: null, state: 'aq' },
+  'Ca(OH)2':   { dHf: -1002.81, S: -74.60, E: null, state: 'aq' },
+  'NaAlO2':    { dHf: -1200.0,  S: 100.0,  E: null, state: 'aq', estimated: true },
 };
 
 /** 本表未收录的物种及原因（供引擎在 reason 里说明，不参与计算） */

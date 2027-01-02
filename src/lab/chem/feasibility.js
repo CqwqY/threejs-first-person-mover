@@ -338,11 +338,14 @@ export function judge(reaction, species, opts = {}) {
     }
   }
 
-  // ---- 5. 动力学 ----
+  // ---- 5. 动力学（催化剂提高有效速率常数，不改变 ΔG / 平衡）----
+  const catFactor = typeof o.catalystFactor === 'number' && Number.isFinite(o.catalystFactor) && o.catalystFactor > 1
+    ? o.catalystFactor : 1;
+  if (catFactor > 1) notes.push(`催化剂使有效速率提高约 ${catFactor >= 1e4 ? catFactor.toExponential(1) : catFactor} 倍`);
   const hasKinetics = typeof o.Ea === 'number' && typeof o.A === 'number'
     && Number.isFinite(o.Ea) && Number.isFinite(o.A);
   if (hasKinetics) {
-    const k = arrheniusRate(o.Ea, o.A, T);
+    const k = arrheniusRate(o.Ea, o.A, T) * catFactor;
     if (Number.isFinite(k) && k < 1e-8) {
       return {
         ...base, Q: Q == null ? undefined : Q, k,
@@ -360,8 +363,8 @@ export function judge(reaction, species, opts = {}) {
     };
   }
 
-  // 物理直觉规则：反应物全是气体单质且含 O2/Cl2 等强氧化剂，产物是化合物 → 常温无催化剂默认 slow
-  if (!o.forceFast && isGasElementCombo(reaction, species)) {
+  // 物理直觉规则：反应物全是气体单质且含 O2/Cl2 等强氧化剂，产物是化合物 → 常温无催化剂/未点燃默认 slow
+  if (!o.forceFast && catFactor === 1 && isGasElementCombo(reaction, species)) {
     return {
       ...base, Q: Q == null ? undefined : Q,
       deltaE: dE == null ? undefined : dE,

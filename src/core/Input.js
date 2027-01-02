@@ -36,7 +36,7 @@ export class Input {
     this.canvas = canvas;
     canvas.addEventListener('click', () => {
       // 建筑工具开启时交由放置逻辑处理，不锁定视角；专注视角中点击画布用于拖动环绕，也不锁
-      if (window.__BUILD_TOOL_ACTIVE__ || window.__LAB_FOCUS_ACTIVE__) return;
+      if (window.__BUILD_TOOL_ACTIVE__ || window.__LAB_FOCUS_ACTIVE__ || window.__LAB_PRECISION_ACTIVE__) return;
       if (document.pointerLockElement !== canvas) {
         canvas.requestPointerLock();
       }

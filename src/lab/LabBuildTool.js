@@ -466,7 +466,7 @@ export class LabBuildTool {
 
   _handleKey(ev) {
     if (!this._active) return;
-    if (window.__LAB_FOCUS_ACTIVE__) return; // 专注视角中 T / Esc 归 LabFocus 管
+    if (window.__LAB_FOCUS_ACTIVE__ || window.__LAB_PRECISION_ACTIVE__) return; // 专注/精细视角中 T / Esc 归相机模块管
     if (isEditableTarget(ev.target)) return; // 在输入框里打字不要旋转
     if (ev.code === 'KeyR' && !ev.repeat) {
       ev.preventDefault();
@@ -483,7 +483,7 @@ export class LabBuildTool {
 
   _handleDown(ev) {
     if (!this._active) return;
-    if (window.__LAB_FOCUS_ACTIVE__) return; // 专注视角中的拖动 / 点击归 LabFocus，不能顺手放东西
+    if (window.__LAB_FOCUS_ACTIVE__ || window.__LAB_PRECISION_ACTIVE__) return; // 专注/精细视角中的拖动 / 点击归相机模块，不能顺手放东西
     // 指针锁着时 clientX/Y 是死值：先释放指针锁，这次点击只解锁、不放置（避免第一下放错位置）
     if (document.pointerLockElement === this.dom) {
       ev.preventDefault();
@@ -708,7 +708,7 @@ export class LabBuildTool {
 
   /** 专注观察射线指向的仪器（桌面 T 键 / 触屏「专注」按钮） */
   focusUnderRay() {
-    if (window.__LAB_FOCUS_ACTIVE__) return;
+    if (window.__LAB_FOCUS_ACTIVE__ || window.__LAB_PRECISION_ACTIVE__) return;
     const item = this._pickPlaced();
     if (!item) { this.onNotify('对准一件仪器再专注观察'); return; }
     if (!this.onFocus) return;
@@ -731,7 +731,7 @@ export class LabBuildTool {
   // ---------------------------------------------------------------------
   update() {
     if (!this._active || !this.lab.root) return;
-    if (window.__LAB_FOCUS_ACTIVE__) {
+    if (window.__LAB_FOCUS_ACTIVE__ || window.__LAB_PRECISION_ACTIVE__) {
       if (this._preview) this._preview.visible = false;
       return;
     }

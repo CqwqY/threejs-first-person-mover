@@ -4,6 +4,7 @@
 // 判定理由原样显示（里面带 ΔG / ΔE 数值和公式），让玩家看到「为什么能/不能反应」。
 import { analyze as chemAnalyze } from '../chem/index.js';
 import { el, fmtNum, fmtSigned, verdictBadge, panelShell, highlightCoefs, escHtml } from './common.js';
+import { FormulaKeyboard } from './FormulaKeyboard.js';
 
 export class ChemPanel {
   constructor({ analyzeFn } = {}) {
@@ -34,6 +35,9 @@ export class ChemPanel {
     goBtn.addEventListener('click', () => this.run());
 
     const inputRow = el('div', 'lab-row', null, this._input, goBtn);
+    // 化学方程式专用虚拟键盘（触屏不弹系统输入法）
+    this._kb = new FormulaKeyboard();
+    this._kb.attach(this._input, () => { this.run(); return true; });
 
     // 可选参数（折叠）
     this._tempInput = el('input', 'lab-input', { type: 'number', value: '298.15', step: '1', min: '0' });
@@ -60,6 +64,7 @@ export class ChemPanel {
   }
 
   unmount() {
+    if (this._kb) { this._kb.detach(); this._kb = null; }
     if (this.shell) { this.shell.root.remove(); this.shell = null; }
     this._last = null;
   }

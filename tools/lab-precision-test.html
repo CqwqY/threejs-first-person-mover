@@ -1,0 +1,96 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>lab precision / rack / guide / keyboard test</title>
+<style>html,body{margin:0;height:100%;background:#05080c;overflow:hidden}canvas{display:block}</style>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { LabScene } from '/src/lab/LabScene.js';
+import { LabInteract } from '/src/lab/LabInteract.js';
+import { LabFocus } from '/src/lab/LabFocus.js';
+import { LabPrecision } from '/src/lab/LabPrecision.js';
+import { LabShelfPanel } from '/src/lab/ui/ShelfPanel.js';
+import { LabExpPanel } from '/src/lab/ui/ExpPanel.js';
+import { LabBuildTool } from '/src/lab/LabBuildTool.js';
+import { InstrumentRackPanel } from '/src/lab/ui/InstrumentRackPanel.js';
+import { ExperimentGuidePanel } from '/src/lab/ui/ExperimentGuidePanel.js';
+import '/src/lab/ui/lab-ui.css';
+
+const W = window.innerWidth, H = window.innerHeight;
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0f16);
+const camera = new THREE.PerspectiveCamera(55, W / H, 0.03, 60);
+camera.position.set(-0.44 * 1.8, 1.35 * 1.8, 0.55 * 1.8);
+camera.lookAt(-0.45 * 1.8, 1.0 * 1.8, -0.32 * 1.8);
+camera.updateMatrixWorld(true);
+
+window.__err = null;
+try {
+  window.__toasts = [];
+  const toast = (m) => { window.__toasts.push(m); };
+  const lab = new LabScene({ scene, onToast: toast });
+  await lab.build();
+  window.__lab = lab;
+  const exp = new LabExpPanel({ labScene: lab, onToast: toast }).mount();
+  const shelf = new LabShelfPanel({
+    labScene: lab, onToast: toast,
+    onTakeBottle: (r) => { const ok = interact.takeBottle(r); if (ok) shelf.close(); return ok; },
+  }).mount();
+  const interact = new LabInteract({
+    labScene: lab, camera, onToast: toast,
+    onOpenExp: (it, opts) => exp.openFor(it, opts),
+    onOpenShelf: () => shelf.open(),
+    onFocus: (it) => focus.focus(it),
+    onOpenInstrumentRack: () => rack.open(),
+  });
+  interact.setEnabled(true);
+  const focus = new LabFocus({
+    camera, domElement: renderer.domElement, labScene: lab, onToast: toast,
+    onUse: (it) => interact.activateFor(it),
+    onInspect: (it) => interact.inspectFor(it),
+    onUseLabel: () => (interact.heldBottle ? '倾倒' : '使用'),
+  });
+  const precision = new LabPrecision({ camera, domElement: renderer.domElement, labScene: lab, onToast: toast });
+  const tool = new LabBuildTool({ labScene: lab, camera, domElement: renderer.domElement, onNotify: toast, onFocus: (it) => focus.focus(it) });
+  const rack = new InstrumentRackPanel({
+    labScene: lab, onToast: toast,
+    onTakeInstrument: (name) => interact.takeInstrument(name),
+  }).mount();
+  const guide = new ExperimentGuidePanel({
+    labScene: lab, onToast: toast,
+    onOpenRack: () => { guide.close(); rack.open(); },
+  }).mount();
+  window.__exp = exp;
+  window.__shelf = shelf;
+  window.__interact = interact;
+  window.__focus = focus;
+  window.__precision = precision;
+  window.__tool = tool;
+  window.__rack = rack;
+  window.__guide = guide;
+  window.__step = (dt = 0.016) => {
+    tool.update();
+    if (focus.isActive()) focus.update(dt);
+    else if (precision.isActive()) precision.update(dt);
+    interact.update(dt);
+    lab.update(dt);
+    renderer.render(scene, camera);
+  };
+  const loop = () => { window.__step(0.016); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+  window.__ready = true;
+} catch (e) {
+  window.__err = String((e && e.stack) || e);
+}
+</script>
+</body>
+</html>

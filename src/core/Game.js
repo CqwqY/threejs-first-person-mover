@@ -48,9 +48,12 @@ import { LabScene } from '../lab/LabScene.js';
 import { LabBuildTool } from '../lab/LabBuildTool.js';
 import { LabInteract } from '../lab/LabInteract.js';
 import { LabFocus } from '../lab/LabFocus.js';
+import { LabPrecision } from '../lab/LabPrecision.js';
 import { LabPanels } from '../lab/ui/index.js';
 import { LabExpPanel } from '../lab/ui/ExpPanel.js';
 import { LabShelfPanel } from '../lab/ui/ShelfPanel.js';
+import { InstrumentRackPanel } from '../lab/ui/InstrumentRackPanel.js';
+import { ExperimentGuidePanel } from '../lab/ui/ExperimentGuidePanel.js';
 import { LabCircuitPanel } from '../lab/ui/CircuitExpPanel.js';
 import { AIR_MW, AIR_DENSITY, airCompositionText } from '../lab/chem/atmosphere.js';
 import '../lab/ui/lab-ui.css';
@@ -729,6 +732,9 @@ export class Game {
     this._labCircuit = null;       // 电学实验面板（F 对准电学元件打开：接线柱连导线 / 读数）
     this._labFocus = null;         // 专注视角（相机飞近某件仪器，拖动环绕 / 滚轮缩放）
     this._labFocusLock = false;    // 专注视角是否正握着 movementLocked（只清自己加的那层锁）
+    this._labPrecision = null;     // 精细模式（上帝视角：人固定在桌区，相机自由移动）
+    this._labPrecisionLock = false;
+    this._labFocusRestorePrecision = false;
     this._labLockedByTool = false; // 搭建工具是否正握着 movementLocked（只清自己加的那层锁）
     this._vehPool = null;
     // 车速表（骑电动车时才显示）：元素与「上次写进 DOM 的读数」缓存
@@ -1034,12 +1040,11 @@ export class Game {
       if (act && act.fn) { act.fn(); return; }
       this._interactKey(); // 候选还没准备好时退回旧分派（首帧兜底）
     });
-    // 实验室：P 暂停 / 恢复反应（暂停期间不反应，只可操作仪器）
+    // 实验室：P 暂停 / 恢复反应（暂停期间不反应，只可操作仪器）；Y 切换精细模式（上帝视角）
     window.addEventListener('keydown', (e) => {
-      if (e.code !== 'KeyP' || e.repeat || !this._lab) return;
-      if (isEditableTarget(document.activeElement)) return;
-      e.preventDefault();
-      this._toggleLabPause();
+      if (!this._lab || e.repeat || isEditableTarget(document.activeElement)) return;
+      if (e.code === 'KeyP') { e.preventDefault(); this._toggleLabPause(); }
+      else if (e.code === 'KeyY') { e.preventDefault(); this._toggleLabPrecision(); }
     });
     // 鼠标左键按住状态：钓鱼搏鱼也接受鼠标左键（Input gate 期间 _keys 被清空，这里独立记）
     window.addEventListener('mousedown', (e) => { if (e.button === 0 && this.familyFun) this.familyFun.tap(); });
@@ -2484,6 +2489,13 @@ export class Game {
         '环境空气：' + airCompositionText() + ' · M=' + AIR_MW.toFixed(2) +
         ' g/mol · ρ=' + AIR_DENSITY.toFixed(3) + ' g/L（25°C / 1 atm）',
       ));
+      this._labPrecisionBtn = mkBtn('精细模式', () => this._toggleLabPrecision());
+      this._labGuideBtn = mkBtn('实验手册', () => {
+        if (this._labExp) this._labExp.close();
+        if (this._labShelf) this._labShelf.close();
+        if (this._labInstrument) this._labInstrument.close();
+        if (this._labGuide) this._labGuide.open();
+      });
       mkBtn('操作', () => {
         const h = document.querySelector('.kui-classroom-help');
         if (h) h.remove();
@@ -2492,8 +2504,8 @@ export class Game {
           help.className = 'kui-classroom-help';
           help.textContent = this._mapId === 'lab'
             ? (this._coarsePointer
-              ? '左摇杆 移动 / 右半屏 转视角 · 东墙试剂架取瓶，对准容器点「倾倒」；点「查看」单独看内容物；点「倾角」「朝向」调姿态；对准铁架台点「调夹持」只转夹持仪器；手持对准可组装仪器点「组装到…」；右上「空气」「暂停反应」'
-              : 'WASD 移动 / 鼠标 转视角 · 试剂架取瓶 / 手输化学式 / 对准容器 E 倾倒 / V 查看 / Q 取 / F 组装或放下 / T 专注 / G 调仪器倾角(180°倒置) / Shift+G 调朝向 / 对准铁架台 E 调夹持朝向 / P 暂停反应')
+              ? '左摇杆 移动 / 右半屏 转视角 · 东墙试剂架取瓶，对准容器点「倾倒」；点「查看」单独看内容物；点「倾角」「朝向」调姿态；对准铁架台点「调夹持」只转夹持仪器；手持对准可组装仪器点「组装到…」；右上「精细模式」上帝视角、「空气」「暂停反应」'
+              : 'WASD 移动 / 鼠标 转视角 · 试剂架取瓶 / 手输化学式 / 对准容器 E 倾倒 / V 查看 / Q 取 / F 组装或放下 / T 专注 / Y 精细模式(上帝视角) / G 调仪器倾角(180°倒置) / Shift+G 调朝向 / 对准铁架台 E 调夹持朝向 / P 暂停反应')
             : (this._coarsePointer
               ? '左摇杆 移动 / 右半屏 转视角 / 跳跃键 跳 · 底部物品栏横滑选仪器'
               : 'WASD 移动 / 空格 跳跃 / 鼠标 转视角 / Esc 释放鼠标 · 底部物品栏选仪器（滚轮可滚）');
@@ -2520,6 +2532,19 @@ export class Game {
       this._labAirBtn.style.display = this._mapId === 'lab' ? '' : 'none';
       this._labAirBtn.title = '环境空气：' + airCompositionText() + ' · ρ=' + AIR_DENSITY.toFixed(3) + ' g/L';
     }
+    if (this._labPrecisionBtn) {
+      this._labPrecisionBtn.style.display = this._mapId === 'lab' ? '' : 'none';
+      this._labPrecisionBtn.textContent = (this._labPrecision && this._labPrecision.isActive()) ? '退出精细' : '精细模式';
+    }
+    if (this._labGuideBtn) {
+      this._labGuideBtn.style.display = this._mapId === 'lab' ? '' : 'none';
+    }
+  }
+  /** 精细模式（上帝视角）：人固定在实验桌范围，相机在桌区自由平移/环绕/缩放 */
+  _toggleLabPrecision() {
+    if (!this._labPrecision) return;
+    this._labPrecision.toggle();
+    this._syncClassroomBar();
   }
   /** 暂停 / 恢复实验室化学反应（暂停期间仍可拿取、倾倒、摆放仪器） */
   _toggleLabPause() {
@@ -2665,12 +2690,43 @@ export class Game {
       onExit: () => {
         if (this._labFocusLock && this.localPlayer) this.localPlayer.movementLocked = false;
         this._labFocusLock = false;
+        if (this._labFocusRestorePrecision) {
+          this._labFocusRestorePrecision = false;
+          if (this._labPrecision) this._labPrecision.enter();
+        }
       },
       onUse: (item) => this._labUseItem(item),
       onInspect: (item) => { if (this._labInteract) this._labInteract.inspectFor(item); },
       onUseLabel: () => (this._labInteract && this._labInteract.heldBottle ? '倾倒' : '使用'),
     });
-    const focusItem = (item) => { if (this._labFocus) this._labFocus.focus(item); };
+    // 精细模式：人固定在实验桌范围内，上帝视角在桌区自由平移 / 环绕 / 缩放，FOV 与专注同样开阔
+    this._labPrecision = new LabPrecision({
+      camera: this.camera,
+      domElement: this.renderer.domElement,
+      labScene: this._lab,
+      onToast: (msg) => this._toast(msg),
+      onEnter: () => {
+        this._labPrecisionLock = true;
+        if (this.localPlayer) this.localPlayer.movementLocked = true;
+      },
+      onExit: () => {
+        if (this._labPrecisionLock && this.localPlayer) this.localPlayer.movementLocked = false;
+        this._labPrecisionLock = false;
+        this._syncClassroomBar();
+      },
+    });
+    const focusItem = (item) => {
+      if (!this._labFocus) return false;
+      const prec = !!(this._labPrecision && this._labPrecision.isActive());
+      if (prec) this._labPrecision.exit(true);
+      const ok = this._labFocus.focus(item);
+      if (!ok) {
+        if (prec) this._labPrecision.enter();
+        return false;
+      }
+      if (prec) this._labFocusRestorePrecision = true;
+      return true;
+    };
     this._labTool = new LabBuildTool({
       labScene: this._lab,
       camera: this.camera,
@@ -2713,6 +2769,26 @@ export class Game {
         return true;
       },
     }).mount();
+    // 仪器架取用面板：E 对准北墙仪器架 → 按类别取用全部仪器 / 一键摆气路套装
+    this._labInstrument = new InstrumentRackPanel({
+      labScene: this._lab,
+      onToast: (msg) => this._toast(msg),
+      onTakeInstrument: (name) => {
+        const ok = this._labInteract ? this._labInteract.takeInstrument(name) : false;
+        if (ok) {
+          if (this._labExp) this._labExp.close();
+          if (this._labShelf) this._labShelf.close();
+          if (this._labCircuit) this._labCircuit.close();
+        }
+        return ok;
+      },
+    }).mount();
+    // 初中实验手册：目标 / 器材 / 药品 / 步骤 / 完成判定 / 一键备器材
+    this._labGuide = new ExperimentGuidePanel({
+      labScene: this._lab,
+      onToast: (msg) => this._toast(msg),
+      onOpenRack: () => { if (this._labGuide) this._labGuide.close(); if (this._labInstrument) this._labInstrument.open(); },
+    }).mount();
     // 电学实验面板：F 对准电池盒 / 灯泡 / 开关 / 电阻 → 接导线、拨开关、看电流电压
     this._labCircuit = new LabCircuitPanel({
       labScene: this._lab,
@@ -2727,12 +2803,21 @@ export class Game {
       onOpenShelf: () => {
         if (this._labExp) this._labExp.close();
         if (this._labCircuit) this._labCircuit.close();
+        if (this._labInstrument) this._labInstrument.close();
+        if (this._labGuide) this._labGuide.close();
         if (this._labShelf) this._labShelf.open();
       },
-      onOpenExp: (item) => {
+      onOpenInstrumentRack: () => {
+        if (this._labExp) this._labExp.close();
         if (this._labCircuit) this._labCircuit.close();
         if (this._labShelf) this._labShelf.close();
-        if (this._labExp) this._labExp.openFor(item);
+        if (this._labGuide) this._labGuide.close();
+        if (this._labInstrument) this._labInstrument.open();
+      },
+      onOpenExp: (item, opts) => {
+        if (this._labCircuit) this._labCircuit.close();
+        if (this._labShelf) this._labShelf.close();
+        if (this._labExp) this._labExp.openFor(item, opts);
       },
       onOpenCircuit: (item) => {
         if (this._labExp) this._labExp.close();
@@ -2779,7 +2864,15 @@ export class Game {
     }
     if (this._labFocusLock && this.localPlayer) this.localPlayer.movementLocked = false;
     this._labFocusLock = false;
+    this._labFocusRestorePrecision = false;
     window.__LAB_FOCUS_ACTIVE__ = false;
+    if (this._labPrecision) {
+      this._labPrecision.dispose();
+      this._labPrecision = null;
+    }
+    if (this._labPrecisionLock && this.localPlayer) this.localPlayer.movementLocked = false;
+    this._labPrecisionLock = false;
+    window.__LAB_PRECISION_ACTIVE__ = false;
     // 准星交互先拆：它的 update 会读 this._lab，晚于 labScene.dispose 会拿到空根节点
     if (this._labInteract) {
       this._labInteract.dispose();
@@ -2796,6 +2889,14 @@ export class Game {
     if (this._labCircuit) {
       this._labCircuit.unmount();
       this._labCircuit = null;
+    }
+    if (this._labInstrument) {
+      this._labInstrument.unmount();
+      this._labInstrument = null;
+    }
+    if (this._labGuide) {
+      this._labGuide.unmount();
+      this._labGuide = null;
     }
     if (this._labTool) {
       this._labTool.dispose();
@@ -10806,7 +10907,9 @@ export class Game {
       // 专注视角：必须在 localPlayer.update 之后覆盖相机（否则会被写回玩家眼位）
       const focusOn = !!(this._labFocus && this._labFocus.isActive());
       if (focusOn) this._labFocus.update(dt);
-      // 准星交互：搭建模式开着 / 专注视角中时关闭
+      // 精细模式（上帝视角）：与专注互斥，同样在 LocalPlayer.update 之后覆盖相机
+      if (!focusOn && this._labPrecision && this._labPrecision.isActive()) this._labPrecision.update(dt);
+      // 准星交互：搭建模式开着 / 专注视角中时关闭；精细模式下保持启用（相机即准星来源）
       if (this._labInteract) {
         this._labInteract.setEnabled(!(this._labTool && this._labTool.isActive()) && !focusOn);
         this._labInteract.update(dt);

@@ -6,7 +6,7 @@
 // 另外提供「仪器互联」：用导气管把本容器连到附近的接收容器，气体产物沿连接送过去。
 // 不常驻：只有 F 打开它，关掉就没了。
 import { describePhenomena } from '../chem/index.js';
-import { gasAppearance } from '../chem/appearance.js';
+import { gasAppearance, describeAppearance } from '../chem/appearance.js';
 import { predictReaction, FX_LABEL } from '../chem/predict.js';
 import { REAGENTS, REAGENT_CATEGORIES, reagentFromFormula, previewFormula } from '../chem/reagents.js';
 import { formulaMw, doseMassOf } from '../chem/stoich.js';
@@ -60,9 +60,10 @@ export class LabExpPanel {
     this._mounted = false;
   }
 
-  openFor(item) {
+  openFor(item, opts = {}) {
     if (!this.shell) this.mount();
     this._item = item || null;
+    this._focusPose = opts && opts.focusPose ? opts.focusPose : null;
     if (!this._item) return;
     // 面板要鼠标点按钮：指针还锁着就先释放（否则光标被 canvas 吞掉，点不到面板）
     if (typeof document !== 'undefined' && document.pointerLockElement && document.exitPointerLock) {
@@ -118,6 +119,8 @@ export class LabExpPanel {
   render() {
     if (!this.shell) return;
     this._stopTrack();
+    const focusPose = this._focusPose;
+    this._focusPose = null;
     const body = this.shell.body;
     body.textContent = '';
     const item = this._item;
@@ -168,34 +171,33 @@ export class LabExpPanel {
       this.render();
     });
     actRow.appendChild(heatBtn);
-    if (typeof this.lab.cyclePitch === 'function') {
+    if (typeof this.lab.setPose === 'function') {
       const pitch = item.pose ? Math.round(item.pose.pitch) : (item.tiltDeg || 0);
+      const yaw = item.pose ? Math.round(item.pose.yaw) : (item.rotY || 0);
       const pitchBtn = el('button', 'lab-btn lab-btn--xs' + (pitch ? ' lab-btn--primary' : ''), {
         type: 'button', text: '倾角 ' + pitch + '°',
-        title: '循环 0°→15°→30°→45°→60°→75°→90°→135°→180°（倒置）→0°；液面始终世界水平，超过临界角液体按重力溢出，倒置液体/固体洒出、气体按密度留存',
+        title: '打开姿态滑条连续调节倾角（0° 正放 / 90° 横放 / 180° 倒置）',
       });
-      pitchBtn.addEventListener('click', () => {
-        const next = this.lab.cyclePitch(item);
-        this.onToast(next >= 165
-          ? '已倒置 180°：瓶口向下，液体/固体洒出，比空气轻的气体留存（向下排空气法）'
-          : '倾角 ' + next + '°' + (next === 0 ? '（已复位正放）' : '，液面保持水平，超过临界角会溢出'));
-        this.render();
-      });
+      pitchBtn.addEventListener('click', () => this._focusPoseSlider('pitch'));
       actRow.appendChild(pitchBtn);
-      const yaw = item.pose ? Math.round(item.pose.yaw) : (item.rotY || 0);
       const yawBtn = el('button', 'lab-btn lab-btn--xs' + (yaw ? ' lab-btn--primary' : ''), {
         type: 'button', text: '朝向 ' + yaw + '°',
-        title: '绕竖轴每档转 45°，可改变倾斜方向（手机端也可用提示条「朝向」按钮或 Shift+G）',
+        title: '打开姿态滑条连续调节朝向（-180° ~ 180°）',
       });
-      yawBtn.addEventListener('click', () => {
-        const next = this.lab.cycleYaw(item);
-        this.onToast('朝向 ' + next + '°');
-        this.render();
-      });
+      yawBtn.addEventListener('click', () => this._focusPoseSlider('yaw'));
       actRow.appendChild(yawBtn);
     }
     topCard.appendChild(actRow);
     body.appendChild(topCard);
+
+    // ---- 姿态滑条：连续可调，手机端拖动不被页面滚动吃掉 ----
+    if (typeof this.lab.setPose === 'function') {
+      body.appendChild(this._renderPose(item));
+      if (focusPose) setTimeout(() => this._focusPoseSlider(focusPose), 0);
+    }
+    // ---- 气囊 / 阀门专属控件 ----
+    const dev = this._renderDevice(item);
+    if (dev) body.appendChild(dev);
 
     // ---- 环境空气与气体密度（折叠信息，默认一行摘要，有气体时自动展开）----
     const air = item.air;
@@ -318,6 +320,97 @@ export class LabExpPanel {
     goBtn.addEventListener('click', () => this._react());
     resCard.appendChild(el('div', 'lab-exp-actions', null, goBtn));
     body.appendChild(resCard);
+  }
+
+  /** 姿态连续滑条（倾角 / 朝向），替代旧的跳档按钮 */
+  _renderPose(item) {
+    const card = el('div', 'lab-card lab-pose-card');
+    card.appendChild(el('div', 'lab-exp-sub', { text: '姿态调节 · 连续可调' }));
+    const mk = (key, label, min, max, val) => {
+      const row = el('div', 'lab-pose-row');
+      const input = el('input', 'lab-pose-range', { type: 'range', min: String(min), max: String(max), step: '1', value: String(val) });
+      input.dataset.pose = key;
+      const num = el('span', 'lab-pose-val', { text: val + '°' });
+      input.addEventListener('input', () => {
+        const v = Number(input.value);
+        num.textContent = v + '°';
+        this.lab.setPose(item, { [key]: v });
+      });
+      input.addEventListener('change', () => {
+        this.onToast(label + ' ' + num.textContent + '（液面按重力保持水平，超过临界角溢出）');
+      });
+      row.append(el('span', 'lab-pose-label', { text: label }), input, num);
+      return row;
+    };
+    const pitch = item.pose ? Math.round(item.pose.pitch) : (item.tiltDeg || 0);
+    const yaw = item.pose ? Math.round(item.pose.yaw) : (item.rotY || 0);
+    card.appendChild(mk('pitch', '倾角', 0, 180, pitch));
+    card.appendChild(mk('yaw', '朝向', -180, 180, yaw));
+    const quick = el('div', 'lab-pose-quick');
+    for (const [txt, p] of [['正放 0°', 0], ['横放 90°', 90], ['倒置 180°', 180]]) {
+      const b = el('button', 'lab-btn lab-btn--xs', { type: 'button', text: txt });
+      b.addEventListener('click', () => { this.lab.setPose(item, { pitch: p }); this.render(); });
+      quick.appendChild(b);
+    }
+    const reset = el('button', 'lab-btn lab-btn--xs', { type: 'button', text: '复位' });
+    reset.addEventListener('click', () => { this.lab.setPose(item, { pitch: 0, yaw: item.rotY || 0 }); this.render(); });
+    quick.appendChild(reset);
+    card.appendChild(quick);
+    return card;
+  }
+
+  /** 聚焦某条姿态滑条（提示条「倾角 / 朝向」按钮跳转过来） */
+  _focusPoseSlider(key) {
+    const card = this.shell && this.shell.body.querySelector('.lab-pose-card');
+    if (!card) return;
+    if (typeof card.scrollIntoView === 'function') card.scrollIntoView({ block: 'nearest' });
+    const inp = card.querySelector('input[data-pose="' + key + '"]');
+    if (inp && inp.focus) inp.focus();
+  }
+
+  /** 阀门开度 / 气囊储气控件 */
+  _renderDevice(item) {
+    if (item.name === 'gas_valve') {
+      const card = el('div', 'lab-card');
+      card.appendChild(el('div', 'lab-exp-sub', { text: '气路阀门 · 开度控制' }));
+      const open = item.valveOpen !== false;
+      const flow = Math.round((Number(item.valveFlow) || 0) * 100);
+      const btn = el('button', 'lab-btn lab-btn--sm' + (open ? ' lab-btn--primary' : ''), {
+        type: 'button', text: open ? '阀门已开 · 点击关闭' : '阀门已关 · 点击打开',
+      });
+      btn.addEventListener('click', () => { this.lab.toggleValve(item); this.render(); });
+      const row = el('div', 'lab-pose-row');
+      const range = el('input', 'lab-pose-range', { type: 'range', min: '0', max: '100', step: '5', value: String(flow) });
+      const num = el('span', 'lab-pose-val', { text: flow + '%' });
+      range.addEventListener('input', () => {
+        const v = Number(range.value);
+        num.textContent = v + '%';
+        this.lab.setValveFlow(item, v / 100);
+      });
+      row.append(el('span', 'lab-pose-label', { text: '开度' }), range, num);
+      card.append(btn, row, el('div', 'lab-muted', { text: '串联在导气管之间，关闭即阻断整条下游气路；开度决定通过流量。' }));
+      return card;
+    }
+    if (item.name === 'gas_bag') {
+      const card = el('div', 'lab-card');
+      card.appendChild(el('div', 'lab-exp-sub', { text: '气囊 · 储气 2 L' }));
+      const bag = item.bagGas || {};
+      const entries = Object.entries(bag).filter(([, m]) => Number(m) > 0);
+      if (!entries.length) {
+        card.appendChild(el('div', 'lab-muted', { text: '尚未收集气体：用导气管把产气容器连到气囊即可收集（任意密度气体均可）。' }));
+      } else {
+        for (const [f, m] of entries) {
+          const dot = el('span', 'lab-exp-dot', { style: { background: gasAppearance(f).color } });
+          card.appendChild(el('div', 'lab-muted', { style: { display: 'flex', gap: '6px', alignItems: 'center' } }, dot,
+            document.createTextNode((describeAppearance(f).name || f) + '（' + f + '） ' + Number(m).toFixed(2) + ' g')));
+        }
+        const rel = el('button', 'lab-btn lab-btn--sm lab-btn--primary', { type: 'button', text: '放气（送回相连容器 / 排入空气）' });
+        rel.addEventListener('click', () => { this.lab.releaseBag(item); this.render(); });
+        card.appendChild(rel);
+      }
+      return card;
+    }
+    return null;
   }
 
   /** 手输框下方的外观预览：颜色块 + 名称 / 化学式 / 物态 / 备注 + 数据来源标记 */

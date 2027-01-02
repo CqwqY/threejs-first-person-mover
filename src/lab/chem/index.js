@@ -15,6 +15,7 @@ import { parseSpecies } from './parse.js';
 import { balance } from './balance.js';
 import { deltaH, deltaS, deltaG, equilibriumConstant } from './thermo.js';
 import { judge } from './feasibility.js';
+import { catalysisFor } from './catalysis.js';
 import { SPECIES_DATA, SPECIES_DATA_AQ } from './data.js';
 
 // 默认用完整数据表（120+ 种）；thermo.js 里的 DEFAULT_DATA 只有 22 种，仅供单测和小范围自检
@@ -31,6 +32,13 @@ function pickSpeciesTable(reactants, products, base) {
   const hasAqueous = sides.some((f) => /\(aq\)$/i.test(f) || /^(H2O|HCl|H2SO4|HNO3|NaOH|KOH)(\(aq\))?$/i.test(f));
   if (!hasAqueous) return base;
   return { ...base, ...SPECIES_DATA_AQ };
+}
+
+/** 显式指定物态：aqueous=true 强制叠加溶液盐表，false 强制纯固/气相表；undefined 走自动判定 */
+function resolveSpeciesTable(reactants, products, base, aqueous) {
+  if (aqueous === false) return base;
+  if (aqueous === true) return { ...base, ...SPECIES_DATA_AQ };
+  return pickSpeciesTable(reactants, products, base);
 }
 
 const R = 8.314;
@@ -98,7 +106,7 @@ export function describePhenomena(list) {
 export function analyze(eq, opts = {}) {
   const T = opts.T || T_STD;
   const { reactants, products } = splitEquation(eq);
-  const species = opts.species || pickSpeciesTable(reactants, products, DEFAULT_SPECIES);
+  const species = opts.species || resolveSpeciesTable(reactants, products, DEFAULT_SPECIES, opts.aqueous);
   const rx = balance(reactants, products);
   if (!rx.balanced) {
     return { ok: false, error: '无法配平：' + eq, equation: eq, verdict: 'impossible', reason: '系数无法配平，请检查化学式' };
@@ -109,7 +117,16 @@ export function analyze(eq, opts = {}) {
   const dS = deltaS(reaction, species);
   const dG = deltaG(reaction, species, T);
   const K = equilibriumConstant(reaction, species, T);
-  const v = judge(reaction, species, { T, concentrations: opts.concentrations, Ea: opts.Ea, A: opts.A, forceFast: opts.forceFast });
+  const cat = opts.catalysts
+    ? catalysisFor(opts.catalysts, reactants)
+    : (opts.catalyst && typeof opts.catalystFactor === 'number'
+      ? { catalyst: opts.catalyst, factor: opts.catalystFactor, label: opts.catalyst + ' 催化' }
+      : null);
+  const catalystFactor = opts.catalystFactor || (cat ? cat.factor : 1);
+  const v = judge(reaction, species, {
+    T, concentrations: opts.concentrations, Ea: opts.Ea, A: opts.A,
+    forceFast: opts.forceFast, catalystFactor,
+  });
   const coef = [...reaction.reactants, ...reaction.products].map((x) => x.coef);
   const names = [...reactants, ...products];
   let balancedEq = '';
@@ -126,6 +143,8 @@ export function analyze(eq, opts = {}) {
     reason: v.reason,
     thermo: { dH, dS, dG, T, K },
     deltaE: v.deltaE,
+    catalyst: cat ? cat.catalyst : null,
+    catalystLabel: cat ? cat.label : null,
     phenomena,
     phenomenaText: describePhenomena(phenomena),
     reactants: reaction.reactants.map((x) => ({ formula: keyOf(x.sp), coef: x.coef })),
