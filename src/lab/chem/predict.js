@@ -100,7 +100,9 @@ const RULES = [
   // ===================== 八、初中核心实验：空气 / 氧气 / 二氧化碳 / 燃烧 / 金属 / 肥料 =====================
   { a: 'CO2', b: 'Ca(OH)2', eq: 'CO2 + Ca(OH)2 -> CaCO3 + H2O', title: '二氧化碳通入澄清石灰水（变浑浊·检验 CO2）', fx: ['precipitate'] },
   { a: 'CO2', b: 'NaOH', eq: 'CO2 + NaOH -> Na2CO3 + H2O', title: '二氧化碳被氢氧化钠吸收', fx: ['heat'] },
-  { a: 'CO2', b: 'H2O', eq: 'CO2 + H2O -> H2CO3', title: '二氧化碳溶于水生成碳酸', fx: ['none'], driven: 'CO2 溶于水建立碳酸溶解平衡，溶液呈弱酸性' },
+  // CO₂ 溶于水是可逆微弱过程（K≈1.7e-3），酸性溶液（HCl/H₂SO₄/HNO₃ 等）里根本不生成碳酸：
+  // 加 not 约束——容器里有酸时跳过本条，否则制 CO₂ 实验（CaCO₃+HCl）产出的 CO₂ 会被"吸收"成 H₂CO₃ 而收集不到
+  { a: 'CO2', b: 'H2O', eq: 'CO2 + H2O -> H2CO3', title: '二氧化碳溶于水生成碳酸', fx: ['none'], driven: 'CO2 溶于水建立碳酸溶解平衡，溶液呈弱酸性', not: ['HCl', 'H2SO4', 'HNO3', 'H3PO4', 'CH3COOH', 'H2SO3', 'HClO'] },
   { a: 'SO2', b: 'Ca(OH)2', eq: 'SO2 + Ca(OH)2 -> CaSO3 + H2O', title: '二氧化硫通入石灰水（白色沉淀）', fx: ['precipitate'], driven: '酸性氧化物被碱吸收并析出难溶 CaSO3 沉淀' },
   { a: 'P', b: 'O2', eq: 'P + O2 -> P4O10', title: '红磷燃烧（测定空气中氧气含量·大量白烟）', fx: ['smoke', 'flash', 'heat'] },
   { a: 'C', b: 'O2', eq: 'C + O2 -> CO2', title: '木炭在氧气中燃烧（发白光·生成 CO2）', fx: ['heat', 'flash'] },
@@ -284,6 +286,8 @@ export function predictReaction(formulas, opts = {}) {
   for (const r of RULES) {
     if (r.a === r.b) continue;
     if (!have.has(r.a) || !have.has(r.b)) continue;
+    // not：容器里出现任一排除物时跳过本条（如酸性溶液里 CO₂ 不会生成碳酸）
+    if (Array.isArray(r.not) && r.not.some((x) => have.has(x))) continue;
     return withCatalysis(runAnalyze(r.eq, labOpts, r), all);
   }
   // 表外组合：按化学规律推导候选，再交给 analyze 做配平/热力学/动力学判定

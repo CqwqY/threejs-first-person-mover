@@ -39,7 +39,7 @@ import {
 import { initKinetics, stepKinetics, estimateDuration } from './chem/kinetics.js';
 import { CIRCUIT_META, isCircuitItem, solveLabCircuit } from './physics/circuitLab.js';
 import { FluidSolver, LIQUID_VISCOSITY } from './physics/fluid.js';
-import { GasNetwork } from './physics/gas.js';
+import { GasNetwork, airMolesForVolumeL } from './physics/gas.js';
 import { ReagentPourSystem } from './LabPour.js';
 import { LabFloatText } from './LabFloatText.js';
 import { playLabGasIgnite, playLabExplosion, playLabMatchStrike, playLabStopperPop } from '../audio/Sfx.js';
@@ -183,6 +183,8 @@ export const CONTAINERS = new Set([
   'test_tube', 'graduated_cylinder', 'gas_jar', 'evaporating_dish', 'crucible', 'watch_glass',
   'gas_bag', 'burette', 'pipette',
 ]);
+// 带活塞、能把液体向下排放到接收容器的仪器（阀门开度 = 流量）：分液漏斗分层放液、滴定管/移液管逐滴
+const LIQUID_DISPENSERS = new Set(['separatory_funnel', 'burette', 'pipette']);
 
 // 温度计几何常量（米，实验室局部单位）：总高≈0.255，底部玻璃泡接地；液柱顶端与刻度板 0~100℃ 一一对应
 const THERMO_GEO = Object.freeze({
@@ -653,6 +655,8 @@ const ASSEMBLY = {
   cobalt_glass: [{ role: 'onTop', hosts: ['iron_ring', 'iron_stand'] }],
   // 橡胶塞：塞入容器口，带孔塞可再穿导气管 / 装阀门
   rubber_stopper: [{ role: 'stopper', hosts: STOPPER_HOSTS }],
+  // 排水法：倒置的集气瓶扣进水槽（必须先倒置，正放的瓶子不能「扣」）
+  gas_jar: [{ role: 'inTrough', hosts: ['water_trough'], invertedOnly: true }],
   rubber_stopper_hole: [{ role: 'stopper', hosts: STOPPER_HOSTS }],
   gas_valve: [
     { role: 'onTop', hosts: ['gas_bag', 'rubber_stopper_hole', 'gas_jar', 'flask_conical', 'flask_round', 'test_tube'] },
@@ -697,6 +701,8 @@ const MATCH_GAP_MAX = 0.05;     // 最高：距口 5 cm
 const MATCH_GAP_STEP = 0.008;   // 每次调高一档 8 mm
 const MATCH_IGNITE_MAX_GAP = 0.03; // 火焰够得到瓶口的最大距离（再高就点不着逸出气体）
 const STOPPER_POP_ATM = 1.35;      // 封闭容器受热膨胀：瓶内压强超过约 1.35 atm（137 kPa）把橡胶塞顶飞
+const GAS_GEN_RATE = 0.02;         // 反应产气释放进物理气腔的速率（mol/s）：快反应的产气也陆续冒出，不在一帧内塞满瓶子
+const TUBE_AIM_TARGETS = new Set(['rubber_hose', 'delivery_tube', 'gas_jar', 'water_trough', 'gas_bag', 'gas_valve']);
 // 反向索引：host -> [{ child, role }]，host 后放时把附近散落的子件吸过来
 const HOST_CHILDREN = {};
 for (const [child, rules] of Object.entries(ASSEMBLY)) {
@@ -2064,7 +2070,14 @@ export class LabScene {
       // 夹点落在被夹仪器高度的 CLAMP_GRIP_FRAC 处，仪器原点在夹点下方，避免试管悬空 / 与杆错位。
       const rodX = (hb.min.x + hb.max.x) * 0.5 - hp.x;
       const rodZ = (hb.min.z + hb.max.z) * 0.5 - hp.z;
-      const gripY = (hb.min.y - hp.y) + hgt * frac;
+      // 铁架台底座上已经放了酒精灯 / 本生灯：夹持的仪器要降到火苗上方（加热位），而不是停在默认的高位 ——
+      // 否则试管夹在半米高，导气管够不到桌上的收集容器，气路接不上
+      const lamp = this.placed.find((p) => p.assembled && p.assembled.hostId === host.id && p.assembled.role === 'standBase' && (p.name === 'alcohol_burner' || p.name === 'bunsen_burner'));
+      let gripY = (hb.min.y - hp.y) + hgt * frac;
+      if (lamp) {
+        const lb = this._itemBox(lamp.object);
+        if (lb) gripY = (lb.max.y - hp.y) + FLAME_HEIGHT + FLAME_GAP + ch * CLAMP_GRIP_FRAC;
+      }
       const arm = new THREE.Vector3(rodX + STAND_ARM, gripY, rodZ).applyQuaternion(qh);
       const pivot = { x: hp.x + arm.x, y: hp.y + arm.y, z: hp.z + arm.z };
       const down = new THREE.Vector3(0, -ch * CLAMP_GRIP_FRAC, 0).applyQuaternion(qh);
@@ -2120,6 +2133,13 @@ export class LabScene {
       }
       return { x: tip.x, y: tip.y, z: tip.z, role };
     }
+    if (role === 'inTrough') {
+      // 倒置集气瓶扣在水槽里：瓶口朝下，离槽底留 1.2 cm 让导气管伸进瓶口，瓶身没入水中
+      const cb = child && this._itemBox(child.object);
+      const hChild = cb ? (cb.max.y - cb.min.y) : 0.12;
+      const off = new THREE.Vector3(0, (hb.min.y - hp.y) + 0.012 + hChild, 0).applyQuaternion(qh);
+      return { x: hp.x + off.x, y: hp.y + off.y, z: hp.z + off.z, role };
+    }
     // 插进容器：一般器具（滴管尖、试管底）插到 35% 高度；温度计玻璃泡要浸到液面下，落到 10% 高度贴底
     if (role === 'inside') {
       const frac = name === 'thermometer' ? 0.10 : 0.35;
@@ -2148,6 +2168,21 @@ export class LabScene {
     if (role === 'through_stopper' && child.name === 'delivery_tube') {
       child._mountRoll = Math.PI / 2;
       child._keepBase = true;
+      // L 形导气管的短臂（出气口）默认朝 -x；若桌上有待接的软管 / 第二根导气管 / 集气瓶 / 水槽，
+      // 让短臂自动朝向最近的那个 —— 否则玩家没法旋转管子，气路永远接不到收集容器上
+      if (!child.pose) child.pose = { pitch: 0, yaw: 0 };
+      let best = null, bestD = Infinity;
+      for (const p of this.placed) {
+        if (p === child || p === host || p.assembled) continue;
+        if (!TUBE_AIM_TARGETS.has(p.name)) continue;
+        const d = Math.hypot(p.x - host.x, p.z - host.z);
+        if (d < 0.02 || d >= bestD) continue;
+        best = p; bestD = d;
+      }
+      if (best) {
+        const yaw = Math.atan2(best.z - host.z, -(best.x - host.x)) / DEG;
+        child.pose.yaw = ((yaw % 360) + 360) % 360;
+      } else child.pose.yaw = 0;
     } else if (role === 'onTop' && child.name === 'match') {
       // 火柴置于容器口：倒置（pitch 180°，火柴头朝下对准瓶口），位置由挂点决定，不做桌面支撑补偿
       child._keepBase = true;
@@ -2187,13 +2222,154 @@ export class LabScene {
     child._poseBaseX = pose.x; child._poseBaseY = pose.y; child._poseBaseZ = pose.z;
     child._clampPivot = role === 'clamp' && pose.pivot ? { ...pose.pivot } : null;
     child.object.updateMatrixWorld(true);
+    if (role === 'inTrough') {
+      // 用真实包围盒校正：瓶口（倒置后是包围盒底面）离槽底 1.2 cm
+      const tb = this._itemBox(host.object), cb = this._itemBox(child.object);
+      if (tb && cb) {
+        child.y += (tb.min.y + 0.012) - cb.min.y;
+        child.object.position.y = child.y;
+        child._poseBaseY = child.y;
+        child.object.updateMatrixWorld(true);
+      }
+      this._sinkJarIntoWater(host, child);
+    }
+    if (role === 'inTrough') {
+      // 排水法：水槽（连同扣着的瓶子）挪到最近导气管出气口正下方，管口伸进瓶口 —— 气路靠端口重合建立
+      let tip = null, best = 0.5;
+      for (const p of this.placed) {
+        if (p === child || p.name !== 'delivery_tube') continue;
+        const t = this.portsOf(p).find((q) => q.type === 'tubeOut');
+        if (!t) continue;
+        const d = Math.hypot(t.pos.x - child.x, t.pos.z - child.z);
+        if (d >= best) continue;
+        tip = t; best = d;
+      }
+      if (tip) {
+        const mp = this.portsOf(child).find((q) => q.type === 'mouth');
+        if (mp) {
+          const ox = tip.pos.x - mp.pos.x, oz = tip.pos.z - mp.pos.z;
+          host.x += ox; host.z += oz;
+          host.object.position.x += ox; host.object.position.z += oz;
+          host.object.updateMatrixWorld(true);
+          this._shiftChildren(host, ox, 0, oz);
+          this.rebakeItem(host); this.rebakeItem(child);
+        }
+      }
+    }
     child.assembled = { hostId: host.id, role };
     if (child._mountRoll || child._keepBase || (child.pose && (child.pose.pitch || child.pose.yaw || child.pose.roll))) this._applyPose(child);
     const dx = child.object.position.x - ox;
     const dy = child.object.position.y - oy;
     const dz = child.object.position.z - oz;
     if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) > 1e-6) this._shiftChildren(child, dx, dy, dz);
+    if (role === 'inTrough') {
+      // 此时 assembled 已登记：按「水下」重建气腔后把瓶内气体清空（瓶里原本全是水）
+      const jc = this._syncCompartmentGeometry(child);
+      if (jc) for (const c of jc.cells) c.n = {};
+    }
+    // 第二根导气管插到软管末端后，长端要伸进收集容器：把附近最近的空容器挪到管口正下方
+    // （玩家先摆好集气瓶再接管子时，瓶子不会自己“走”到管口下面，气路就接不上）
+    if (role === 'hose_end' && child.name === 'delivery_tube') {
+      const tip = this.portsOf(child).find((p) => p.type === 'tubeIn');
+      let jar = null, best = 0.35;
+      if (tip) {
+        for (const p of this.placed) {
+          if (p === child || p === host || p.assembled || !CONTAINERS.has(p.name)) continue;
+          const d = Math.hypot(p.x - tip.pos.x, p.z - tip.pos.z);
+          if (d < 0.012 || d >= best) continue;
+          jar = p; best = d;
+        }
+      }
+      if (jar) {
+        const mp = this.portsOf(jar).find((p) => p.type === 'mouth');
+        const ox = mp ? tip.pos.x - mp.pos.x : 0, oz = mp ? tip.pos.z - mp.pos.z : 0;
+        jar.x += ox; jar.z += oz;
+        jar.object.position.x += ox; jar.object.position.z += oz;
+        jar.object.updateMatrixWorld(true);
+        this._shiftChildren(jar, ox, 0, oz);
+        this.rebakeItem(jar);
+        if (this.onToast) this.onToast('「' + (LAB_ITEMS.find((i) => i.name === jar.name) || {}).label + '」已对准导气管口');
+      }
+    }
+    if (role === 'hose_end' && child.name === 'delivery_tube') {
+      // 排水法：玩家先把瓶子扣进水槽、后接管子时，把水槽（连同瓶子）挪到管口下方
+      const tip = this.portsOf(child).find((p) => p.type === 'tubeIn');
+      if (tip) {
+        let best = null, bestD = 0.6;
+        for (const p of this.placed) {
+          if (!(p.assembled && p.assembled.role === 'inTrough')) continue;
+          const d = Math.hypot(p.x - tip.pos.x, p.z - tip.pos.z);
+          if (d < 0.012 || d >= bestD) continue;
+          best = p; bestD = d;
+        }
+        if (best) {
+          const trough = this.placed.find((q) => q.id === best.assembled.hostId);
+          const mp = this.portsOf(best).find((q) => q.type === 'mouth');
+          if (trough && mp) {
+            const sx = tip.pos.x - mp.pos.x, sz = tip.pos.z - mp.pos.z;
+            trough.x += sx; trough.z += sz;
+            trough.object.position.x += sx; trough.object.position.z += sz;
+            trough.object.updateMatrixWorld(true);
+            this._shiftChildren(trough, sx, 0, sz);
+            this.rebakeItem(trough); this.rebakeItem(best);
+            if (this.onToast) this.onToast('水槽已移到导气管口下方');
+          }
+        }
+      }
+    }
+    if (role === 'standBase') {
+      // 灯放到铁架台底座上后，已经夹着的仪器要降到火苗上方（加热位）
+      for (const p of this.placed.slice()) {
+        if (p.assembled && p.assembled.hostId === host.id && p.assembled.role === 'clamp') this._attachTo(host, p, 'clamp');
+      }
+    }
     return true;
+  }
+
+  /**
+   * 倒置集气瓶扣进水槽：瓶内原本全是水（气腔清空），记下瓶内水体积，后续进气按体积把水排回水槽。
+   * 水槽没水时视为玩家已把水槽装满水（放水槽默认盛水，这里补记 1500 g）。
+   */
+  _sinkJarIntoWater(trough, jar) {
+    const cs = Array.isArray(trough.contents) ? trough.contents : [];
+    const water = cs.find((c) => c && c.formula === 'H2O');
+    if (!water) this._addTroughWater(trough, 1500);
+    const comp = this._syncCompartmentGeometry(jar);
+    jar._troughWaterL = comp ? comp.volumeL : 0.25;
+    if (this.onToast) this.onToast('集气瓶已倒扣进水槽，瓶内充满水');
+  }
+
+  /** 排水法每帧：瓶内气体体积 = 排出的水体积，水从瓶里回到水槽；气体超过一瓶后从瓶口冒走 */
+  _updateDisplacement() {
+    const net = this.gasNetwork;
+    for (const jar of this.placed) {
+      if (!jar.assembled || jar.assembled.role !== 'inTrough') continue;
+      const trough = this.placed.find((p) => p.id === jar.assembled.hostId);
+      const comp = net.get(jar.id);
+      if (!trough || !comp) continue;
+      const T = comp.cells[0] ? comp.cells[0].T : T_AMBIENT;
+      const perL = airMolesForVolumeL(1, T);
+      let n = 0;
+      for (const c of comp.cells) n += c.totalMol();
+      const cap = perL * comp.volumeL;
+      if (n > cap && n > 0) {
+        const k = cap / n;
+        for (const c of comp.cells) for (const g in c.n) c.n[g] *= k;
+        n = cap;
+      }
+      const waterL = Math.max(0, comp.volumeL - n / perL);
+      const movedL = (jar._troughWaterL || 0) - waterL;
+      if (movedL > 1e-6) {
+        jar._troughWaterL = waterL;
+        const water = (trough.contents || []).find((c) => c.formula === 'H2O');
+        if (water) water.mass = (Number(water.mass) || 0) + movedL * 1000;
+        else this._addTroughWater(trough, movedL * 1000);
+      }
+    }
+  }
+
+  _addTroughWater(trough, grams) {
+    this.contentsAdd(trough, { id: 'h2o', formula: 'H2O', name: '水', kind: 'liquid', molarMass: 18, color: '#9fc7e8', density: 1 }, grams);
   }
 
   /** 把 host 的子孙件整体平移（递归：烧杯在石棉网上、石棉网在三脚架上，三脚架一挪全都跟着走） */
@@ -2474,11 +2650,13 @@ export class LabScene {
     } else if (item.name === 'gas_bag') {
       volumeL = 2.0; heightM = 0.14; layers = 2;
     } else if (item.name === 'rubber_hose') {
-      volumeL = 0.006; heightM = 0.03; layers = 2;
+      // 导管 / 软管 / 胶塞是 2~3 cm 的管路，不分层：分成多层后气路边只接其中一层（不到 2 mL），
+      // 每个子步只能搬运这一小层的气体，管路成了瓶颈 —— 发生装置憋到十几倍大气压，气体却到不了收集容器
+      volumeL = 0.006; heightM = 0.03; layers = 1;
     } else if (item.name === 'gas_valve') {
       volumeL = 0.003; heightM = 0.03; layers = 1;
     } else {
-      volumeL = 0.008; heightM = Math.max(0.02, size.y); layers = 4;
+      volumeL = 0.008; heightM = Math.max(0.02, size.y); layers = 1;
     }
     const pitch = item.pose ? item.pose.pitch : 0;
     const mouthDir = pitch >= 165 ? 'down' : pitch >= 75 ? 'side' : 'up';
@@ -2486,10 +2664,12 @@ export class LabScene {
     // 只有容器（瓶口）才跟外界空气做开放边界交换，否则气体会在半路导管里凭空漏光。
     const sealed = !CONTAINERS.has(item.name)
       || !!this.placed.some((p) => p.assembled && p.assembled.hostId === item.id && p.assembled.role === 'stopper');
+    const underwater = !!(item.assembled && item.assembled.role === 'inTrough');
     const old = this.gasNetwork.get(item.id);
     const mouthDiff = mouthAreaM2 > 0 && old ? Math.abs((old.mouthAreaM2 || 0) - mouthAreaM2) : 0;
     if (old && Math.abs(old.volumeL - volumeL) < 1e-4 && Math.abs(old.heightM - heightM) < 1e-4
       && Math.abs(old.zBottom - box.min.y) < 1e-4 && old.sealed === sealed && old.mouthDir === mouthDir
+      && !!old.underwater === underwater
       && mouthDiff < 1e-5) {
       old.setTemperature(item.temperatureK != null ? item.temperatureK : T_AMBIENT);
       return old;
@@ -2498,7 +2678,8 @@ export class LabScene {
     const comp = this.gasNetwork.addCompartment({
       id: item.id, kind: CONTAINERS.has(item.name) ? 'vessel' : item.name,
       volumeL, heightM, zBottom: box.min.y, layers, T: item.temperatureK != null ? item.temperatureK : T_AMBIENT,
-      sealed, mouthDir, air: !preserved, mouthAreaM2: mouthAreaM2 > 0 ? mouthAreaM2 : undefined,
+      sealed, mouthDir, air: !preserved && !underwater, underwater,
+      mouthAreaM2: mouthAreaM2 > 0 ? mouthAreaM2 : undefined,
     });
     if (preserved) {
       // 旧气体按各组分总量重新分布到新单元（体积变化只改压强，不改物质的量）
@@ -2573,7 +2754,14 @@ export class LabScene {
               : 'tubeIn';
         const hp = this.portsOf(host).find((p) => p.type === wantH) || this.portsOf(host)[0];
         const ip = this.portsOf(item).find((p) => p.type === wantI) || this.portsOf(item)[0];
-        connect(host, item, hp ? hp.pos.y : host.object.position.y,
+        // 导气管伸进容器的那一端：气路接到容器封闭端（瓶底 / 倒置瓶顶），不能接在瓶口高度 ——
+        // 接到瓶口单元的话，进来的气体会立刻被当成「瓶口超压」排到空气里，永远收集不到
+        let hz = hp ? hp.pos.y : host.object.position.y;
+        if (CONTAINERS.has(host.name) && item.name === 'delivery_tube') {
+          const hb = this._itemBox(host.object);
+          if (hb) hz = (host.pose && host.pose.pitch >= 165) ? hb.max.y : hb.min.y;
+        }
+        connect(host, item, hz,
           ip ? ip.pos.y : item.object.position.y, 1.4);
       }
     }
@@ -2591,8 +2779,14 @@ export class LabScene {
       for (let j = i + 1; j < ports.length; j++) {
         for (const pa of ports[i].ports) {
           for (const pb of ports[j].ports) {
-            const d = pa.pos.distanceTo(pb.pos);
-            if (d > 0.035) continue;
+            let d = pa.pos.distanceTo(pb.pos);
+            const A0 = ports[i].item, B0 = ports[j].item;
+            // 导气管口正对容器口上方（水平偏差 < 1.2 cm、垂直 ≤ 30 cm）也算插入：铁架台夹着的试管位置高，
+            // 导气管够不到桌面上的集气瓶 —— 视为管子向下延长伸进瓶里（排空气法导管要伸到瓶底）
+            const aboveMouth = Math.hypot(pa.pos.x - pb.pos.x, pa.pos.z - pb.pos.z) < 0.012 && Math.abs(pa.pos.y - pb.pos.y) < 0.3
+              && ((CONTAINER_PLUGS.has(A0.name) && pb.type === 'mouth') || (CONTAINER_PLUGS.has(B0.name) && pa.type === 'mouth'));
+            if (d > 0.035 && !aboveMouth) continue;
+            d = Math.min(d, 0.03);
             const A = ports[i].item, B = ports[j].item;
             if (A.name === 'rubber_stopper' || B.name === 'rubber_stopper') continue; // 实心塞不导气
             // 软管不能凭空插进容器口，只有导气管 / 带孔塞 / 阀门 / 容器叠放能形成开口物理连通
@@ -2642,20 +2836,79 @@ export class LabScene {
     this.recomputeGasTopology();
   }
 
+  /**
+   * 容器是否接着导气管路（沿气网边能到达其它有容积的气腔 / 敞口容器）。
+   * 接着导管的发生装置，产出的气体沿管流走，不该按「密闭受热膨胀」顶飞橡胶塞。
+   */
+  _hasGasOutlet(item) {
+    const net = this.gasNetwork;
+    const seen = new Set([item.id]);
+    const queue = [item.id];
+    while (queue.length) {
+      const id = queue.shift();
+      for (const e of net.edges) {
+        let nxt = null;
+        if (e.aComp === id) nxt = e.bComp;
+        else if (e.bComp === id) nxt = e.aComp;
+        if (nxt == null || seen.has(nxt)) continue;
+        const c = net.get(nxt);
+        if (!c) continue;
+        if (!c.sealed || c.volumeL >= 0.05) return true;
+        seen.add(nxt);
+        queue.push(nxt);
+      }
+    }
+    return false;
+  }
+
   /** 反应产气：按真实摩尔数注入物理气体网络，由压强/浮力/重力流自行迁移 */
   _routeGasMol(source, formula, mol) {
     if (!source || !formula || !(mol > 0)) return false;
-    const box = this._containerBox(source);
-    const injectZ = box ? box.min.y + (box.max.y - box.min.y) * 0.12 : 0.9;
-    // 每次注入不超过一个物理份，避免局部虚假高压
-    let left = Number(mol);
-    let ok = false;
-    for (let i = 0; i < 200 && left > 1e-9; i++) {
-      const amount = Math.min(GAS_UNIT_MOL, left);
-      if (this.gasNetwork.inject(source.id, formula, amount, injectZ)) ok = true;
-      left -= amount;
+    // 快反应一帧就能算出全部产气；一次全塞进小瓶会得到几倍大气压的虚假高压。
+    // 先记入待释放量，由 _releasePendingGas 按产气速率逐帧注入（模拟气体从溶液里陆续冒出）
+    const pend = source._pendingGas || (source._pendingGas = {});
+    pend[formula] = (pend[formula] || 0) + Number(mol);
+    this._releasePendingGas(source, 0);
+    return true;
+  }
+
+  /** 把待释放的反应产气按速率注入气腔（每帧调用） */
+  _releasePendingGas(item, dt) {
+    const pend = item && item._pendingGas;
+    if (!pend) return;
+    const comp = this.gasNetwork.get(item.id);
+    if (!comp) { item._pendingGas = null; return; }
+    const box = this._containerBox(item);
+    // 气体是从液体里冒出的气泡在液面处释放的：注入到液面上方，而不是瓶底 ——
+    // 注到瓶底的重气（CO₂）会被重力分层一直压在底层，瓶口接着导管却只抽得到上层的空气
+    let injectZ = 0.9;
+    if (box) {
+      const h = box.max.y - box.min.y;
+      const S = item._liqState;
+      const lvl = S && S.has ? Math.max(0, Math.min(0.95, S.level)) : 0;
+      injectZ = box.min.y + h * Math.min(0.95, lvl + 0.08);
     }
-    return ok;
+    for (const formula in pend) {
+      let left = pend[formula];
+      if (!(left > 1e-9)) { delete pend[formula]; continue; }
+      // 首帧先放一份让冒泡/导气立刻可见；之后按 GAS_GEN_RATE 逐帧释放。
+      // 小试管的气腔只有 ~30 mL：固定速率一帧就能灌进 1.5 atm，导管来不及导走就把塞子顶飞 ——
+      // 产气速率按气腔容积缩放（< 100 mL 的容器线性降低）
+      const rate = GAS_GEN_RATE * Math.max(0.15, Math.min(1, comp.volumeL / 0.1));
+      let budget = Math.min(left, dt > 0 ? rate * dt : GAS_UNIT_MOL);
+      let ok = false;
+      while (budget > 1e-9) {
+        const amount = Math.min(GAS_UNIT_MOL, budget);
+        if (!this.gasNetwork.inject(item.id, formula, amount, injectZ)) break;
+        ok = true;
+        budget -= amount;
+        left -= amount;
+      }
+      pend[formula] = left;
+      if (ok) { item._lastGasT = (item._lastGasT || 0) + 1; item._mixT = 1.5; }
+      if (left <= 1e-9) delete pend[formula];
+    }
+    if (!Object.keys(pend).length) item._pendingGas = null;
   }
 
   /** 反应消耗气相反应物：从物理气腔抽取真实摩尔数并重新投影回 contents */
@@ -2689,13 +2942,94 @@ export class LabScene {
 
   /** 阀门开度 0..1 */
   setValveFlow(item, flow) {
-    if (!item || item.name !== 'gas_valve') return false;
+    if (!item) return false;
+    // 带活塞的液体仪器（分液漏斗 / 滴定管 / 移液管）：阀门控制液体向下排放，见 _updateDispense
+    if (LIQUID_DISPENSERS.has(item.name)) {
+      const v = Math.max(0, Math.min(1, Number(flow) || 0));
+      item.valveFlow = v;
+      item.valveOpen = v > 0;
+      return true;
+    }
+    if (item.name !== 'gas_valve') return false;
     const v = Math.max(0, Math.min(1, Number(flow) || 0));
     item.valveFlow = v;
     item.valveOpen = v > 0;
     this._syncValveVisual(item);
     this._syncValveEdges(item);
     return true;
+  }
+
+  /**
+   * 液体仪器活塞排放：分液漏斗 / 滴定管 / 移液管在阀门打开时，把液体按流量转移到正下方的接收容器。
+   * 分液漏斗按「互不相溶分层」规则先放下层、后放上层（用 contents 顺序近似：后加入的在下层视为重相）。
+   * 滴定管 / 移液管按比例放出（逐滴）。无接收容器时排到桌面（丢弃）。
+   */
+  _updateDispense(item, dt) {
+    if (!LIQUID_DISPENSERS.has(item.name)) return;
+    if (!(item.valveOpen && (Number(item.valveFlow) || 0) > 0)) return;
+    const liquids = (item.contents || []).filter((c) => c.kind === 'liquid' && Number(c.mass) > 1e-4);
+    if (!liquids.length) return;
+    const S = item._liqState;
+    if (S && S.level <= 0.002) { item.valveOpen = false; item.valveFlow = 0; return; }
+    // 找正下方的接收容器
+    const box = this._containerBox(item);
+    if (!box) return;
+    const cx = (box.min.x + box.max.x) * 0.5, cz = (box.min.z + box.max.z) * 0.5;
+    let recv = null, bestY = -Infinity;
+    for (const p of this.placed) {
+      if (p === item || !CONTAINERS.has(p.name) || !p._liqState && p.name !== 'beaker_100' && p.name !== 'beaker_250' && p.name !== 'beaker_500' && p.name !== 'flask_conical' && p.name !== 'evaporating_dish' && p.name !== 'test_tube') continue;
+      if (p.name === 'gas_bag' || p.name === 'burette' || p.name === 'pipette' || p.name === 'separatory_funnel') continue;
+      const pb = this._containerBox(p);
+      if (!pb) continue;
+      const px = (pb.min.x + pb.max.x) * 0.5, pz = (pb.min.z + pb.max.z) * 0.5;
+      if (Math.hypot(px - cx, pz - cz) > Math.max(0.06, (box.max.x - box.min.x) * 0.6)) continue;
+      if (pb.max.y > box.min.y + 0.02) continue;   // 必须在出口下方
+      if (box.min.y - pb.max.y > 0.35) continue;     // 太远接不到
+      if (pb.max.y > bestY) { bestY = pb.max.y; recv = p; }
+    }
+    const total = liquids.reduce((s, c) => s + c.mass, 0);
+    // 流量：满开约 6 g/s（滴定管 2 g/s），乘阀门开度
+    const rate = (item.name === 'separatory_funnel' ? 6 : 2) * (Number(item.valveFlow) || 0);
+    let take = Math.min(total, rate * dt);
+    if (recv) {
+      // 接收容器容量上限：最多放到容量
+      const cap = this._liquidCapacityL(recv);
+      const cur = (recv.contents || []).filter((c) => c.kind === 'liquid').reduce((s, c) => s + c.mass, 0);
+      take = Math.min(take, Math.max(0, cap * 1000 - cur));
+    }
+    if (take <= 1e-6) return;
+    let moved = 0;
+    if (item.name === 'separatory_funnel') {
+      // 先放下层（按加入顺序倒序：后加的视为重相在下）
+      const order = liquids.slice().reverse();
+      for (const c of order) {
+        const d = Math.min(c.mass, take - moved);
+        if (d <= 0) break;
+        c.mass -= d; c.mol = c.mw ? c.mass / c.mw : null;
+        if (recv) this.contentsAdd(recv, { ...c, mass: undefined }, d);
+        moved += d;
+      }
+    } else {
+      // 滴定管 / 移液管：按比例放出
+      for (const c of liquids) {
+        const d = Math.min(c.mass, take * (c.mass / total));
+        if (d <= 0) continue;
+        c.mass -= d; c.mol = c.mw ? c.mass / c.mw : null;
+        if (recv) this.contentsAdd(recv, { ...c, mass: undefined }, d);
+        moved += d;
+      }
+    }
+    item.contents = item.contents.filter((c) => c.kind !== 'liquid' || c.mass > 1e-4);
+    if (S) S.levelTarget = Math.max(0, S.levelTarget * (1 - moved / Math.max(total, 1e-6)));
+    this._syncContents(item);
+    this._dispenseToastT = Math.max(0, (this._dispenseToastT || 0) - dt);
+    if (recv && moved > 0) {
+      try { this.autoReact(recv); } catch (e) { /* 判定异常忽略 */ }
+      if (this._dispenseToastT <= 0 && this.onToast) {
+        this._dispenseToastT = 1.2;
+        this.onToast((LABELS_HINT.get(item.name) || item.name) + ' 放出液体 → ' + (LABELS_HINT.get(recv.name) || recv.name));
+      }
+    }
   }
 
   _syncValveEdges(item) {
@@ -2842,53 +3176,76 @@ export class LabScene {
 
   /** 按世界水平面斜切液柱侧壁与液面（局部空间：容器旋转后液面仍保持世界水平） */
   _writeLiquidGeometry(L, hc, nLocal, phase, amp) {
-    const seg = L.seg, r = L.radius, bot = L.bottom + 0.001;
-    const topMax = L.bottom + L.height * 0.98;
-    const center = Math.max(bot, Math.min(topMax, hc));
-    const ny = Math.max(0.08, nLocal.y);
-    const bp = L.body.geometry.attributes.position.array;
-    const sp = L.surf.geometry.attributes.position.array;
-    // 异形容器（锥形瓶/容量瓶/圆底烧瓶/分液漏斗…）：按侧壁轮廓取每个高度处的半径，液柱贴内壁不穿模
-    const prof = L.profile || null;
-    const capR = L.maxR || r * 1.25;
-    const radAt = (y) => {
-      if (!prof) return r;
-      const v = this._profileRadius(prof, y);
-      if (!(v > 0)) return r;
-      return Math.max(0.002, Math.min(capR, v));
-    };
-    const ys = new Array(seg + 1);
-    const cs = new Array(seg + 1), sn = new Array(seg + 1), rt = new Array(seg + 1);
-    const rb = radAt(bot);
-    const rC = prof ? radAt(center) : r;
-    for (let i = 0; i <= seg; i++) {
-      const a = (i / seg) * Math.PI * 2;
-      cs[i] = Math.cos(a); sn[i] = Math.sin(a);
-      const rim = center - (nLocal.x * cs[i] + nLocal.z * sn[i]) * rC / ny;
-      ys[i] = Math.max(bot, Math.min(topMax, rim + Math.sin(phase + a * 2) * amp));
-      rt[i] = radAt(ys[i]);
+      const seg = L.seg, r = L.radius, bot = L.bottom + 0.001;
+      const topMax = L.bottom + L.height * 0.98;
+      const center = Math.max(bot, Math.min(topMax, hc));
+      const ny = Math.max(0.08, nLocal.y);
+      const bp = L.body.geometry.attributes.position.array;
+      const sp = L.surf.geometry.attributes.position.array;
+      // 异形容器（锥形瓶/容量瓶/圆底烧瓶/分液漏斗…）：按侧壁轮廓取每个高度的半径，液柱贴内壁不穿模
+      const prof = L.profile || null;
+      const capR = L.maxR || r * 1.25;
+      const radAt = (y) => {
+        if (!prof) return r;
+        const v = this._profileRadius(prof, y);
+        if (!(v > 0)) return r;
+        return Math.max(0.002, Math.min(capR, v));
+      };
+      const NL = L.layers || 1;
+      const cs = new Array(seg + 1), sn = new Array(seg + 1);
+      for (let i = 0; i <= seg; i++) {
+        const a = (i / seg) * Math.PI * 2;
+        cs[i] = Math.cos(a); sn[i] = Math.sin(a);
+      }
+      // 各层高度（从底到液面），底部密一些（圆底烧瓶的球面需要更多层）
+      const layerY = new Array(NL), layerR = new Array(NL);
+      const rC = radAt(center);
+      for (let j = 0; j < NL; j++) {
+        const tt = Math.pow(j / NL, 0.8);
+        const y = bot + (center - bot) * tt;
+        layerY[j] = y;
+        layerR[j] = radAt(y);
+      }
+      // 液面环：逐顶点起伏（倾斜法线 + 波纹）
+      const topY = new Array(seg + 1), topR = new Array(seg + 1);
+      for (let i = 0; i <= seg; i++) {
+        const rim = center - (nLocal.x * cs[i] + nLocal.z * sn[i]) * rC / ny;
+        const y = Math.max(bot, Math.min(topMax, rim + Math.sin(phase + (i / seg) * Math.PI * 4) * amp));
+        topY[i] = y; topR[i] = radAt(y);
+      }
+      // 侧壁：每相邻两层之间一个三角带（最后一层接到液面环）
+      let b = 0;
+      for (let j = 0; j < NL; j++) {
+        const y0 = layerY[j], r0 = layerR[j];
+        const last = j === NL - 1;
+        const y1 = last ? 0 : layerY[j + 1];
+        const r1 = last ? 0 : layerR[j + 1];
+        for (let i = 0; i < seg; i++) {
+          const ya = last ? topY[i] : y1, yb = last ? topY[i + 1] : y1;
+          const ra = last ? topR[i] : r1, rb = last ? topR[i + 1] : r1;
+          const x0b = r0 * cs[i], z0b = r0 * sn[i], x1b = r0 * cs[i + 1], z1b = r0 * sn[i + 1];
+          const x0t = ra * cs[i], z0t = ra * sn[i];
+          const x1t = rb * cs[i + 1], z1t = rb * sn[i + 1];
+          bp[b++] = x0b; bp[b++] = y0; bp[b++] = z0b;
+          bp[b++] = x1b; bp[b++] = y0; bp[b++] = z1b;
+          bp[b++] = x1t; bp[b++] = yb; bp[b++] = z1t;
+          bp[b++] = x0b; bp[b++] = y0; bp[b++] = z0b;
+          bp[b++] = x1t; bp[b++] = yb; bp[b++] = z1t;
+          bp[b++] = x0t; bp[b++] = ya; bp[b++] = z0t;
+        }
+      }
+      for (; b < bp.length; b += 3) { bp[b] = 0; bp[b + 1] = bot; bp[b + 2] = 0; }
+      for (let i = 0; i < seg; i++) {
+        const s0 = i * 9;
+        sp[s0 + 0] = 0; sp[s0 + 1] = center + Math.sin(phase * 1.3) * amp * 0.35; sp[s0 + 2] = 0;
+        sp[s0 + 3] = topR[i + 1] * cs[i + 1]; sp[s0 + 4] = topY[i + 1]; sp[s0 + 5] = topR[i + 1] * sn[i + 1];
+        sp[s0 + 6] = topR[i] * cs[i]; sp[s0 + 7] = topY[i]; sp[s0 + 8] = topR[i] * sn[i];
+      }
+      L.body.geometry.attributes.position.needsUpdate = true;
+      L.surf.geometry.attributes.position.needsUpdate = true;
+      L.body.geometry.computeVertexNormals();
+      L.surf.geometry.computeVertexNormals();
     }
-    for (let i = 0; i < seg; i++) {
-      const b0 = i * 18;
-      const x0b = rb * cs[i], z0b = rb * sn[i], x1b = rb * cs[i + 1], z1b = rb * sn[i + 1];
-      const x0t = rt[i] * cs[i], z0t = rt[i] * sn[i];
-      const x1t = rt[i + 1] * cs[i + 1], z1t = rt[i + 1] * sn[i + 1];
-      bp[b0 + 0] = x0b; bp[b0 + 1] = bot; bp[b0 + 2] = z0b;
-      bp[b0 + 3] = x1b; bp[b0 + 4] = bot; bp[b0 + 5] = z1b;
-      bp[b0 + 6] = x1t; bp[b0 + 7] = ys[i + 1]; bp[b0 + 8] = z1t;
-      bp[b0 + 9] = x0b; bp[b0 + 10] = bot; bp[b0 + 11] = z0b;
-      bp[b0 + 12] = x1t; bp[b0 + 13] = ys[i + 1]; bp[b0 + 14] = z1t;
-      bp[b0 + 15] = x0t; bp[b0 + 16] = ys[i]; bp[b0 + 17] = z0t;
-      const s0 = i * 9;
-      sp[s0 + 0] = 0; sp[s0 + 1] = center + Math.sin(phase * 1.3) * amp * 0.35; sp[s0 + 2] = 0;
-      sp[s0 + 3] = x1t; sp[s0 + 4] = ys[i + 1]; sp[s0 + 5] = z1t;
-      sp[s0 + 6] = x0t; sp[s0 + 7] = ys[i]; sp[s0 + 8] = z0t;
-    }
-    L.body.geometry.attributes.position.needsUpdate = true;
-    L.surf.geometry.attributes.position.needsUpdate = true;
-    L.body.geometry.computeVertexNormals();
-    L.surf.geometry.computeVertexNormals();
-  }
 
   /** 每帧液体模拟：PBF 粒子流体求解物理，粒子场拟合连续液面网格（不画颗粒球） */
   _updateLiquid(item, dt) {
@@ -3115,10 +3472,13 @@ export class LabScene {
         color: new THREE.Color(S.rgb[0], S.rgb[1], S.rgb[2]), transparent: true, opacity: liqOpacity,
         roughness: 0.15, metalness: 0.0, depthWrite: false, side: THREE.DoubleSide,
       });
-      const bodyGeo = new THREE.BufferGeometry();
-      bodyGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(seg * 6 * 3), 3));
-      const surfGeo = new THREE.BufferGeometry();
-      surfGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(seg * 3 * 3), 3));
+        // 多层环几何：按容器轮廓分 LAYERS 层，每层半径由 _shapeProfile 决定，
+        // 锥形瓶 / 圆底烧瓶 / 分液漏斗等变截面容器里的液体才能贴着内壁，不再是穿模的圆柱。
+        const LAYERS = 10;
+        const bodyGeo = new THREE.BufferGeometry();
+        bodyGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(seg * LAYERS * 6 * 3), 3));
+        const surfGeo = new THREE.BufferGeometry();
+        surfGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(seg * 3 * 3), 3));
       const body = new THREE.Mesh(bodyGeo, mat);
       body.renderOrder = 12;
       body.castShadow = false;
@@ -3143,10 +3503,10 @@ export class LabScene {
       men.visible = false;
       g.add(men);
       item._meniscus = men;
-      item._liquid = {
-        body, surf, mat, bottom, height, radius: pr, seg,
-        profile: this._shapeProfile(item), maxR: Math.max(0.004, radius * 0.95),
-      };
+        item._liquid = {
+          body, surf, mat, bottom, height, radius: pr, seg, layers: LAYERS,
+          profile: this._shapeProfile(item), maxR: Math.max(0.004, radius * 0.95),
+        };
 
       // PBF 求解器只算物理（重力/压力/黏性/溢出），视觉由粒子场拟合连续液面网格，不渲染颗粒球
       const volL = this._containerVolumeL(Math.max(0.004, pr), Math.max(0.004, height));
@@ -3576,11 +3936,16 @@ export class LabScene {
     if (item._fluid) {
       item._fluid.viscosity = liquidViscosityAt(item.contents.filter((c) => c.kind === 'liquid'), item.temperatureK);
     }
+    this._releasePendingGas(item, dt);
     const comp = this.gasNetwork.get(item.id);
     if (comp) {
       comp.setTemperature(item.temperatureK);
-      // 受热膨胀：封闭容器 P=nRT/V 随温度上升，超过阈值把橡胶塞顶飞（压强按真实摩尔数与温度算）
-      if (comp.sealed && comp.pressure() > STOPPER_POP_ATM) {
+      // 冒泡 / 正在产气的容器：气相被气泡搅动，气网按混合处理（不做浮力分层）
+      item._mixT = Math.max(0, (item._mixT || 0) - dt);
+      comp.mixing = item._mixT > 0 || !!item._bubbles || !!(item.reaction && item.reaction.gases && item.reaction.gases.length && item.reaction.progress < 1);
+      // 受热膨胀：封闭容器 P=nRT/V 随温度上升，超过阈值把橡胶塞顶飞（压强按真实摩尔数与温度算）。
+      // 接着导管 / 其它容器时不顶塞：气体有去处，会沿管路流走（发生装置的正常工作方式）
+      if (comp.sealed && comp.pressure() > STOPPER_POP_ATM && !this._hasGasOutlet(item)) {
         const stoppers = this.placed.filter((p) => p.assembled && p.assembled.hostId === item.id && p.assembled.role === 'stopper');
         if (stoppers.length) this._popStopper(item, comp, stoppers, comp.pressure());
       }
@@ -3963,6 +4328,45 @@ export class LabScene {
       if (m.assembled.role === 'onTop' && this.matchGapOf(m) <= MATCH_IGNITE_MAX_GAP + 1e-6) {
         this.igniteContainer(host, { source: 'matchMouth' });
       }
+    }
+  }
+
+  /**
+   * 燃烧匙 / 铂丝伸进盛气体的容器：把「匙内固体 + 瓶内气体」合在一起判定反应（铁丝 / 木炭 / 红磷在氧气中燃烧）。
+   * 可燃固体需要先引燃：燃烧匙在酒精灯火苗上方被加热过（above_flame 且被加热）视为已引燃，离开火焰后 30 s 内有效。
+   * 反应现象与产物落在容器上（气体、火星、白烟都在瓶内出现）。
+   */
+  _scanSpoonInGas() {
+    for (const spoon of this.placed) {
+      if (spoon.name !== 'combustion_spoon') continue;
+      if (this.isHeated(spoon)) spoon._ignitedUntil = this._simT + 30;
+      if (!(this._simT < (spoon._ignitedUntil || -1))) continue;
+      const asm = spoon.assembled;
+      if (!asm || asm.role !== 'inside') continue;
+      const host = this.placed.find((p) => p.id === asm.hostId);
+      if (!host || !CONTAINERS.has(host.name) || host.reaction) continue;
+      const solids = (Array.isArray(spoon.contents) ? spoon.contents : []).filter((c) => c && c.kind === 'solid' && c.mass > 1e-6).map((c) => c.formula);
+      const gases = (Array.isArray(host.contents) ? host.contents : []).filter((c) => c && c.kind === 'gas' && c.mass > 1e-6).map((c) => c.formula);
+      if (!solids.length || !gases.length) continue;
+      const sig = solids.join('+') + '|' + gases.join('+');
+      if (host._spoonSig === sig) continue;
+      host._spoonSig = sig;
+      const comp = this.gasNetwork.get(host.id);
+      const gasMol = comp ? comp.composition() : null;
+      const gasNames = gasMol ? Object.keys(gasMol).filter((k) => gasMol[k] > 1e-6) : [];
+      const formulas = solids.concat(gases, gasNames);
+      let hit = null;
+      try { hit = predictReaction(formulas, { T: Number(host.temperatureK) || T_AMBIENT, forceFast: true, heat: true, ignited: true, catalysts: formulas }); }
+      catch (e) { console.warn('[LabScene] 燃烧匙判定失败:', e); }
+      if (!hit || !hit.result || !hit.result.ok) continue;
+      const v = hit.result.verdict;
+      if (v !== 'feasible' && v !== 'equilibrium') continue;
+      // 把匙内的固体转移进容器内容物，反应计量与产物才落在瓶里
+      const moved = (spoon.contents || []).filter((c) => c && c.kind === 'solid');
+      for (const c of moved) host.contents.push(c);
+      spoon.contents = (spoon.contents || []).filter((c) => !(c && c.kind === 'solid'));
+      spoon._ignitedUntil = -1;
+      this.startReaction(host, hit);
     }
   }
 
@@ -4577,7 +4981,12 @@ export class LabScene {
     if (!f) return false;
     try {
       const app = describeAppearance(f);
-      return app.soluble === true;
+      if (app.soluble === true) return true;
+      if (app.soluble === false) return false;
+      // 外观表把可溶盐按「溶液」登记（kind=liquid、soluble=null）：固体药品是它的晶体形态，
+      // 有液体时同样随滤液通过。只有外观表明确判不溶的才留滤纸。
+      if (app.known && app.kind === 'liquid') return true;
+      return false;
     } catch (e) { return false; }
   }
 
@@ -5082,7 +5491,7 @@ export class LabScene {
    * 空手按 F「组装」：把准星指的仪器和附近散落的兼容仪器按 ASSEMBLY 规则就近装起来
    * （自己装到附近 host 上；附近散件吸到自己身上；再往下一层同理）。返回描述数组。
    */
-  assembleNearby(item) {
+  assembleNearby(item, depth = 0) {
     if (!item || this.placed.indexOf(item) < 0) return [];
     const out = [];
     const labelOf = (n) => {
@@ -5102,8 +5511,16 @@ export class LabScene {
       if (!kids) return;
       for (const { child: cname, role } of kids) {
         for (const p of this.placed.slice()) {
-          if (p === host || p.name !== cname || p.assembled) continue;
-          if (Math.hypot(p.x - host.x, p.z - host.z) > ASSEMBLE_RANGE) continue;
+          if (p === host || p.name !== cname) continue;
+          // 已搭在容器口上的导气管，软管装好后要改插到软管末端（hose_end）——
+          // 否则玩家先放第二根导管再套软管时，导管永远不会接到软管上
+          const reaim = role === 'hose_end' && p.assembled && p.assembled.role === 'onTop';
+          if (p.assembled && !reaim) continue;
+          // 橡胶软管是软的、可以任意长：软管已套住一端后，另一端去吸附桌上任意位置的第二根导气管（不受 0.3 m 装配半径限制），
+          // 否则玩家把第二根管子放在水槽旁边（离软管远一点）就永远接不上
+          const reach = host.name === 'rubber_hose' && cname === 'delivery_tube' && role === 'hose_end' ? 1.5 : (reaim ? 0.5 : ASSEMBLE_RANGE);
+          const hx = host.object ? host.object.position.x : host.x, hz = host.object ? host.object.position.z : host.z;
+          if (Math.hypot(p.x - hx, p.z - hz) > reach) continue;
           if (attach(host, p, role)) pullKids(p, depth + 1);
         }
       }
@@ -5116,7 +5533,15 @@ export class LabScene {
           for (const hname of rule.hosts) {
             for (const p of this.placed) {
               if (p === item || p.name !== hname) continue;
-              const d = Math.hypot(p.x - item.x, p.z - item.z);
+              if (rule.invertedOnly && !item.inverted) continue;
+              // 已经挂在自己身上的子件不能再当自己的 host（软管套住某根导气管后，那根管子又把软管当 host → 互相成环，另一端永远接不上）
+              if (p.assembled && p.assembled.hostId === item.id) continue;
+              // 软管优先套在「已经插在胶塞上」的导气管出气口：另一端留给散放的第二根管子（hose_end），
+              // 否则软管先套住散管、散管又把软管当 host，发生装置那一侧就断开了
+              // 距离按真实摆放位置算：被夹持 / 插在塞子上的器件 item.x 可能还是放桌面时的旧值
+              const px = p.object ? p.object.position.x : p.x, pz = p.object ? p.object.position.z : p.z;
+              const ix = item.object ? item.object.position.x : item.x, iz = item.object ? item.object.position.z : item.z;
+              const d = Math.hypot(px - ix, pz - iz) - (item.name === 'rubber_hose' && p.assembled ? 0.05 : 0);
               if (d > ASSEMBLE_RANGE || d >= bestD) continue;
               best = p; bestD = d;
             }
@@ -5129,6 +5554,11 @@ export class LabScene {
     if (item.assembled) {
       const host = this.placed.find((p) => p.id === item.assembled.hostId);
       if (host) pullKids(host, 0);
+      // 导气管先插到软管末端（hose_end）时，软管另一端还没套住别的导气管：让软管自己也去做一次规则组装，
+      // 把附近的散管吸到另一端 —— 否则玩家后放的那根管子永远接不上，气路断在软管这一节
+      if (depth < 2 && item.assembled.role === 'hose_end' && host && host.name === 'rubber_hose' && !host.assembled) {
+        out.push(...this.assembleNearby(host, depth + 1));
+      }
     }
     this.recomputeGasTopology();
     return out;
@@ -5651,12 +6081,21 @@ export class LabScene {
   /** 扫描「气液接触」：容器内有液体且气腔里有富集气体（如 CO2 通入石灰水/NaOH 溶液）时自动触发反应 */
   _scanGasLiquidReactions() {
     for (const item of this.placed) {
-      if (item.reaction) continue;
       const cs = item.contents;
       if (!Array.isArray(cs) || !cs.length) continue;
       if (!cs.some((c) => c && c.kind === 'liquid') || !cs.some((c) => c && c.kind === 'gas')) continue;
       const sig = this._gasSigOf(item);
-      if (!sig || item._gasDoneSig === sig) continue;
+      if (!sig) continue;
+      // 正在进行的气液反应已到平衡 / 近乎完成，又通入了新的气体：先收尾旧反应（换成最终内容物），
+      // 再让新气体触发新一轮 —— 否则反应永远卡在「进行中」，后续通入的 CO₂ 一点也不被吸收
+      if (item.reaction) {
+        const r = item.reaction;
+        const stalled = r.progress > 0.99 && sig !== item._gasReactSig;
+        if (!stalled) continue;
+        this._finishReaction(item);
+      }
+      if (item._gasDoneSig === sig) continue;
+      item._gasReactSig = sig;
       let rx = null;
       try { rx = this.autoReact(item); } catch (e) { console.warn('[LabScene] 气液反应判定失败:', e); }
       if (!rx) item._gasDoneSig = sig;
@@ -6129,13 +6568,16 @@ export class LabScene {
       this._scanHeatedReactions();
       this._scanGasLiquidReactions();
       this._scanMatchIgnition();
+      this._scanSpoonInGas();
       this._scanFlameTests();
     }
-    for (const item of this.placed) {
-      if (item.reaction) this._updateReaction(item, dt);
-      this._updateSpill(item, dt);
-      this._updateLiquid(item, dt);
-      this._updateGrains(item, dt);
+      this._updateDisplacement();
+      for (const item of this.placed) {
+        if (item.reaction) this._updateReaction(item, dt);
+        this._updateSpill(item, dt);
+        this._updateLiquid(item, dt);
+        this._updateDispense(item, dt);
+        this._updateGrains(item, dt);
       const bg = item._bubbles;
       if (!bg) continue;
       const ud = bg.userData;

@@ -23,6 +23,8 @@ const P_ATM = 1;
 const GRAVITY_MIX_K = 0.38;   // 重力 current 混合系数
 const DIFFUSIVITY = 2.0e-5;   // 分子扩散 D（m²/s，常温气体典型值）
 const MAX_SUBSTEP = 0.02;     // 数值稳定上限（s）
+const TINY_VOL_L = 0.02;       // 小于此容积的气腔算「管路」（导管 / 软管 / 阀门）
+const TINY_PASSES = 8;         // 每个子步内，管路气腔间的边额外做几轮压差接力
 
 /** 1 atm 空气在温度 T 下的摩尔浓度（mol/L） */
 export function airMolesForVolumeL(volumeL, T = T_AMBIENT) {
@@ -140,7 +142,7 @@ export class GasCompartment {
   constructor({
     id, kind = 'vessel', volumeL = 0.3, heightM = 0.1, zBottom = 0,
     layers = 6, T = T_AMBIENT, sealed = false, mouthDir = 'up',
-    portZ = null, air = true, mouthAreaM2 = 0,
+    portZ = null, air = true, mouthAreaM2 = 0, underwater = false,
   }) {
     this.id = id;
     this.kind = kind;
@@ -149,6 +151,7 @@ export class GasCompartment {
     this.zBottom = zBottom;
     this.T = T;
     this.sealed = !!sealed;
+    this.underwater = !!underwater; // 瓶口被水封住（倒扣在水里的集气瓶）：不与空气做开放边界交换
     this.mouthDir = mouthDir;
     this.layers = Math.max(1, Math.min(12, layers | 0));
     this.cells = [];
@@ -393,6 +396,58 @@ export class GasNetwork {
   /** 单子步：垂向压强平衡 + 重力流 + 分子扩散 */
   _stepVertical(h) {
     for (const comp of this.comps.values()) {
+      // 0) 声速级压强平衡（整体）：同温等体积各层总压强应立即拉平（真实时标 ~ms）。
+      //    原来只在相邻两层间各搬「差值的一半」、每子步扫一遍，底层几倍大气压要十几个子步才摊开 ——
+      //    敞口容器下层长期超压、导管里的气体进不来，上层却已是 1 atm 在往里吸气
+      for (let pass = 0; pass < 12; pass++) {
+        let worst = 0;
+        for (let i = 0; i < comp.cells.length - 1; i++) {
+          const lo = comp.cells[i], hi = comp.cells[i + 1];
+          const Plo = lo.pressure(), Phi = hi.pressure();
+          const dP = Plo - Phi;
+          if (Math.abs(dP) < 1e-4) continue;
+          worst = Math.max(worst, Math.abs(dP) / Math.max(Plo, Phi));
+          const src = dP > 0 ? lo : hi, dst = dP > 0 ? hi : lo;
+          const nS = src.totalMol();
+          if (nS <= 1e-12) continue;
+          const pMid = (Plo + Phi) * 0.5;
+          const nSTarget = (pMid * src.volL) / (R_LATM * src.T);
+          const moveMol = Math.max(0, Math.min(nS, nS - nSTarget)) * 0.7;
+          if (moveMol <= 1e-12) continue;
+          // 排开的是最轻的组分（空气被顶到上层 / 瓶口），重气留在下层 —— 这才是「重气把空气挤出去」的置换。
+          // 按比例搬运动会把刚沉到底的 CO₂ 也一起搬到瓶口排掉，集气瓶永远收不满。
+          // 只在组分间摩尔质量差足够大（≥ 8，如 CO₂/H₂ 对空气）时才分层置换：N₂ 与 O₂ 只差 4，
+          // 真实气体里靠分子扩散完全混溶，若也按轻重分开，制氧气时 O₂ 会被压在瓶底出不来
+          let mwMin = Infinity, mwMax = -Infinity;
+          for (const k in src.n) {
+            if (!((src.n[k] || 0) > 1e-12)) continue;
+            const m = formulaMw(k) || 0;
+            if (m < mwMin) mwMin = m;
+            if (m > mwMax) mwMax = m;
+          }
+          if (!comp.mixing && mwMax - mwMin >= 8) {
+            let need = moveMol;
+            const order = Object.keys(src.n).sort((a, b) => (formulaMw(a) || 1) - (formulaMw(b) || 1));
+            for (const k of order) {
+              if (need <= 1e-15) break;
+              const take = Math.min(src.n[k] || 0, need);
+              if (take <= 0) continue;
+              src.n[k] -= take;
+              dst.n[k] = (dst.n[k] || 0) + take;
+              need -= take;
+            }
+            continue;
+          }
+          const frac = moveMol / nS;
+          for (const k in src.n) {
+            const d = (src.n[k] || 0) * frac;
+            if (!(d > 0)) continue;
+            src.n[k] -= d;
+            dst.n[k] = (dst.n[k] || 0) + d;
+          }
+        }
+        if (worst < 0.01) break;
+      }
       for (let i = 0; i < comp.cells.length - 1; i++) {
         const lo = comp.cells[i], hi = comp.cells[i + 1];
         const dz = Math.max(0.001, (hi.zLo + hi.zHi) * 0.5 - (lo.zLo + lo.zHi) * 0.5);
@@ -447,7 +502,21 @@ export class GasNetwork {
             for (const k in loSnap) hiN[k] = loSnap[k] * kHi;
           }
         }
+        const keys0 = new Set([...Object.keys(lo.n), ...Object.keys(hi.n)]);
         // 3) 组分浮力漂移：M_i 小于周围平均摩尔质量 → 相对空气上浮；大于则下沉。
+        //    正在冒泡的容器（comp.mixing）里气泡剧烈搅动气相，不存在稳定分层：跳过浮力漂移，只做加强的扩散
+        if (comp.mixing) {
+          const gMix = (this.diffusivity * 60 * A) / dz * 1000;
+          for (const k of keys0) {
+            const cLo = (lo.n[k] || 0) / lo.volL, cHi = (hi.n[k] || 0) / hi.volL;
+            const dmol = gMix * (cLo - cHi) * h;
+            if (Math.abs(dmol) < 1e-12) continue;
+            const move = Math.sign(dmol) * Math.min(Math.abs(dmol), Math.max(lo.n[k] || 0, hi.n[k] || 0) * 0.25);
+            lo.n[k] = (lo.n[k] || 0) - move;
+            hi.n[k] = (hi.n[k] || 0) + move;
+          }
+          continue;
+        }
         //    这是「轻气体上浮、重气体下沉」的微观机制，不依赖脚本判定收集法。
         const mAvg = Math.max(1, (mLo + mHi) * 0.5);
         const keys = new Set([...Object.keys(lo.n), ...Object.keys(hi.n)]);
@@ -497,10 +566,11 @@ export class GasNetwork {
   }
 
   /** 单子步：按组分分压差输运（互扩散），总净流量受总压差与流导约束 */
-  _stepEdges(h) {
+  _stepEdges(h, tinyOnly = false) {
     for (const e of this.edges) {
       const ca = this.comps.get(e.aComp), cb = this.comps.get(e.bComp);
       if (!ca || !cb) continue;
+      if (tinyOnly && !(ca.volumeL < TINY_VOL_L || cb.volumeL < TINY_VOL_L)) continue;
       let G = Number(e.conductance) || 0;
       if (e.valveOpen === false) G = 0;
       else G *= Math.max(0, Math.min(1, e.valveFlow == null ? 1 : e.valveFlow));
@@ -508,7 +578,10 @@ export class GasNetwork {
       const cellA = e.aCell || ca.portCell, cellB = e.bCell || cb.portCell;
       const dP = cellA.pressure() - cellB.pressure();
       if (Math.abs(dP) < 1e-7) continue;
-      const budget = Math.min(G * Math.abs(dP) * h, Math.max(cellA.volL, cellB.volL) * 0.6);
+      // 防过冲：一次搬运不能让较小气腔的压强变化超过压差的一半。导管 / 软管是 0.006~0.008 L 的微小气腔，
+      // 按容积 60% 搬运会一步把下游灌到十几倍大气压、下一步再倒灌回来 —— 气体在管子里来回振荡，净流量≈0
+      const budget = Math.min(G * Math.abs(dP) * h, Math.max(cellA.volL, cellB.volL) * 0.6,
+        (Math.abs(dP) / (1.1 * Math.max(1e-6, cellA.pressure(), cellB.pressure()))) * Math.min(cellA.volL, cellB.volL));
       if (!(budget > 1e-9)) continue;
 
       // 每个组分沿自身分压梯度流动：顶部富集的轻气被优先采进导管，而非被空气整体稀释拖走
@@ -544,6 +617,8 @@ export class GasNetwork {
     const airRho = airMolesForVolumeL(1, this.ambientT) * 28.97;
     for (const comp of this.comps.values()) {
       if (comp.sealed) continue;
+      // 倒扣在水里的集气瓶：瓶口被水封住，不与空气做开口交换（进气 / 排水由 LabScene 按体积排水）
+      if (comp.underwater) continue;
       const cell = comp.portCell;
       const P = cell.pressure();
       const dir = comp.mouthDir;
@@ -557,7 +632,7 @@ export class GasNetwork {
       else if (dir === 'side') drive = Math.abs(dRho);
       const hPort = Math.max(0.01, comp.heightM / comp.layers);
       const vg = drive > 0 ? Math.sqrt((G_ACCEL * drive / airRho) * hPort) : 0;
-      const qL = Math.min(comp.volumeL * 0.45, this.openK * A * vg * h * 1000);
+      const qL = Math.min(cell.volL * 0.45, comp.volumeL * 0.45, this.openK * A * vg * h * 1000);
       if (qL > 1e-9) {
         const out = cell.takeVolume(qL);
         for (const k in out) {
@@ -570,7 +645,10 @@ export class GasNetwork {
       }
       // 压强差引起的直接排气 / 吸气
       if (P > P_ATM * 1.001) {
-        const qP = Math.min(cell.volL * 0.3, 0.8 * A * (P - P_ATM) * h * 1000);
+        // 排气按开口面积 × 压差 × 声速量级流速（真实时标 ~ms）；以前系数太小，进气管一快瓶子就憋到超压。
+        // 最多只把瓶口单元排到 1 atm（按理想气体算出多余体积），不能超过单元自身容量 —— 否则会把瓶口单元抽成真空，
+        // 下一步压强平衡又从下层抽气（含刚沉底的 CO₂）来填补，气体被「泵」出瓶口
+        const qP = Math.min(cell.volL * (P - P_ATM) / P, 0.8 * A * (P - P_ATM) * h * 1000 * 60);
         if (qP > 1e-9) {
           const out = cell.takeVolume(qP);
           for (const k in out) this._recordFlow(comp.id, 'air', k, out[k], '瓶口压强排气');
@@ -582,6 +660,10 @@ export class GasNetwork {
           this._recordFlow('air', comp.id, 'N2', airMolesForVolumeL(qP, this.ambientT) * 0.7808, '空气吸入');
         }
       }
+      // 敞口容器：超压气体只能从瓶口（最上层）流出，下层重气靠 0) 的整体压强平衡把上层空气顶出去。
+      // 注意不能按各层比例「整体泄压」—— 那会把刚沉到底的 CO₂ 也直接排掉。
+      // 这里只保证最上层压强不超过大气压（否则外面的气体进不来）
+      { /* 占位：泄压逻辑见下方「瓶口压强排气」 */ }
     }
   }
 
@@ -594,6 +676,10 @@ export class GasNetwork {
     for (let i = 0; i < n; i++) {
       this._stepVertical(h);
       this._stepEdges(h);
+      // 导管 / 软管 / 阀门是 0.006~0.008 L 的微小气腔，串成管路时每个子步只能把气压「接力」一跳，
+      // 多跳的管路要很久才能建立稳定流动 —— 产气实验里气体几乎到不了收集容器。
+      // 微小气腔间的边多做几轮只按压差接力的子步（不涉及大容器，开销极小）
+      for (let k = 0; k < TINY_PASSES && this.edges.length; k++) this._stepEdges(h, true);
       this._stepOpenBoundary(h);
     }
     this.flushFlowLog();
