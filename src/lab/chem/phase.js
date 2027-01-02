@@ -327,6 +327,58 @@ export function stepDissolution(contents, dt, opts = {}) {
 }
 
 /**
+ * 结晶（溶液 → 固体）：溶液里溶质超过当前温度下的溶解度时析出晶体；水蒸干时全部析出。
+ * 溶解度随温度变化用简化 van't Hoff 修正（s(T) = s25 · exp(k·(1/298 − 1/T))），
+ * k 取自常见教材：KNO₃ 等溶解度随温度变化大的取大值，NaCl 几乎不变取 0。
+ * 与 stepDissolution 互为逆过程，两者用同一张溶解度表，达到平衡后不再来回搬。
+ * @returns {{ precipG: number, products: string[] }}
+ */
+export const SOLUBILITY_TEMP_K = Object.freeze({
+  KNO3: 3040, NH4NO3: 1700, NH4Cl: 1450, K2Cr2O7: 1900, K2CO3: 1500, NaNO3: 1500,
+  CuSO4: 1150, 'CuSO4·5H2O': 1150, KCl: 1300, MgSO4: 800, Na2SO4: 1100, 'C12H22O11': 1100,
+  KBr: 1000, KI: 600, NaCl: 160, AgNO3: 900, BaCl2: 600, CaCl2: 300,
+});
+// s(T) = s25 · exp(−k·(1/T − 1/298.15))。k 由教材溶解度表反推（KNO3：25℃ 31.6 → 100℃ 246 g/100 g 水，k ≈ 3040 K）
+export function solubilityAt(formula, T) {
+  const s25 = SOLUBILITY_G_PER_100G[formula];
+  if (s25 == null) return null;
+  const k = SOLUBILITY_TEMP_K[formula] != null ? SOLUBILITY_TEMP_K[formula] : 800;
+  return s25 * Math.exp(-k * (1 / Math.max(250, Math.min(400, T)) - 1 / 298.15));
+}
+export function stepCrystallization(contents, opts = {}) {
+  const res = { precipG: 0, products: [] };
+  if (!Array.isArray(contents) || !contents.length) return res;
+  const T = Number(opts.T) || T_AMBIENT;
+  const colorOf = typeof opts.colorOf === 'function' ? opts.colorOf : () => '#f0f0e8';
+  const mwOf = typeof opts.mwOf === 'function' ? opts.mwOf : () => 100;
+  const water = contents.filter((c) => c && c.kind === 'liquid' && (c.formula === 'H2O' || c.solvent === true));
+  const waterG = water.reduce((s, c) => s + (Number(c.mass) || 0), 0);
+  for (const c of contents) {
+    if (!c || c.kind !== 'liquid' || c.formula === 'H2O' || Number(c.mass) <= 1e-6) continue;
+    const f = String(c.formula || '');
+    const s = SOLUBILITY_G_PER_100G[f] != null ? solubilityAt(f, T) : null;
+    // 未收录溶解度的溶质：水干了也析出；有水时保持溶解（不擅自沉淀）
+    let capG = 0;
+    if (waterG > 1e-6) { if (s == null) continue; capG = s * waterG / 100; }
+    const over = Number(c.mass) - capG;
+    // 阈值 0.005 g：饱和边界上的浮点抖动不算过饱和，否则会在「恰好饱和」处反复析出 1e-6 g
+    if (over <= 0.005) continue;
+    c.mass = Number(c.mass) - over;
+    if (c.mass <= 1e-6) c.mass = 0;
+    const existing = contents.find((x) => x !== c && x.kind === 'solid' && x.formula === f);
+    if (existing) existing.mass = Number(existing.mass) + over;
+    else contents.push({ formula: f, kind: 'solid', phase: 'solid', mass: over, mw: mwOf(f), color: colorOf(f), name: f, crystal: true });
+    res.precipG += over;
+    if (res.products.indexOf(f) < 0) res.products.push(f);
+  }
+  for (let i = contents.length - 1; i >= 0; i--) {
+    const x = contents[i];
+    if (x && x.kind === 'liquid' && x.formula !== 'H2O' && !(Number(x.mass) > 1e-6)) contents.splice(i, 1);
+  }
+  return res;
+}
+
+/**
  * 给容器体系输入热量 Q（J），推进温度与相变。
  * 直接修改 item.temperatureK 与 item.contents；返回 { T, events, changed, Qused }。
  * events: [{ type:'melt'|'freeze'|'vaporize'|'condense'|'sublime'|'deposit', formula, name, mass, T }]
@@ -434,4 +486,5 @@ export default {
   phaseProps, contentPhase, specificHeat, heatCapacity, phaseName,
   transitionName, transitionsOf, stepThermal, coolingPower,
   SOLUBILITY_G_PER_100G, INSOLUBLE_SOLIDS, HEAT_OF_SOLUTION_KJ_MOL, stepDissolution,
+  SOLUBILITY_TEMP_K, solubilityAt, stepCrystallization,
 };

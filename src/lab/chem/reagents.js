@@ -32,6 +32,7 @@ export const REAGENTS = [
   // ===================== 碱 =====================
   R('naoh', '氢氧化钠溶液', 'NaOH', 'base', 'liquid', '#eef7ff', '无色强碱溶液，有滑腻感'),
   R('naoh_s', '氢氧化钠固体', 'NaOH', 'base', 'solid', '#f4f4f0', '白色固体，潮解，溶于水剧烈放热'),
+  R('kno3_s', '硝酸钾', 'KNO3', 'salt', 'solid', '#f4f4f0', '白色晶体，溶解度随温度变化很大（冷却结晶）'),
   R('koh', '氢氧化钾溶液', 'KOH', 'base', 'liquid', '#eef7ff', '无色强碱溶液'),
   R('caoh2', '澄清石灰水', 'Ca(OH)2', 'base', 'liquid', '#f2f7f7', '无色透明溶液（饱和石灰水）'),
   R('baoh2', '氢氧化钡溶液', 'Ba(OH)2', 'base', 'liquid', '#f2f7f7', '无色强碱溶液'),

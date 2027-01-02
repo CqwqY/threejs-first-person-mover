@@ -35,7 +35,7 @@ import { analyzeCombustion, combustionProducts } from './chem/combustion.js';
 import { analyze } from './chem/index.js';
 import {
   T_AMBIENT, specificHeat, heatCapacity, phaseName, stepThermal, coolingPower, contentPhase,
-  stepDissolution,
+  stepDissolution, stepCrystallization,
 } from './chem/phase.js';
 import { REAGENTS } from './chem/reagents.js';
 import { initKinetics, stepKinetics, estimateDuration } from './chem/kinetics.js';
@@ -786,6 +786,13 @@ function isColorlessLiquidContent(c) {
   try { return describeAppearance(c.formula).colorless === true; } catch (e) { return false; }
 }
 
+// 受热分解的起始温度（℃）：酒精灯 / 喷灯能达到的才写成可分解。未列出的按 110 ℃（略高于沸水，排除水溶液）。
+// 真实值：KMnO₄ ~200、Cu(OH)₂ ~80、NaHCO₄ 50+、CaCO₃ 825（酒精灯达不到 → 825）、CuSO₄·5H₂O 100+（失去结晶水）
+const DECOMP_T_C = Object.freeze({
+  KMnO4: 110, 'Cu(OH)2': 80, 'Cu2(OH)2CO3': 110, NaHCO3: 100, 'NH4HCO3': 36, 'CuSO4·5H2O': 100,
+  KClO3: 150, 'K2MnO4': 300, CaCO3: 825, MgCO3: 350, 'Na2CO3': 851, CuCO3: 200, 'Fe(OH)3': 120, 'Mg(OH)2': 200,
+  KNO3: 400, NaNO3: 380, 'Cu(NO3)2': 170, AgNO3: 210, NH4NO3: 210, NH4Cl: 200,
+});
 // 有色溶质的「染色力」：颜色权重不低于 溶剂质量 × 该值。真实稀溶液只要少量就有明显颜色，
 // 高锰酸钾 / 重铬酸钾这类强色度盐给大值；颜色浅的（硫酸亚铁浅绿）给小值。
 const DYE_POWER = Object.freeze({
@@ -4101,24 +4108,21 @@ export class LabScene {
     return popped;
   }
 
-  /** 敞口容器水面蒸发：从液体里按比例抽走 massG 克，以蒸气注入气腔；返回实际蒸发的克数 */
+  /** 敞口容器水面蒸发：只抽走水（溶剂），溶质留在溶液里浓缩；返回实际蒸发的克数 */
   _evaporateLiquids(item, massG, T) {
-    const liq = (item.contents || []).filter((c) => c.kind === 'liquid' && Number(c.mass) > 1e-6);
-    if (!liq.length || !(massG > 0)) return 0;
-    const total = liq.reduce((s, c) => s + Number(c.mass), 0);
-    let took = 0, mol = 0, box = null;
-    for (const c of liq) {
-      const d = Math.min(Number(c.mass), massG * Number(c.mass) / total);
+    const water = (item.contents || []).filter((c) => c.kind === 'liquid' && c.formula === 'H2O' && Number(c.mass) > 1e-6);
+    if (!water.length || !(massG > 0)) return 0;
+    let took = 0;
+    for (const c of water) {
+      const d = Math.min(Number(c.mass), massG * Number(c.mass) / water.reduce((s, x) => s + Number(x.mass), 0));
       if (!(d > 0)) continue;
       c.mass -= d; c.mol = c.mw ? c.mass / c.mw : null;
       took += d;
-      mol += c.mw ? d / c.mw : 0;
     }
     if (took > 0) {
-      item.contents = item.contents.filter((c) => c.kind !== 'liquid' || c.mass > 1e-6);
-      // 性能：整份蒸气只注入一次（按水计），而不是每个液体条目各注入一次
-      box = this._containerBox(item);
-      this.gasNetwork.inject(item.id, 'H2O', mol, box ? box.max.y - 0.005 : item.y);
+      item.contents = item.contents.filter((c) => !(c.kind === 'liquid' && c.formula === 'H2O') || c.mass > 1e-6);
+      const box = this._containerBox(item);
+      this.gasNetwork.inject(item.id, 'H2O', took / 18, box ? box.max.y - 0.005 : item.y);
     }
     return took;
   }
@@ -4513,8 +4517,17 @@ export class LabScene {
   _scanDissolution() {
     for (const item of this.placed) {
       if (!CONTAINERS.has(item.name) || !Array.isArray(item.contents)) continue;
-      if (!item.contents.some((c) => c && c.kind === 'solid' && Number(c.mass) > 1e-6)) continue;
       if (item.reaction) continue; // 反应进行中由反应引擎接管内容物
+      // 性能短路：只有「有固体」或「有溶液且温度在变 / 水很少」的容器才需要算（桌上纯水、空瓶直接跳过）
+      let hasSolid = false, hasSolute = false, waterG = 0;
+      for (const c of item.contents) {
+        if (!c) continue;
+        if (c.kind === 'solid' && Number(c.mass) > 1e-6) hasSolid = true;
+        else if (c.kind === 'liquid') { if (c.formula === 'H2O') waterG += Number(c.mass) || 0; else hasSolute = true; }
+      }
+      const T0 = Number(item.temperatureK) || T_AMBIENT;
+      if (!hasSolid && !(hasSolute && (waterG < 30 || Math.abs(T0 - (item._dissolveT0 || T_AMBIENT)) > 0.5))) { item._dissolveT0 = T0; continue; }
+      item._dissolveT0 = T0;
       const stirred = this.placed.some((p) => p.name === 'glass_rod' && p.assembled && p.assembled.hostId === item.id);
       let last = item._dissolveT || 0;
       const dt = 0.4;
@@ -4523,6 +4536,26 @@ export class LabScene {
         colorOf: (f) => { try { const a = describeAppearance(f); return a.color || '#cfe8ff'; } catch (e) { return '#cfe8ff'; } },
         mwOf: (f) => { try { return formulaMw(f) || 100; } catch (e) { return 100; } },
       });
+      // 结晶（溶解的逆过程）：只针对「溶解态」溶质（dissolved=true，由 stepDissolution 产生）——
+      // 反应产物里的固体不是从溶液里结晶出来的，不能报「析出晶体」
+      if (!r.dissolvedG && item.contents.some((c) => c && c.kind === 'liquid' && c.dissolved === true)) {
+        const cr = stepCrystallization(item.contents, {
+          T: Number(item.temperatureK) || T_AMBIENT,
+          colorOf: (f) => { try { const a = describeAppearance(f); return a.color || '#f0f0e8'; } catch (e) { return '#f0f0e8'; } },
+          mwOf: (f) => { try { return formulaMw(f) || 100; } catch (e) { return 100; } },
+        });
+        if (cr.precipG > 0) {
+          this._syncContents(item);
+          if (this.onContentsChanged) this.onContentsChanged(item);
+          // 提示按累计量：温度波动造成的 0.01 g 级微析出不逐次刷屏，累计 ≥ 0.05 g 才提示一次
+          item._crystalAcc = (item._crystalAcc || 0) + cr.precipG;
+          if (this.onToast && item._crystalAcc >= 0.05) {
+            this.onToast('析出晶体：' + cr.products.map((f) => { const rg = REAGENTS.find((x) => x.formula === f); return rg ? rg.name : f; }).join('、') + '（' + item._crystalAcc.toFixed(2) + ' g）');
+            item._crystalAcc = 0;
+          }
+          continue;
+        }
+      }
       if (r.dissolvedG > 0) {
         if (r.heatJ) item._reactionHeatJ = (item._reactionHeatJ || 0) + r.heatJ;
         item._dissolveT = (item._dissolveT || 0) + 0.4;
@@ -5401,7 +5434,7 @@ export class LabScene {
     let hit = null;
     try {
       hit = predictReaction(formulas, heat
-        ? { T, forceFast: true, heat: true, catalysts: formulas }
+        ? { T, forceFast: true, heat: true, catalysts: formulas, solid: this._decomposableFormulas(item) }
         : { T, catalysts: formulas });
     } catch (e) { hit = null; }
     if (!hit || !hit.result || !hit.result.ok) return null;
@@ -6406,6 +6439,28 @@ export class LabScene {
   }
 
   /** 扫描受热容器：满足反应条件（可反应 / 达平衡）就自动开始反应（不需要点面板按钮） */
+  /**
+   * 容器里可以「受热分解」的化学式集合：只含固体 / 纯液体形态的物质。
+   * 规则：① 试剂库的 liquid 试剂几乎都是水溶液，只有少数是纯液体；② 容器里还有水时沸点封顶 100 ℃，
+   * 任何盐都不会分解（要先把水蒸干）；③ 按物质的分解温度判定（DECOMP_T）：酒精灯加热固体可到 400~600 ℃，
+   * 需要更高温度的（CaCO₃ 825 ℃）在实验室里做不到，不能一加热就分解。
+   */
+  _decomposableFormulas(item) {
+    if (!item || !Array.isArray(item.contents)) return new Set();
+    const T = Number(item.temperatureK) || T_AMBIENT;
+    const hasWater = item.contents.some((c) => c && c.kind === 'liquid' && c.formula === 'H2O' && Number(c.mass) > 0.05);
+    if (hasWater) return new Set();
+    const PURE_LIQUID = /^(C2H5OH|CH3CH2OH|CH3OH|CH3COOH|H2O2|Br2|C6H6)$/;
+    const out = new Set();
+    for (const c of item.contents) {
+      if (!c || !c.formula) continue;
+      const isSolid = c.kind === 'solid' || (c.kind === 'liquid' && PURE_LIQUID.test(c.formula));
+      if (!isSolid) continue;
+      if (T >= 273.15 + (DECOMP_T_C[c.formula] != null ? DECOMP_T_C[c.formula] : 110)) out.add(c.formula);
+    }
+    return out;
+  }
+
   _scanHeatedReactions() {
     for (const item of this.placed) {
       if (item.reaction || !this.isHeated(item)) continue;
@@ -6414,7 +6469,7 @@ export class LabScene {
       if (!formulas.length) continue;
       let hit = null;
       const T = Number(item.temperatureK) > 0 ? item.temperatureK : T_AMBIENT;
-      try { hit = predictReaction(formulas, { T, forceFast: true, heat: true, catalysts: formulas }); }
+      try { hit = predictReaction(formulas, { T, forceFast: true, heat: true, catalysts: formulas, solid: this._decomposableFormulas(item) }); }
       catch (e) { hit = null; }
       if (!hit || !hit.result || !hit.result.ok) continue;
       const v = hit.result.verdict;

@@ -272,14 +272,15 @@ export function predictReaction(formulas, opts = {}) {
   // 单一物质受热分解按纯固/气相算；容器内的两物质实验按溶液态盐表算（试剂瓶里都是溶液）
   const decompOpts = { ...aOpts, aqueous: false };
   const labOpts = { ...aOpts, aqueous: true };
-  // 单一物质：受热分解（有热才命中）
+  // 单一物质：受热分解（有热才命中）。opts.solid = 以固体 / 纯液体形态存在的化学式集合（见 synthesizeReactions）
   if (have.size === 1) {
     if (!opts.heat) return null;
     const only = Array.from(have)[0];
+    if (opts.solid && !opts.solid.has(only)) return null;
     for (const d of DECOMP) {
       if (d.a === only) return withCatalysis(runAnalyze(d.eq, decompOpts, { ...d, b: null }), all);
     }
-    const synth = synthesizeReactions(all, { heat: true })
+    const synth = synthesizeReactions(all, { heat: true, solid: opts.solid })
       .filter((c) => c.source === 'synthesized');
     return bestSynthesized(synth, decompOpts, all);
   }
@@ -291,7 +292,7 @@ export function predictReaction(formulas, opts = {}) {
     return withCatalysis(runAnalyze(r.eq, labOpts, r), all);
   }
   // 表外组合：按化学规律推导候选，再交给 analyze 做配平/热力学/动力学判定
-  const synth = synthesizeReactions(all, { heat: !!opts.heat });
+  const synth = synthesizeReactions(all, { heat: !!opts.heat, solid: opts.solid });
   return bestSynthesized(synth, labOpts, all);
 }
 

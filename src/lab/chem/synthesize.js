@@ -321,8 +321,11 @@ export function synthesizeReactions(formulas, opts = {}) {
   }
 
   // 8) 受热分解
+  // opts.solid：容器里以固体 / 纯液体形态存在的化学式集合。受热分解只对这些形态成立 ——
+  // 盐的水溶液加热到沸腾也不会分解（KNO₃ 溶液 ≠ 熔融 KNO₃）。调用方不传则按旧行为（全部允许）。
   if (opts.heat) {
     for (const f of have) {
+      if (opts.solid && !opts.solid.has(f)) continue;
       for (const t of DECOMP_TEMPLATES) {
         if (!t.test(f)) continue;
         let prods = t.prod ? t.prod(f) : null;
