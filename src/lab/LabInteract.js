@@ -76,7 +76,7 @@ const INFO = {
   pipette: '移液管：准确移取一定体积的溶液',
   test_tube_holder: '试管夹：夹住试管加热，可固定在铁架台或手持',
   matchbox: '火柴盒：按 E 抽出一根火柴；再按 E 划燃，可点燃酒精灯、置于试管口点燃逸出气体，或丢入容器',
-  match: '火柴：未点燃时按 E 划燃；点燃后对准酒精灯按 E 点火，对准试管口按 F 置于顶部，对准容器按 E 丢入',
+  match: '火柴：对准火柴盒按 E 抽出一根；手持时按 F 无论是否划燃都直接点燃并倒置在容器口（对准酒精灯按 E 点火，对准容器按 E 丢入）；倒置在容器口的火柴按 G 升高 / Shift+G 降低（距口 2~50 mm，超过 30 mm 火焰够不到瓶口）',
   instrument_rack: '仪器架：按 E / 点「取仪器」打开仪器架面板，从全部玻璃仪器、加热设备、气路器件中挑一件拿在手里',
   reagent_shelf: '试剂架：点「使用」选已有试剂瓶，或输入化学式配制新试剂瓶',
   fume_hood: '通风橱：按 E / 点「开视窗」推拉玻璃视窗（同时开关排风）；按 G / 点「排风」单独开关排风，橱内台面可放仪器做有毒气体实验',
@@ -181,7 +181,7 @@ export class LabInteract {
       if (!heldMatch.lit) {
         heldMatch.lit = true;
         this._buildHeldView();
-        this.onToast('火柴已划燃：对准酒精灯可点火，对准容器口按 F 置于顶部，或对准容器按 E 丢入');
+        this.onToast('火柴已划燃：对准酒精灯可点火，对准容器口按 F 倒置在口上点燃，或对准容器按 E 丢入');
         return;
       }
       if (BURNERS.has(item.name)) {
@@ -276,6 +276,19 @@ export class LabInteract {
       }
       return;
     }
+    if (item.name === 'match') {
+      const parts = [];
+      parts.push(item.lit ? '已点燃' : '未点燃');
+      if (item.assembled && item.assembled.role === 'onTop') {
+        const host = this.lab.placed.find((p) => p.id === item.assembled.hostId);
+        const gap = typeof this.lab.matchGapOf === 'function' ? this.lab.matchGapOf(item) : null;
+        parts.push('倒置于' + (host ? '「' + this._label(host.name) + '」' : '容器') + '口上方' +
+          (gap != null ? '，火柴头距瓶口 ' + Math.round(gap * 1000) + ' mm' : ''));
+        parts.push('G 升高 / Shift+G 降低');
+      }
+      this.onToast('火柴：' + parts.join(' · '));
+      return;
+    }
     if (item.name === 'thermometer') {
       // 查看 = 读示数：液柱高度与顶部读数标签同源，这里同时报出换算成 K 的值与测量对象
       const r = this.lab && typeof this.lab.readThermometer === 'function' ? this.lab.readThermometer(item) : null;
@@ -323,6 +336,10 @@ export class LabInteract {
     }
     const item = this._hover;
     const label = this._label(item.name);
+    if (item.name === 'match' && item.assembled && item.assembled.role === 'onTop') {
+      this._stepMatchGap(item, +1);
+      return;
+    }
     if (item.name === 'fume_hood' && typeof this.lab.toggleFumeFan === 'function') {
       this.lab.toggleFumeFan();
       return;
@@ -358,6 +375,10 @@ export class LabInteract {
     }
     const item = this._hover;
     const label = this._label(item.name);
+    if (item.name === 'match' && item.assembled && item.assembled.role === 'onTop') {
+      this._stepMatchGap(item, -1);
+      return;
+    }
     if (item.name === 'iron_stand' && typeof this.lab.cycleClampPose === 'function') {
       const deg = this.lab.cycleClampPose(item);
       this.onToast(deg < 0 ? '铁架台上还没有夹持仪器' : '夹持仪器朝向已调整至 ' + deg + '°');
@@ -369,6 +390,17 @@ export class LabInteract {
       return;
     }
     this.onToast('「' + label + '」不能调朝向');
+  }
+
+  /** 倒置在容器口的火柴调高度（G 升高 / Shift+G 降低） */
+  _stepMatchGap(item, dir) {
+    const r = this.lab && typeof this.lab.stepMatchHeight === 'function'
+      ? this.lab.stepMatchHeight(item, dir) : null;
+    if (!r || !r.ok) { this.onToast((r && r.reason) || '火柴无法调高度'); return; }
+    const mm = Math.round(r.gap * 1000);
+    const edge = r.clamped ? (dir > 0 ? '（已到最高）' : '（已贴到瓶口）') : '';
+    const reach = r.gap > 0.03 + 1e-6 ? '，火焰够不到瓶口' : '';
+    this.onToast('火柴高度 ' + mm + ' mm（火柴头距瓶口，' + (dir > 0 ? 'G 升高' : 'Shift+G 降低') + '）' + edge + reach);
   }
 
   // ---------------------------------------------------------------------
@@ -440,8 +472,14 @@ export class LabInteract {
       const inspectBtn = held || bottle ? '' : (this._coarse
         ? this._hintBtn('inspect', '查看', primaryAct === 'inspect' ? 'is-primary' : '')
         : '<span class="lab-use-k"><kbd>V</kbd> 查看</span>');
-      // 姿态按钮：通风橱给排风；可调姿态仪器给「倾角 / 朝向」紧凑胶囊；铁架台 E 已是调夹持
-      const poseBtns = isHood
+      // 姿态按钮：通风橱给排风；倒置在容器口的火柴给高度升降；可调姿态仪器给「倾角 / 朝向」胶囊；铁架台 E 已是调夹持
+      const matchTop = !held && !bottle && item.name === 'match' && !!item.assembled && item.assembled.role === 'onTop';
+      const poseBtns = matchTop
+        ? (this._coarse
+          ? this._hintBtn('invert', '升高') + this._hintBtn('yaw', '降低')
+          : '<span class="lab-use-k"><kbd>G</kbd> 升高</span>' +
+            '<span class="lab-use-k"><kbd>⇧G</kbd> 降低</span>')
+        : isHood
         ? (this._coarse
           ? this._hintBtn('invert', hood && hood.fanOn ? '停排风' : '排风')
           : '<span class="lab-use-k"><kbd>G</kbd> ' + (hood && hood.fanOn ? '停排风' : '排风') + '</span>')
@@ -454,9 +492,18 @@ export class LabInteract {
             : '<span class="lab-use-k"><kbd>G</kbd> ' + t + '</span>' +
               '<span class="lab-use-k"><kbd>⇧G</kbd> ' + y + '</span>';
         })() : '';
+      // 拆解（R）：对准组合体时出现 —— 对准子件拆下它自己，对准主机拆下全部子件
+      const canDisasm = !held && !bottle && !item.isBottle
+        && typeof this.lab.canDisassemble === 'function' && this.lab.canDisassemble(item);
+      const disasmText = item.assembled ? '拆下' : '拆解';
+      const disasmBtn = canDisasm
+        ? (this._coarse
+          ? this._hintBtn('disassemble', disasmText)
+          : '<span class="lab-use-k"><kbd>R</kbd> ' + disasmText + '</span>')
+        : '';
       // 手持仪器对准可组装目标时，显示精确插入动词；否则按 F 放桌上
       const asmText = asm ? (heldMatch && asm.role === 'onTop'
-        ? '置于容器口点燃'
+        ? '倒置于容器口点燃'
         : (ROLE_VERB[asm.role] || ('组装到 ' + label))) : '';
       const assembleBtn = bottle
         ? (this._coarse
@@ -479,6 +526,7 @@ export class LabInteract {
           ? this._hintBtn('focus', '专注')
           : '<span class="lab-use-k"><kbd>T</kbd> 专注</span>')) +
         assembleBtn +
+        disasmBtn +
         (held ? '<span class="lab-use-bag">手持 ' + this._esc(this._label(held.name)) + '</span>' : '') +
         (bottle ? '<span class="lab-use-bag">手持试剂瓶 ' + this._esc(bLabel) + '</span>' : '')
       );
@@ -679,11 +727,12 @@ export class LabInteract {
   // ---------------------------------------------------------------------
   _handleKey(ev) {
     if (!this.enabled) return;
-    if (ev.code !== 'KeyQ' && ev.code !== 'KeyE' && ev.code !== 'KeyT' && ev.code !== 'KeyG' && ev.code !== 'KeyV') return;
+    if (ev.code !== 'KeyQ' && ev.code !== 'KeyE' && ev.code !== 'KeyT' && ev.code !== 'KeyG' && ev.code !== 'KeyV' && ev.code !== 'KeyR') return;
     if (ev.repeat) return;
     if (isEditableTarget(ev.target)) return;
     ev.preventDefault();
     if (ev.code === 'KeyV') { this.inspectHover(); return; }
+    if (ev.code === 'KeyR') { this.disassembleHover(); return; }
     if (ev.code === 'KeyT') {
       if (this._hover && this.onFocus) this.onFocus(this._hover);
       return;
@@ -777,6 +826,34 @@ export class LabInteract {
     }
   }
 
+  /** R 拆解键：对准子件 → 拆下它；对准组合主机 → 拆下挂在它上面的全部子件（落到旁边桌面） */
+  disassembleHover() {
+    if (!this.enabled) return;
+    if (this.held || this.heldBottle) {
+      this.onToast('先按 F 把手里的东西放下，再对准组合仪器按 R 拆解');
+      return;
+    }
+    const hover = this._hover;
+    if (!hover) {
+      this.onToast('对准要拆开的组合仪器，再按 R 拆解');
+      return;
+    }
+    const res = typeof this.lab.disassemble === 'function' ? this.lab.disassemble(hover) : null;
+    if (!res || !res.ok) {
+      this.onToast('「' + this._label(hover.name) + '」没有可拆下的部件');
+      return;
+    }
+    this.onToast('已拆下：' + res.detached.join('、'));
+  }
+
+  /** 退出专注 / 面板后强制刷新一次准星落点与提示条（不等下一帧鼠标移动） */
+  refreshAim() {
+    this._hintKey = '';
+    if (!this.enabled || !this.lab || !this.lab.root) return;
+    const item = this._pickItem();
+    this._setHover(item);
+  }
+
   /** 放出手持仪器：对准仪器 → 以它为中心吸附/让位；对准桌面 → 落在桌上 */
   placeHeld() {
     const combo = this.held;
@@ -792,6 +869,9 @@ export class LabInteract {
       this.onToast('准星对准桌面或兼容仪器，再按 F 组装 / 放下');
       return;
     }
+    // 手持火柴按 F：无论此前是否划过，都默认点燃（置于容器口时倒置挂上并保持燃烧）
+    const soloMatch = combo.parts.length === 1 && combo.parts[0].name === 'match' ? combo.parts[0] : null;
+    if (soloMatch) soloMatch.lit = true;
     const asm = this._hover && typeof this.lab.findAssemblyForHeld === 'function'
       ? this.lab.findAssemblyForHeld(combo, this._hover) : null;
     const res = typeof this.lab.restoreCombo === 'function'
@@ -810,8 +890,11 @@ export class LabInteract {
     this.held = null;
     const n = combo.parts.length;
     this.onToast(asm
-      ? ('已组装到 ' + this._label(asm.host.name) + '：' + this._label(combo.name))
-      : ((n > 1 ? '已组装放置：' : '已放置：') + this._label(combo.name) + (n > 1 ? '（' + n + ' 件）' : '')));
+      ? (soloMatch && asm.role === 'onTop'
+        ? '火柴已点燃并倒置在「' + this._label(asm.host.name) + '」口（对准火柴按 G / Shift+G 调高度）'
+        : ('已组装到 ' + this._label(asm.host.name) + '：' + this._label(combo.name)))
+      : ((n > 1 ? '已组装放置：' : '已放置：') + this._label(combo.name) + (n > 1 ? '（' + n + ' 件）' : '')) +
+        (soloMatch ? '（已点燃）' : ''));
   }
 
   /** 从试剂架取一瓶试剂到手里（单手持：与组合仪器互斥） */
@@ -1044,6 +1127,7 @@ export class LabInteract {
     else if (act === 'focus') this.focusHover();
     else if (act === 'pick') this.pickUp();
     else if (act === 'assemble') this.assembleKey();
+    else if (act === 'disassemble') this.disassembleHover();
     else if (act === 'drop') { if (this.heldBottle) this.dropBottle(); else this.placeHeld(); }
   }
 

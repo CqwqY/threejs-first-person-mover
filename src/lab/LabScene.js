@@ -686,6 +686,14 @@ const STAND_ARM = 0.055;        // 铁架台杆中心 → 夹持臂末端（局�
 const STAND_BASE_OFFSET = 0.062; // 酒精灯放在铁架台底座上时相对杆中心的横向偏移
 const FLAME_HEIGHT = 0.08;      // 火苗高度（与 LabInteract._setFlame 一致）
 const FLAME_GAP = 0.045;        // 被加热仪器底部距火苗顶的安全间距
+// 火柴（局部米）：模型原点在木梗底端，火柴头尖端在 y = MATCH_TIP_Y。
+// 倒置在容器口时火柴头朝下，matchGap = 火柴头到容器口的竖直距离（可调高度）。
+const MATCH_TIP_Y = 0.063;
+const MATCH_TOP_GAP = 0.010;    // 默认距口高度
+const MATCH_GAP_MIN = 0.002;    // 最低：贴近口部
+const MATCH_GAP_MAX = 0.05;     // 最高：距口 5 cm
+const MATCH_GAP_STEP = 0.008;   // 每次调高一档 8 mm
+const MATCH_IGNITE_MAX_GAP = 0.03; // 火焰够得到瓶口的最大距离（再高就点不着逸出气体）
 // 反向索引：host -> [{ child, role }]，host 后放时把附近散落的子件吸过来
 const HOST_CHILDREN = {};
 for (const [child, rules] of Object.entries(ASSEMBLY)) {
@@ -2074,7 +2082,14 @@ export class LabScene {
       const frac = name === 'thermometer' ? 0.10 : 0.35;
       local.set(0, (hb.min.y - hp.y) + (hb.max.y - hb.min.y) * frac, 0).applyQuaternion(qh);
     }
-    else if (role === 'onTop') local.set(0, hb.max.y - hp.y, 0).applyQuaternion(qh);
+    else if (role === 'onTop') {
+      local.set(0, hb.max.y - hp.y, 0).applyQuaternion(qh);
+      if (name === 'match') {
+        // 倒置火柴：火柴头在瓶口上方 gap 处，木梗朝上（挂点 = 木梗底端 = 口部 + gap + 梗长）
+        const gap = child && Number.isFinite(child.matchGap) ? child.matchGap : MATCH_TOP_GAP;
+        return { x: hp.x + local.x, y: hp.y + local.y + gap + MATCH_TIP_Y, z: hp.z + local.z, role };
+      }
+    }
     else local.set(0, hb.min.y - hp.y, 0).applyQuaternion(qh); // under
     return { x: hp.x + local.x, y: hp.y + local.y, z: hp.z + local.z, role };
   }
@@ -2089,6 +2104,13 @@ export class LabScene {
     if (role === 'through_stopper' && child.name === 'delivery_tube') {
       child._mountRoll = Math.PI / 2;
       child._keepBase = true;
+    } else if (role === 'onTop' && child.name === 'match') {
+      // 火柴置于容器口：倒置（pitch 180°，火柴头朝下对准瓶口），位置由挂点决定，不做桌面支撑补偿
+      child._keepBase = true;
+      if (!child.pose) child.pose = { pitch: 0, yaw: 0 };
+      child.pose.pitch = 180;
+      if (!Number.isFinite(child.pose.yaw)) child.pose.yaw = 0;
+      if (!Number.isFinite(child.matchGap)) child.matchGap = MATCH_TOP_GAP;
     } else if (role === 'hose' && child.name === 'rubber_hose') {
       const out = this.portsOf(host).find((p) => p.type === 'tubeOut')
         || this.portsOf(host).find((p) => p.type === 'deviceIn') || null;
@@ -2192,6 +2214,12 @@ export class LabScene {
       p._mountRoll = 0;
       p._keepBase = false;
       p.assembled = null;
+      if (p.name === 'match') {
+        // 火柴脱离容器：恢复直立、复位高度档位
+        p.matchGap = undefined;
+        p.pose = { pitch: 0, yaw: 0 };
+        p.inverted = false;
+      }
       const newY = this.getTopSurfaceY(p.x, p.z);
       p.y = newY;
       if (wasMounted) {
@@ -3555,7 +3583,7 @@ export class LabScene {
       item.lit = false;
       return true;
     }
-    if (item.lit) return true;
+    if (item.flame) { item.lit = true; return true; }
     const g = new THREE.Group();
     g.name = 'lab-flame';
     const outer = new THREE.Mesh(
@@ -3569,11 +3597,52 @@ export class LabScene {
     );
     core.position.y = 0.006;
     g.add(outer, core);
-    g.position.set(0, 0.063, 0);
+    g.position.set(0, MATCH_TIP_Y, 0);
+    // 倒置时（火柴头朝下）反向旋转火苗，让火苗仍朝上燃烧
+    if (item.object && item.object.quaternion) g.quaternion.copy(item.object.quaternion).invert();
     item.object.add(g);
     item.flame = g;
     item.lit = true;
     return true;
+  }
+
+  /** 火柴距容器口的高度（米）；不是火柴返回 null */
+  matchGapOf(item) {
+    if (!item || item.name !== 'match') return null;
+    return Number.isFinite(item.matchGap) ? item.matchGap : MATCH_TOP_GAP;
+  }
+
+  /**
+   * 调倒置在容器口的火柴高度：dir > 0 抬高，dir < 0 降低，一档 MATCH_GAP_STEP。
+   * 返回 { ok, gap, changed, clamped } 或 { ok:false, reason }。
+   */
+  stepMatchHeight(item, dir) {
+    if (!item || item.name !== 'match' || !item.assembled || item.assembled.role !== 'onTop') {
+      return { ok: false, reason: '只有倒置在容器口的火柴才能调高度' };
+    }
+    const host = this.placed.find((p) => p.id === item.assembled.hostId);
+    if (!host) return { ok: false, reason: '容器已不在' };
+    const cur = this.matchGapOf(item);
+    const step = (dir >= 0 ? 1 : -1) * MATCH_GAP_STEP;
+    const next = Math.max(MATCH_GAP_MIN, Math.min(MATCH_GAP_MAX, Math.round((cur + step) * 1e4) / 1e4));
+    if (Math.abs(next - cur) < 1e-6) {
+      return { ok: true, gap: cur, changed: false, clamped: true };
+    }
+    item.matchGap = next;
+    const pose = this._attachPose(host, 'match', 'onTop', item);
+    if (!pose) {
+      item.matchGap = cur;
+      return { ok: false, reason: '无法重新定位火柴' };
+    }
+    item._keepBase = true;
+    item._poseBaseX = pose.x; item._poseBaseY = pose.y; item._poseBaseZ = pose.z;
+    if (!item.pose) item.pose = { pitch: 180, yaw: 0 };
+    item.pose.pitch = 180;
+    this._applyPose(item, { keepContents: true });
+    return {
+      ok: true, gap: next, changed: true,
+      clamped: next <= MATCH_GAP_MIN + 1e-6 || next >= MATCH_GAP_MAX - 1e-6,
+    };
   }
 
   /** 划燃火柴（对准火柴盒摩擦条 / 空手按 E） */
@@ -3647,7 +3716,9 @@ export class LabScene {
       if (m.name !== 'match' || !m.lit) continue;
       const host = m.assembled && this.placed.find((p) => p.id === m.assembled.hostId);
       if (!host || !CONTAINERS.has(host.name)) continue;
-      if (m.assembled.role === 'onTop') this.igniteContainer(host, { source: 'matchMouth' });
+      if (m.assembled.role === 'onTop' && this.matchGapOf(m) <= MATCH_IGNITE_MAX_GAP + 1e-6) {
+        this.igniteContainer(host, { source: 'matchMouth' });
+      }
     }
   }
 
@@ -3761,6 +3832,8 @@ export class LabScene {
     }
     obj.quaternion.copy(q);
     obj.updateMatrixWorld(true);
+    // 倒置火柴：火苗挂在火柴头（局部 +Y），反向旋转让火焰始终朝世界正上方
+    if (item.name === 'match' && item.flame) item.flame.quaternion.copy(q).invert();
     const wasInverted = !!item.inverted;
     item.tiltDeg = pitch;
     item.inverted = pitch >= 165;
@@ -3792,7 +3865,7 @@ export class LabScene {
           const ox = c.object.position.x, oy = c.object.position.y, oz = c.object.position.z;
           c._poseBaseX = attach.x; c._poseBaseY = attach.y; c._poseBaseZ = attach.z;
           if (role === 'clamp' && attach.pivot) c._clampPivot = { ...attach.pivot };
-          if (role !== 'clamp' && c.pose) {
+          if (role !== 'clamp' && c.name !== 'match' && c.pose) {
             c.pose.pitch = Math.max(0, Math.min(180, c.pose.pitch + dp));
             c.pose.yaw = ((c.pose.yaw + dyaw) % 360 + 360) % 360;
           }
@@ -4130,6 +4203,7 @@ export class LabScene {
       yaw: p.pose ? p.pose.yaw : (p.rotY || 0),
       clampPivot: p._clampPivot ? { ...p._clampPivot } : null,
       lit: !!p.lit, inverted: !!p.inverted, tiltDeg: p.tiltDeg || 0,
+      gap: p.name === 'match' && Number.isFinite(p.matchGap) ? p.matchGap : undefined,
       contents: Array.isArray(p.contents) ? p.contents.map((c) => ({ ...c })) : [],
       dx: p.x - root.x,
       dy: p.object.position.y - root.object.position.y,
@@ -4143,14 +4217,26 @@ export class LabScene {
     };
   }
 
-  /** 还原一件部件的点燃标记、内容物与姿态（火焰由 LabInteract 补建） */
+  /** 还原一件部件的点燃标记、内容物与姿态（火焰由本方法 / LabInteract 补建） */
   _restorePartState(item, part) {
     if (!item || !part) return;
     if (part.contents && part.contents.length) this.restoreContents(item, part.contents);
-    if (part.lit) item.lit = true;
+    if (part.lit) {
+      // 火柴的火焰是独立子树（lab-flame），必须走 _setMatchLit 才会重新建出来
+      if (item.name === 'match') this._setMatchLit(item, true);
+      else item.lit = true;
+    }
     if (part.clampPivot) item._clampPivot = { ...part.clampPivot };
     const pitch = part.pitch != null ? part.pitch : (part.tiltDeg || 0);
     const yaw = part.yaw != null ? part.yaw : (part.rotY || 0);
+    if (item.name === 'match' && item.assembled && item.assembled.role === 'onTop') {
+      // 倒置在容器口的火柴：保持倒置姿态，高度取存档值（不按桌面支撑补偿）
+      item._keepBase = true;
+      if (Number.isFinite(part.gap)) item.matchGap = part.gap;
+      item.pose = { pitch: 180, yaw: Number.isFinite(Number(yaw)) ? Number(yaw) : 0 };
+      this._applyPose(item, { keepContents: true });
+      return;
+    }
     if (pitch || yaw || part.inverted) {
       item.pose = { pitch: part.inverted && pitch === 0 ? 180 : pitch, yaw };
       this._applyPose(item, { keepContents: true });
@@ -4190,6 +4276,7 @@ export class LabScene {
     if (attach && attach.host && this.placed.indexOf(attach.host) >= 0) {
       root = this.placeItem(rootPart.name, attach.host.x, attach.host.z, rotY, { skipAssemble: true });
       if (!root) return { ok: false, reason: '放置失败' };
+      if (rootPart.name === 'match' && Number.isFinite(rootPart.gap)) root.matchGap = rootPart.gap;
       if (!this._attachTo(attach.host, root, attach.role || 'onTop')) {
         this.removeItem(root.id);
         return { ok: false, reason: '无法组装到这里' };
@@ -4349,6 +4436,162 @@ export class LabScene {
     }
     this.recomputeGasTopology();
     return out;
+  }
+
+  // =========================================================================
+  // 拆解：把组装在一起的部件拆下来放回桌面（与 F 组装互为逆操作）
+  // =========================================================================
+  /** 是否可拆：自身是某台仪器上的子件，或身上挂着子件 */
+  canDisassemble(item) {
+    if (!item || this.placed.indexOf(item) < 0) return false;
+    if (item.assembled) return true;
+    return this.placed.some((p) => p.assembled && p.assembled.hostId === item.id);
+  }
+
+  /**
+   * 拆解：对准子件 → 只拆下它（连同挂在它自己上的子件一起搬走）；
+   * 对准主机 → 拆下挂在它上面的全部直接子件。拆下的部件落到旁边桌面空位，恢复独立摆放。
+   * 返回 { ok, detached: [标签...] }。
+   */
+  disassemble(item) {
+    if (!this.canDisassemble(item)) return { ok: false, detached: [] };
+    const labelOf = (n) => { const m = LAB_ITEMS.find((i) => i.name === n); return m ? m.label : n; };
+    const targets = item.assembled
+      ? [item]
+      : this.placed.filter((p) => p.assembled && p.assembled.hostId === item.id);
+    const detached = [];
+    // 先拆最外层的（子件先于其内部件），拆完一件后后面的还能正常找 host
+    for (const t of targets.slice().sort((a, b) => this._assemblyDepth(b) - this._assemblyDepth(a))) {
+      if (this._detachToTable(t)) detached.push(labelOf(t.name));
+    }
+    if (detached.length) this.recomputeGasTopology();
+    return { ok: detached.length > 0, detached };
+  }
+
+  /** 组装层级深度（独立件 0，夹在铁架台上的 1，挂在它上面的 2 …） */
+  _assemblyDepth(item) {
+    let d = 0, cur = item;
+    const seen = new Set();
+    while (cur && cur.assembled && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      const h = this.placed.find((p) => p.id === cur.assembled.hostId);
+      if (!h) break;
+      d++;
+      cur = h;
+    }
+    return d;
+  }
+
+  /** 把一件子件（连同挂在它上面的子树）从 host 上拆下，挪到附近桌面空位并恢复独立姿态 */
+  _detachToTable(p) {
+    if (!p || !p.assembled) return false;
+    const host = this.placed.find((q) => q.id === p.assembled.hostId) || null;
+    // 先收集要一起搬走的子树（p 的子孙）
+    const members = [p];
+    const collect = (h) => {
+      for (const c of this.placed) {
+        if (c === p || members.indexOf(c) >= 0) continue;
+        if (c.assembled && c.assembled.hostId === h.id) { members.push(c); collect(c); }
+      }
+    };
+    collect(p);
+    // 先找桌面空位（找位时还不能脱离/改坐标，否则失败后会留下半拆状态）
+    const spot = this._findDetachSpot(p, members, host);
+    if (!spot) return false;
+
+    // 脱离 host：清掉装配姿态修正与夹点（它们只在装配态成立）
+    const wasMounted = !!p._mountRoll || !!p._keepBase;
+    p.assembled = null;
+    p._mountRoll = 0;
+    p._keepBase = false;
+    p._clampPivot = null;
+    if (p.name === 'match') {
+      // 火柴放回桌面：恢复直立，高度档位复位
+      p.matchGap = undefined;
+      p.pose = { pitch: 0, yaw: 0 };
+      p.inverted = false;
+    }
+
+    const oldX = p.object.position.x, oldY = p.object.position.y, oldZ = p.object.position.z;
+    p.x = spot.x; p.z = spot.z;
+    p._poseBaseX = spot.x; p._poseBaseZ = spot.z;
+    p._poseBaseY = spot.y;
+    p.y = spot.y;
+    if (wasMounted || (p.pose && (p.pose.pitch || p.pose.yaw))) {
+      // 保留倾角/朝向，但按桌面支撑补偿重新落地（清掉的 _mountRoll 不再介入）
+      this._applyPose(p, { keepContents: true });
+    } else {
+      p.object.position.set(spot.x, spot.y, spot.z);
+      p.object.updateMatrixWorld(true);
+      this.rebakeItem(p);
+    }
+    const dxw = p.object.position.x - oldX;
+    const dyw = p.object.position.y - oldY;
+    const dzw = p.object.position.z - oldZ;
+    if (Math.abs(dxw) + Math.abs(dyw) + Math.abs(dzw) > 1e-6) {
+      for (const c of members) {
+        if (c === p) continue;
+        c.x += dxw; c.z += dzw;
+        c.object.position.x += dxw; c.object.position.y += dyw; c.object.position.z += dzw;
+        c.y = c.object.position.y;
+        c._poseBaseX = (c._poseBaseX || 0) + dxw;
+        c._poseBaseY = (c._poseBaseY || 0) + dyw;
+        c._poseBaseZ = (c._poseBaseZ || 0) + dzw;
+        if (c._clampPivot) { c._clampPivot.x += dxw; c._clampPivot.y += dyw; c._clampPivot.z += dzw; }
+        c.object.updateMatrixWorld(true);
+        this.rebakeItem(c);
+      }
+    }
+    return true;
+  }
+
+  /** 为拆下的整组部件在 host 附近找一块不压其它仪器的桌面空位（找不到返回 null） */
+  _findDetachSpot(p, members, host) {
+    // 用真实包围盒判断重叠（比 footprint 的 0.86 折扣严格，细长试管贴到酒精灯边上也算冲突）
+    const mkEx = [];
+    for (const m of members) {
+      const box = this._containerBox(m);
+      if (box) mkEx.push({ m, box });
+    }
+    if (!mkEx.length) return null;
+    const memberIds = new Set(members.map((m) => m.id));
+    const oth = [];
+    for (const q of this.placed) {
+      if (memberIds.has(q.id)) continue;
+      const box = this._containerBox(q);
+      if (box) oth.push({ q, box });
+    }
+    const okAt = (x, z) => {
+      const dx = x - p.x, dz = z - p.z;
+      for (const e of mkEx) {
+        const b = e.box;
+        const cx = (b.min.x + b.max.x) * 0.5 + dx, cz = (b.min.z + b.max.z) * 0.5 + dz;
+        if (!this._tableAt(cx, cz)) return false;
+        for (const o of oth) {
+          const ob = o.box;
+          const ox = Math.min(b.max.x + dx, ob.max.x) - Math.max(b.min.x + dx, ob.min.x);
+          const oz = Math.min(b.max.z + dz, ob.max.z) - Math.max(b.min.z + dz, ob.min.z);
+          if (ox > 0 && oz > 0) return false;
+        }
+      }
+      return true;
+    };
+    const cx = host ? host.x : p.x, cz = host ? host.z : p.z;
+    // 从离 host 最近的一圈向外找；12 个方向里优先背离 host 的一侧
+    const away = Math.atan2(p.z - cz, p.x - cx);
+    const dirs = [];
+    for (let k = 0; k < 12; k++) {
+      const a = away + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * (Math.PI / 6);
+      dirs.push({ x: Math.cos(a), z: Math.sin(a) });
+    }
+    for (let rad = 0.06; rad <= 1.2 + 1e-6; rad += 0.06) {
+      for (const d of dirs) {
+        const x = p.x + d.x * rad, z = p.z + d.z * rad;
+        if (!okAt(x, z)) continue;
+        return { x, y: this.getTopSurfaceY(x, z), z };
+      }
+    }
+    return null;
   }
 
   /**

@@ -1068,6 +1068,8 @@ export class Game {
     this.chat.add({ sys: true, text: coarsePointer ? '点左下角「聊」可以和大家说话' : ('按 ' + Config.CHAT_KEY.slice(-1) + ' 键可以和大家说话') });
     window.addEventListener('keydown', (e) => {
       if (e.code !== Config.CHAT_KEY) return;
+      // 实验室里 T 是「专注」键（且聊天框在实验室精简 UI 里是隐藏的）：打开聊天会锁住准星又关不掉
+      if (this._mapId === 'lab') return;
       if (isEditableTarget(document.activeElement)) return; // 正在打字：这一下算输入内容，不开关面板
       e.preventDefault();
       this.chat.open();
@@ -2456,6 +2458,8 @@ export class Game {
     // 实验室自带程序化房间地板，同样走「精简 UI」：隐藏主地图顶栏/雷达/血条/技能栏，
     // 只留右上实验室浮层 + 底部仪器栏 + 准星操作条，避免整套主地图 UI 叠在实验台上。
     const clean = !!noFloor || mapId === 'lab';
+    // 进精简 UI 地图（教室/实验室）时收起聊天框：它在精简 UI 里不可见，留着会挡住准星
+    if (clean && this.chat && typeof this.chat.isOpen === 'function' && this.chat.isOpen()) this.chat.close();
     const ground = this._sceneryRoots && this._sceneryRoots[0];
     if (ground) ground.visible = !clean;
     document.body.classList.toggle('kui-classroom', clean);
@@ -2709,6 +2713,9 @@ export class Game {
           this._labFocusRestorePrecision = false;
           if (this._labPrecision) this._labPrecision.enter();
         }
+        // 退出专注：下一帧前立即恢复准星与准星交互提示（不等鼠标移动）
+        if (this._labInteract) this._labInteract.refreshAim();
+        this._updateAimUI();
       },
       onUse: (item) => this._labUseItem(item),
       onInspect: (item) => { if (this._labInteract) this._labInteract.inspectFor(item); },
@@ -2728,6 +2735,9 @@ export class Game {
         if (this._labPrecisionLock && this.localPlayer) this.localPlayer.movementLocked = false;
         this._labPrecisionLock = false;
         this._syncClassroomBar();
+        // 退出精确 / 精细视角：立即恢复准星与准星交互提示
+        if (this._labInteract) this._labInteract.refreshAim();
+        this._updateAimUI();
       },
     });
     const focusItem = (item) => {
@@ -4100,12 +4110,12 @@ export class Game {
   _updateAimUI() {
     // 打开任何需要鼠标/键盘的面板时收起准星（这时候屏幕上有光标，画个准星是误导）
     const panel =
-      (this.chat && typeof this.chat.isOpen === 'function' && this.chat.isOpen()) ||
+      (this._mapId !== 'lab' && this.chat && typeof this.chat.isOpen === 'function' && this.chat.isOpen()) ||
       (this.shop && typeof this.shop.isOpen === 'function' && this.shop.isOpen()) ||
       !!document.querySelector('.lab-panel.is-open');
     // 实验室 PC 端：点右上按钮会释放指针锁，但准星交互(E/V/Q/F/T)始终需要看到瞄准点，
     // 因此实验室不要求 input.locked，只要没开面板就常显准星。
-    const inLab = this._mapId === 'lab' && document.body.classList.contains('kui-classroom');
+    const inLab = this._mapId === 'lab';
     const vis = !this._dead && !this._soul && !panel &&
       (this._coarsePointer || !!this.input?.locked || inLab);
     if (vis !== this._crosshairShown) {
