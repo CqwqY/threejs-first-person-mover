@@ -30,6 +30,17 @@ const TMP_F = new THREE.Vector3();
 const TMP_P = new THREE.Vector3();
 
 const BURNERS = new Set(['alcohol_burner', 'bunsen_burner']);
+// 手持装配位置 → 精确动词（只作文案与高亮，不隐藏任何按钮）
+const ROLE_VERB = {
+  through_stopper: '捅进带孔胶塞',
+  hose: '套住导气管自由端',
+  hose_end: '插进橡胶软管',
+  stopper: '塞入容器口',
+  clamp: '夹到铁架台',
+  standBase: '放到铁架台底座',
+  above_flame: '架到火苗上方',
+  rack: '插进试管架',
+};
 // F 操作的一行说明（加热器具与容器走各自分支，其余给静态说明）
 const INFO = {
   iron_stand: '铁架台：夹持试管/烧瓶/冷凝管/温度计；按 E 或点「调夹持」只调整夹持仪器的朝向（铁架台本体固定不动），夹点不动、仪器绕铁夹摆动',
@@ -377,26 +388,87 @@ export class LabInteract {
     const bLabel = bottle ? (bottle.name || bottle.formula) : '';
     const asm = held && this.lab && typeof this.lab.findAssemblyForHeld === 'function'
       ? this.lab.findAssemblyForHeld(held, item) : null;
-    // 情境感知：每次只预测「下一步最可能做的一个动作」，其余收进面板/快捷键，不堆按钮
-    const ctx = this._predictContext(item, held, bottle, asm);
+    // 情境感知只决定「主推高亮 + 更准确的动作动词」，不删任何原有按钮
+    const primaryAct = this._primaryActOf(item, held, bottle, asm);
     if (item) {
       const label = this._esc(item.isBottle
         ? ('试剂瓶 · ' + ((item.reagent && (item.reagent.name || item.reagent.formula)) || ''))
         : this._label(item.name));
-      const btn = (a, primary) => {
-        if (!a) return '';
-        return this._coarse
-          ? this._hintBtn(a.act, a.text, primary ? 'is-primary' : '')
-          : '<span class="lab-use-k"><kbd>' + a.key + '</kbd> ' + this._esc(a.text) + '</span>';
-      };
-      const heldTxt = held ? '<span class="lab-use-bag">手持 ' + this._esc(this._label(held.name)) + '</span>'
-        : bottle ? '<span class="lab-use-bag">手持试剂瓶 ' + this._esc(bLabel) + '</span>' : '';
+      const canPour = bottle && canPourInto(item.name);
+      const isShelf = item.name === 'reagent_shelf';
+      const isRack = item.name === 'instrument_rack';
+      const isHood = item.name === 'fume_hood';
+      const isStand = item.name === 'iron_stand';
+      const isValve = item.name === 'gas_valve';
+      const isBag = item.name === 'gas_bag';
+      const canPose = !held && !bottle && !item.isBottle && POSEABLE.has(item.name);
+      const dropLabel = isShelf ? '放回架子' : '放桌上';
+      const hood = isHood && this.lab ? this.lab._fumeHood : null;
+      const heldMatch = held && Array.isArray(held.parts) && held.parts.length === 1
+        && held.parts[0].name === 'match' ? held.parts[0] : null;
+      // 「使用」只放真正执行动作的场景；「查看」独立成按钮，不混用
+      const primaryText = heldMatch ? (!heldMatch.lit ? '划燃火柴'
+        : BURNERS.has(item.name) ? '点燃' + label
+          : CONTAINERS.has(item.name) ? '丢入容器' : '')
+        : item.isBottle ? '取回'
+          : canPour ? '倾倒'
+            : isHood ? (hood && hood.sashOpen ? '关视窗' : '开视窗')
+              : isStand ? '调夹持'
+                : isValve ? (item.valveOpen === false ? '开阀' : '关阀')
+                  : isBag ? '放气'
+                    : item.name === 'matchbox' ? '取火柴'
+                      : BURNERS.has(item.name) ? (item.lit ? '灭火' : '点火')
+                        : isCircuitItem(item.name) ? '电路'
+                          : isShelf ? '取试剂'
+                            : isRack ? '取仪器' : '';
+      const primary = !primaryText || (bottle && !canPour) ? '' : (this._coarse
+        ? this._hintBtn('use', primaryText, primaryAct === 'use' ? 'is-primary' : '')
+        : '<span class="lab-use-k"><kbd>E</kbd> ' + primaryText + '</span>');
+      // 独立「查看」按钮：容器内打开实验面板（含气路拓扑与物质流动历史），其他仪器只读说明
+      const inspectBtn = held || bottle ? '' : (this._coarse
+        ? this._hintBtn('inspect', '查看', primaryAct === 'inspect' ? 'is-primary' : '')
+        : '<span class="lab-use-k"><kbd>V</kbd> 查看</span>');
+      // 姿态按钮：通风橱给排风；可调姿态仪器给「倾角 / 朝向」紧凑胶囊；铁架台 E 已是调夹持
+      const poseBtns = isHood
+        ? (this._coarse
+          ? this._hintBtn('invert', hood && hood.fanOn ? '停排风' : '排风')
+          : '<span class="lab-use-k"><kbd>G</kbd> ' + (hood && hood.fanOn ? '停排风' : '排风') + '</span>')
+        : canPose ? (() => {
+          const pitch = item.pose ? Math.round(item.pose.pitch) : (item.tiltDeg || 0);
+          const yaw = item.pose ? Math.round(item.pose.yaw) : (item.rotY || 0);
+          const t = '倾角 ' + pitch + '°', y = '朝向 ' + yaw + '°';
+          return this._coarse
+            ? this._hintBtn('pose-pitch', t) + this._hintBtn('pose-yaw', y)
+            : '<span class="lab-use-k"><kbd>G</kbd> ' + t + '</span>' +
+              '<span class="lab-use-k"><kbd>⇧G</kbd> ' + y + '</span>';
+        })() : '';
+      // 手持仪器对准可组装目标时，显示精确插入动词；否则按 F 放桌上
+      const asmText = asm ? (heldMatch && asm.role === 'onTop'
+        ? '置于容器口点燃'
+        : (ROLE_VERB[asm.role] || ('组装到 ' + label))) : '';
+      const assembleBtn = bottle
+        ? (this._coarse
+          ? this._hintBtn('assemble', dropLabel, primaryAct === 'assemble' ? 'is-primary' : '')
+          : '<span class="lab-use-k"><kbd>F</kbd> ' + dropLabel + '</span>')
+        : held ? (this._coarse
+          ? this._hintBtn('assemble', asmText || dropLabel, primaryAct === 'assemble' ? 'is-primary' : '')
+          : '<span class="lab-use-k"><kbd>F</kbd> ' + (asmText || dropLabel) + '</span>')
+          : (isShelf || isHood || item.isBottle || isStand
+            ? ''
+            : (this._coarse
+              ? this._hintBtn('pick', '取', primaryAct === 'pick' ? 'is-primary' : '')
+              : '<span class="lab-use-k"><kbd>Q</kbd> 取</span>'));
       this._showHint(
         '<b>' + label + '</b>' +
-        btn(ctx.main, !ctx.alt) +
-        btn(ctx.alt, false) +
-        (ctx.note ? '<span class="lab-use-k">' + this._esc(ctx.note) + '</span>' : '') +
-        heldTxt
+        primary +
+        inspectBtn +
+        poseBtns +
+        (isShelf || isHood || item.isBottle ? '' : (this._coarse
+          ? this._hintBtn('focus', '专注')
+          : '<span class="lab-use-k"><kbd>T</kbd> 专注</span>')) +
+        assembleBtn +
+        (held ? '<span class="lab-use-bag">手持 ' + this._esc(this._label(held.name)) + '</span>' : '') +
+        (bottle ? '<span class="lab-use-bag">手持试剂瓶 ' + this._esc(bLabel) + '</span>' : '')
       );
     } else if (bottle || held) {
       const txt = bottle
@@ -413,92 +485,27 @@ export class LabInteract {
     }
   }
 
-  /** 预测式情境动作：主 + 最多一个次动作，避免触屏端按钮堆叠 */
-  _predictContext(item, held, bottle, asm) {
-    if (!item) return { main: null, alt: null, note: '' };
-    const label = this._label(item.name);
-    const dropLabel = item.name === 'reagent_shelf' ? '放回架子' : '放桌上';
-    const isShelf = item.name === 'reagent_shelf';
-    const isRack = item.name === 'instrument_rack';
-    const isHood = item.name === 'fume_hood';
-    const isStand = item.name === 'iron_stand';
-    const hood = isHood && this.lab ? this.lab._fumeHood : null;
-    const ROLE_VERB = {
-      through_stopper: '捅进带孔胶塞',
-      hose: '套住导气管自由端',
-      hose_end: '插进橡胶软管',
-      stopper: '塞入容器口',
-      clamp: '夹到铁架台',
-      standBase: '放到铁架台底座',
-      above_flame: '架到火苗上方',
-      rack: '插进试管架',
-      onTop: '组装到 ' + label,
-      under: '垫到 ' + label + ' 下方',
-      inside: '插进 ' + label,
-    };
-    // 1) 手持试剂瓶 / 手持仪器：目标由「对准 + 装配几何」直接预测
-    if (bottle) {
-      return canPourInto(item.name)
-        ? { main: { act: 'use', text: '倾倒', key: 'E' }, alt: { act: 'assemble', text: dropLabel, key: 'F' }, note: '' }
-        : { main: { act: 'assemble', text: dropLabel, key: 'F' }, alt: null, note: '' };
-    }
+  /** 情境主推：只返回应高亮的按钮 act，所有按钮仍完整保留 */
+  _primaryActOf(item, held, bottle, asm) {
+    if (!item) return '';
+    if (bottle) return canPourInto(item.name) ? 'use' : 'assemble';
     if (held) {
-      const heldMatch = Array.isArray(held.parts) && held.parts.length === 1 && held.parts[0].name === 'match';
-      if (heldMatch && !held.parts[0].lit) {
-        return { main: { act: 'use', text: '划燃火柴', key: 'E' }, alt: null, note: '' };
+      const heldMatch = Array.isArray(held.parts) && held.parts.length === 1
+        && held.parts[0].name === 'match' ? held.parts[0] : null;
+      if (heldMatch && !heldMatch.lit) return 'use';
+      if (heldMatch && heldMatch.lit && BURNERS.has(item.name)) return 'use';
+      if (heldMatch && heldMatch.lit && CONTAINERS.has(item.name)) {
+        return asm && asm.role === 'onTop' ? 'assemble' : 'use';
       }
-      if (heldMatch && held.parts[0].lit && BURNERS.has(item.name)) {
-        return { main: { act: 'use', text: '点燃' + label, key: 'E' }, alt: null, note: '' };
-      }
-      if (heldMatch && held.parts[0].lit && CONTAINERS.has(item.name)) {
-        return {
-          main: asm && asm.role === 'onTop'
-            ? { act: 'assemble', text: '置于容器口点燃', key: 'F' }
-            : { act: 'use', text: '丢入容器', key: 'E' },
-          alt: null, note: '',
-        };
-      }
-      if (asm) {
-        return {
-          main: { act: 'assemble', text: ROLE_VERB[asm.role] || ('组装到 ' + label), key: 'F' },
-          alt: null,
-          note: '',
-        };
-      }
-      return { main: { act: 'assemble', text: dropLabel, key: 'F' }, alt: null, note: '' };
+      return 'assemble';
     }
-    // 2) 空手：按目标语义给唯一主动作；姿态与流动历史收在「查看」面板里
-    if (item.isBottle) return { main: { act: 'use', text: '取回', key: 'E' }, alt: null, note: '' };
-    if (item.name === 'matchbox') return { main: { act: 'use', text: '取火柴', key: 'E' }, alt: null, note: '' };
-    if (isShelf) return { main: { act: 'use', text: '取试剂', key: 'E' }, alt: null, note: '' };
-    if (isRack) return { main: { act: 'use', text: '取仪器', key: 'E' }, alt: null, note: '' };
-    if (isHood) {
-      return {
-        main: { act: 'use', text: hood && hood.sashOpen ? '关视窗' : '开视窗', key: 'E' },
-        alt: { act: 'invert', text: hood && hood.fanOn ? '停排风' : '排风', key: 'G' },
-        note: '',
-      };
-    }
-    if (isStand) return { main: { act: 'use', text: '调夹持', key: 'E' }, alt: null, note: '' };
-    if (item.name === 'gas_valve') {
-      return { main: { act: 'use', text: item.valveOpen === false ? '开阀' : '关阀', key: 'E' }, alt: { act: 'inspect', text: '开度', key: 'V' }, note: '' };
-    }
-    if (item.name === 'gas_bag') return { main: { act: 'use', text: '放气', key: 'E' }, alt: { act: 'inspect', text: '查看', key: 'V' }, note: '' };
-    if (BURNERS.has(item.name)) return { main: { act: 'use', text: item.lit ? '灭火' : '点火', key: 'E' }, alt: null, note: '' };
-    if (isCircuitItem(item.name)) return { main: { act: 'use', text: '电路', key: 'E' }, alt: null, note: '' };
-    if (CONTAINERS.has(item.name)) {
-      const pitch = item.pose ? Math.round(item.pose.pitch) : (item.tiltDeg || 0);
-      return {
-        main: { act: 'inspect', text: '查看 · 流动', key: 'V' },
-        alt: { act: 'pose-pitch', text: '倾角 ' + pitch + '°', key: 'G' },
-        note: '',
-      };
-    }
-    return {
-      main: { act: 'pick', text: '取', key: 'Q' },
-      alt: (isShelf || isHood || item.isBottle) ? null : { act: 'focus', text: '专注', key: 'T' },
-      note: '',
-    };
+    if (CONTAINERS.has(item.name)) return 'inspect';
+    if (item.isBottle || item.name === 'matchbox' || item.name === 'reagent_shelf'
+      || item.name === 'instrument_rack' || item.name === 'fume_hood'
+      || item.name === 'iron_stand' || item.name === 'gas_valve'
+      || item.name === 'gas_bag' || BURNERS.has(item.name)
+      || isCircuitItem(item.name)) return 'use';
+    return 'pick';
   }
 
   /** 触屏提示里的可点按钮（data-lab-act 由 _onHintClick 委托处理） */
