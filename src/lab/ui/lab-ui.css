@@ -368,6 +368,9 @@
   width: 10px; height: 10px; border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.25); flex: 0 0 auto;
 }
+.lab-exp-air-chips { flex-basis: 100%; margin-top: 4px; gap: 5px; align-items: center; }
+.lab-exp-air-label { font-size: 11px; color: #8b93a1; }
+.lab-exp-chip--air { background: #232b35; border-color: #33404f; color: #a8b3c2; font-size: 11px; padding: 2px 8px; }
 .lab-exp-reagents { display: flex; flex-wrap: wrap; gap: 6px; }
 .lab-exp-reagent { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; font-size: 12px; }
 .lab-exp-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }

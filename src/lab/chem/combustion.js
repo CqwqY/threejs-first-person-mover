@@ -107,6 +107,7 @@ export function analyzeCombustion(comp) {
   // 氧气占「氧气 + 惰性气体」的比例：>50% 视为富氧/纯氧环境，放宽到纯氧爆炸极限
   const richO2 = oxidizer > 0 ? (o2 / oxidizer) > 0.5 : o2 > 0;
   const impure = inert > totalMol * 0.02;
+  // 纯净可燃气体（腔内几乎只有燃料、混入的助燃气不足化学计量的一半）在瓶口只安静燃烧，不在腔内爆鸣
 
   let explosive = false;
   const explosiveFuels = [];
@@ -117,7 +118,7 @@ export function analyzeCombustion(comp) {
     const [lo, hi] = richO2 ? f.info.limitsO2 : f.info.limitsAir;
     if (frac >= lo) anyAboveLower = true;
     if (frac <= hi) allAboveUpper = false;
-    // 需要腔内本身有足够助燃气体才能爆；没有 O2 时只能在瓶口借空气安静燃烧
+    // 需要腔内本身有足够助燃气体才能爆；没有 O2 或只有痕量 O2（纯净燃料）时只能在瓶口借空气安静燃烧
     const enoughO2 = o2 >= f.mol * f.info.stoichO2 * 0.15;
     if (frac >= lo && frac <= hi && enoughO2) {
       explosive = true;

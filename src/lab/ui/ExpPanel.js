@@ -136,13 +136,51 @@ export class LabExpPanel {
     } else {
       for (const c of item.contents) {
         const label = c.name && c.name !== c.formula ? (c.name + '（' + c.formula + '）') : c.formula;
-        const massTxt = Number(c.mass) > 0 ? ' ' + (Number(c.mass) >= 10 ? Number(c.mass).toFixed(0) : Number(c.mass).toFixed(1)) + ' g' : '';
+        const m = Number(c.mass) || 0;
+        const massTxt = m > 0
+          ? ' ' + (m >= 10 ? m.toFixed(1) : m >= 1 ? m.toFixed(2) : m >= 0.001 ? m.toFixed(3) : (m * 1000).toFixed(2) + ' mg')
+            + (m >= 0.001 ? ' g' : '')
+          : '';
         const chip = el('span', 'lab-exp-chip', null,
           el('span', 'lab-exp-dot', { style: { background: c.color || '#cfe8ff' } }),
           label + massTxt);
         if (c.mol != null && c.mw) chip.title = c.formula + '：' + c.mass + ' g ÷ ' + c.mw + ' g/mol = ' + c.mol.toFixed(4) + ' mol';
         chipRow.appendChild(chip);
       }
+    }
+    // ---- 空气中的气体成分 + 室温（容器里的空气也要看得见，不能只显示加入的药品）----
+    const gasComp = this.lab && this.lab.gasNetwork && typeof this.lab.gasNetwork.get === 'function'
+      ? this.lab.gasNetwork.get(item.id) : null;
+    const compNow = gasComp && typeof gasComp.composition === 'function' ? gasComp.composition() : null;
+    if (compNow) {
+      const totalMol = Object.values(compNow).reduce((s, v) => s + (Number(v) || 0), 0);
+      const proj = this.lab.gasNetwork.project ? this.lab.gasNetwork.project(item.id) : null;
+      const TK = proj && Number(proj.temperatureK) > 0 ? Number(proj.temperatureK) : 298.15;
+      const airRow = el('div', 'lab-exp-chips lab-exp-air-chips');
+      airRow.appendChild(el('span', 'lab-exp-air-label', {
+        text: '室温 25 °C（298 K）· 空气中的气体',
+        title: '环境温度 25 °C / 298.15 K；容器内空气按真实气压/温度计算摩尔数',
+      }));
+      let airShown = 0;
+      for (const a of AIR_COMPOSITION) {
+        const mol = Number(compNow[a.formula]) || 0;
+        if (mol <= 1e-7) continue;
+        const pct = totalMol > 0 ? (mol / totalMol) * 100 : 0;
+        const chip = el('span', 'lab-exp-chip lab-exp-chip--air', {
+          text: a.name + ' ' + (pct >= 1 ? pct.toFixed(1) : pct.toFixed(2)) + '%',
+          title: a.formula + '：' + (mol >= 0.001 ? mol.toFixed(4) + ' mol' : (mol * 1000).toFixed(2) + ' mmol')
+            + '，占容器内气体 ' + pct.toFixed(2) + '%',
+        });
+        airRow.appendChild(chip);
+        airShown++;
+      }
+      if (!airShown) {
+        airRow.appendChild(el('span', 'lab-muted', { text: '容器内已无空气（被排尽）' }));
+      }
+      if (Math.abs(TK - 298.15) > 0.5) {
+        airRow.appendChild(el('span', 'lab-muted', { text: '· 容器内 ' + TK.toFixed(1) + ' K（' + (TK - 273.15).toFixed(1) + ' °C）' }));
+      }
+      chipRow.appendChild(airRow);
     }
     // ---- 顶部紧凑操作条：内容物 + 清空 / 加热 / 倒置 / 倾斜 一屏可见，不堆大按钮 ----
     const topCard = el('div', 'lab-card lab-exp-toolbar');
@@ -189,6 +227,13 @@ export class LabExpPanel {
       });
       yawBtn.addEventListener('click', () => this._focusPoseSlider('yaw'));
       actRow.appendChild(yawBtn);
+      const roll = item.pose ? Math.round(Number(item.pose.roll) || 0) : 0;
+      const rollBtn = el('button', 'lab-btn lab-btn--xs' + (roll ? ' lab-btn--primary' : ''), {
+        type: 'button', text: '滚转 ' + roll + '°',
+        title: '打开姿态滑条连续调节滚转（绕自身竖轴 -180° ~ 180°，也可按 G 后用三轴手柄）',
+      });
+      rollBtn.addEventListener('click', () => this._focusPoseSlider('roll'));
+      actRow.appendChild(rollBtn);
     }
     topCard.appendChild(actRow);
     body.appendChild(topCard);
@@ -337,9 +382,10 @@ export class LabExpPanel {
       input.addEventListener('input', () => {
         const v = Number(input.value);
         num.textContent = v + '°';
-        this.lab.setPose(item, { [key]: v });
+        this.lab.setPose(item, { [key]: v }, { live: true });
       });
       input.addEventListener('change', () => {
+        if (typeof this.lab.commitPose === 'function') this.lab.commitPose(item);
         this.onToast(label + ' ' + num.textContent + '（液面按重力保持水平，超过临界角溢出）');
       });
       row.append(el('span', 'lab-pose-label', { text: label }), input, num);
@@ -347,8 +393,10 @@ export class LabExpPanel {
     };
     const pitch = item.pose ? Math.round(item.pose.pitch) : (item.tiltDeg || 0);
     const yaw = item.pose ? Math.round(item.pose.yaw) : (item.rotY || 0);
+    const roll = item.pose ? Math.round(Number(item.pose.roll) || 0) : 0;
     card.appendChild(mk('pitch', '倾角', 0, 180, pitch));
     card.appendChild(mk('yaw', '朝向', -180, 180, yaw));
+    card.appendChild(mk('roll', '滚转', -180, 180, roll));
     const quick = el('div', 'lab-pose-quick');
     for (const [txt, p] of [['正放 0°', 0], ['横放 90°', 90], ['倒置 180°', 180]]) {
       const b = el('button', 'lab-btn lab-btn--xs', { type: 'button', text: txt });
@@ -356,7 +404,7 @@ export class LabExpPanel {
       quick.appendChild(b);
     }
     const reset = el('button', 'lab-btn lab-btn--xs', { type: 'button', text: '复位' });
-    reset.addEventListener('click', () => { this.lab.setPose(item, { pitch: 0, yaw: item.rotY || 0 }); this.render(); });
+    reset.addEventListener('click', () => { this.lab.setPose(item, { pitch: 0, yaw: item.rotY || 0, roll: 0 }); this.render(); });
     quick.appendChild(reset);
     card.appendChild(quick);
     return card;

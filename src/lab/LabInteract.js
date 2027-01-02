@@ -540,9 +540,12 @@ export class LabInteract {
         : canPose ? (() => {
           const pitch = item.pose ? Math.round(item.pose.pitch) : (item.tiltDeg || 0);
           const yaw = item.pose ? Math.round(item.pose.yaw) : (item.rotY || 0);
-          const t = '倾角 ' + pitch + '°', y = '朝向 ' + yaw + '°';
+          const roll = item.pose ? Math.round(Number(item.pose.roll) || 0) : 0;
+          const t = '倾角 ' + pitch + '° · 滚转 ' + roll + '°', y = '朝向 ' + yaw + '°';
           return this._coarse
-            ? this._hintBtn('pose-pitch', t, '', 'pitch') + this._hintBtn('pose-yaw', y, '', 'yaw')
+            ? this._hintBtn('pose-pitch', '倾角 ' + pitch + '°', '', 'pitch')
+              + this._hintBtn('pose-yaw', '朝向 ' + yaw + '°', '', 'yaw')
+              + this._hintBtn('pose-roll', '滚转 ' + roll + '°', '', 'roll')
             : '<span class="lab-use-k"><kbd>G</kbd> ' + t + '</span>' +
               '<span class="lab-use-k"><kbd>⇧G</kbd> ' + y + '</span>';
         })() : '';
@@ -1399,16 +1402,20 @@ export class LabInteract {
       if (this.lab.adjustClampPose(item, 0) == null) return false;
       kind = 'clamp';
     } else if (POSEABLE.has(item.name) && typeof this.lab.adjustPose === 'function') {
-      kind = mode === 'yaw' ? 'yaw' : 'pitch';
+      kind = mode === 'yaw' ? 'yaw' : (mode === 'roll' ? 'roll' : 'pitch');
     }
     if (!kind) return false;
     const a = {
-      item, kind, mode: mode === 'yaw' ? 'yaw' : 'pitch', via: viaTouch ? 'touch' : 'mouse',
+      item, kind, mode: mode === 'yaw' ? 'yaw' : (mode === 'roll' ? 'roll' : 'pitch'), via: viaTouch ? 'touch' : 'mouse',
       moved: false, accX: 0, accY: 0, lastDeg: null,
       step: () => { if (mode === 'yaw') this.yawHover(); else this.invertHover(); },
     };
     this._adjust = a;
     if (!viaTouch) window.addEventListener('mousemove', this._onAdjustMove);
+    // 姿态调整（倾角/朝向/滚转）：显示三轴手柄并高亮当前可操作的轴
+    if ((kind === 'pitch' || kind === 'yaw' || kind === 'roll') && typeof this.lab.showRotationGizmo === 'function') {
+      this.lab.showRotationGizmo(item, kind === 'pitch' ? 'pitch roll' : kind);
+    }
     return true;
   }
 
@@ -1423,13 +1430,22 @@ export class LabInteract {
       a.moved = true;
     }
     if (a.kind === 'pitch') {
-      if (!dy) return;
-      const r = this.lab.adjustPose(a.item, -dy * 0.5, 0);
-      if (r) this._showAdjTip('倾角 ' + Math.round(r.pitch) + '°');
+      // 三轴：竖直拖动绕局部 X 轴（倾角），水平拖动绕局部 Z 轴（滚转）；拖动中 live 预览，松手统一提交
+      if (!dx && !dy) return;
+      const r = this.lab.adjustPose(a.item, -dy * 0.5, 0, -dx * 0.4, { live: true });
+      if (r) {
+        if (dx && !dy) this._showAdjTip('滚转 ' + Math.round(r.roll) + '°');
+        else if (dy && !dx) this._showAdjTip('倾角 ' + Math.round(r.pitch) + '°');
+        else this._showAdjTip('倾角 ' + Math.round(r.pitch) + '° · 滚转 ' + Math.round(r.roll) + '°');
+      }
     } else if (a.kind === 'yaw') {
       if (!dx) return;
-      const r = this.lab.adjustPose(a.item, 0, dx * 0.7);
+      const r = this.lab.adjustPose(a.item, 0, dx * 0.7, 0, { live: true });
       if (r) this._showAdjTip('朝向 ' + Math.round(r.yaw) + '°');
+    } else if (a.kind === 'roll') {
+      if (!dy && !dx) return;
+      const r = this.lab.adjustPose(a.item, 0, 0, -dy * 0.5 - dx * 0.3, { live: true });
+      if (r) this._showAdjTip('滚转 ' + Math.round(r.roll) + '°');
     } else if (a.kind === 'gap') {
       if (!dy) return;
       const g = typeof this.lab.matchGapOf === 'function' ? this.lab.matchGapOf(a.item) : null;
@@ -1456,15 +1472,23 @@ export class LabInteract {
     this._adjust = null;
     if (a.via !== 'touch') window.removeEventListener('mousemove', this._onAdjustMove);
     this._hideAdjTip();
+    if ((a.kind === 'pitch' || a.kind === 'yaw' || a.kind === 'roll')) {
+      if (a.moved && typeof this.lab.commitPose === 'function') this.lab.commitPose(a.item);
+      if (typeof this.lab.hideRotationGizmo === 'function') this.lab.hideRotationGizmo();
+    }
     if (!commit) return;
     if (!a.moved) { if (a.step) a.step(); return; }
     const label = this._label(a.item.name);
     if (a.kind === 'pitch') {
       const d = Math.round(a.item.pose ? a.item.pose.pitch : (a.item.tiltDeg || 0));
-      this.onToast(label + '倾角 ' + d + '°（按住 G 上下移动鼠标可连续调整）');
+      const r = Math.round(a.item.pose ? (Number(a.item.pose.roll) || 0) : 0);
+      this.onToast(label + '倾角 ' + d + '° · 滚转 ' + r + '°（按住 G 竖直拖动调倾角、水平拖动调滚转，按住 Shift 调朝向）');
     } else if (a.kind === 'yaw') {
       const d = Math.round(a.item.pose ? a.item.pose.yaw : (a.item.rotY || 0));
       this.onToast(label + '朝向 ' + d + '°（按住 Shift+G 左右移动鼠标可连续调整）');
+    } else if (a.kind === 'roll') {
+      const r = Math.round(a.item.pose ? (Number(a.item.pose.roll) || 0) : 0);
+      this.onToast(label + '滚转 ' + r + '°');
     } else if (a.kind === 'gap') {
       const g = typeof this.lab.matchGapOf === 'function' ? this.lab.matchGapOf(a.item) : null;
       if (g != null) this.onToast('火柴高度 ' + Math.round(g * 1000) + ' mm（按住 G 上下移动鼠标可连续调整）' + (g > 0.03 + 1e-6 ? '，火焰够不到瓶口' : ''));
@@ -1622,7 +1646,7 @@ export class LabInteract {
     const btn = t && t.closest ? t.closest('[data-lab-drag]') : null;
     if (!btn || !this._hover) return;
     const drag = btn.dataset.labDrag;
-    if (!this._beginAdjust(this._hover, drag === 'yaw' ? 'yaw' : 'pitch', true)) return;
+    if (!this._beginAdjust(this._hover, drag === 'yaw' ? 'yaw' : (drag === 'roll' ? 'roll' : 'pitch'), true)) return;
     const a = this._adjust;
     const pid = ev.pointerId;
     let lx = ev.clientX, ly = ev.clientY;
@@ -1666,9 +1690,9 @@ export class LabInteract {
     if (act === 'use') this.activate();
     else if (act === 'invert') this.invertHover();
     else if (act === 'yaw') this.yawHover();
-    else if (act === 'pose-pitch' || act === 'pose-yaw') {
+    else if (act === 'pose-pitch' || act === 'pose-yaw' || act === 'pose-roll') {
       if (this._hover && this.onOpenExp) {
-        this.onOpenExp(this._hover, { focusPose: act === 'pose-pitch' ? 'pitch' : 'yaw' });
+        this.onOpenExp(this._hover, { focusPose: act === 'pose-pitch' ? 'pitch' : (act === 'pose-roll' ? 'roll' : 'yaw') });
       }
     }
     else if (act === 'inspect') this.inspectHover();
@@ -1692,6 +1716,7 @@ export class LabInteract {
     this._adjust = null;
     this._prep = null;
     this._hidePrepGauge();
+    if (this.lab && typeof this.lab.hideRotationGizmo === 'function') this.lab.hideRotationGizmo();
     if (this._gauge) { this._gauge.remove(); this._gauge = null; }
     if (this._adjTip) { this._adjTip.remove(); this._adjTip = null; }
     this.setEnabled(false);

@@ -42,7 +42,7 @@ import { FluidSolver, LIQUID_VISCOSITY } from './physics/fluid.js';
 import { GasNetwork } from './physics/gas.js';
 import { ReagentPourSystem } from './LabPour.js';
 import { LabFloatText } from './LabFloatText.js';
-import { playLabGasIgnite, playLabExplosion, playLabMatchStrike } from '../audio/Sfx.js';
+import { playLabGasIgnite, playLabExplosion, playLabMatchStrike, playLabStopperPop } from '../audio/Sfx.js';
 
 const DEG = Math.PI / 180; // rotY 全项目单位是「度」（AGENTS.md 静默失效第 9 条），写进 rotation.y 前必须乘 DEG
 const SHADOW_MAP = 2048;   // 主方向光 shadow map 尺寸（全场唯一一盏投影灯）
@@ -696,6 +696,7 @@ const MATCH_GAP_MIN = 0.002;    // 最低：贴近口部
 const MATCH_GAP_MAX = 0.05;     // 最高：距口 5 cm
 const MATCH_GAP_STEP = 0.008;   // 每次调高一档 8 mm
 const MATCH_IGNITE_MAX_GAP = 0.03; // 火焰够得到瓶口的最大距离（再高就点不着逸出气体）
+const STOPPER_POP_ATM = 1.35;      // 封闭容器受热膨胀：瓶内压强超过约 1.35 atm（137 kPa）把橡胶塞顶飞
 // 反向索引：host -> [{ child, role }]，host 后放时把附近散落的子件吸过来
 const HOST_CHILDREN = {};
 for (const [child, rules] of Object.entries(ASSEMBLY)) {
@@ -1529,8 +1530,8 @@ export class LabScene {
 
   /** 玩家出生点（世界坐标）：门内一步（北墙门洞在局部 x=3.2），y 是玩家顶部/眼位高度 */
   getSpawnPoint() {
-    // x/z 随实验室一起放大；y 交给 Game 按实验室体型设置的眼位（落地后物理会再对齐）
-    return { x: 3.2 * this.scale, y: 0.714, z: 3.4 * this.scale };
+    // x/z 随实验室一起放大；y = 玩家身高（1.0 体型 1.70 m），脚底正好落地（物理会再对齐）
+    return { x: 3.2 * this.scale, y: 1.7, z: 3.4 * this.scale };
   }
 
   /** 可活动边界（空气墙，世界坐标），房间内缩 0.4m。Game 把它交给 _applyBoundary 即可。 */
@@ -1579,7 +1580,7 @@ export class LabScene {
       assembled: null,   // 组装关系：{ hostId, role: 'onTop' | 'under' | 'clamp' }
       heated: false,
       closed: false,     // 电学开关：闭合 true / 断开 false（其他元件不用）
-      pose: { pitch: 0, yaw: r }, // 统一刚体姿态：pitch 绕局部 X 轴（度，0..180，180=倒置），yaw 绕世界 Y 轴（度）
+      pose: { pitch: 0, yaw: r, roll: 0 }, // 统一刚体姿态：pitch 绕局部 X 轴（度，0..180，180=倒置），yaw 绕世界 Y 轴，roll 绕自身竖轴（度）
       inverted: false,   // 兼容派生量：pose.pitch >= 165（瓶口向下，用向下排空气法收集比空气轻的气体）
       tiltDeg: 0,        // 兼容派生量：pose.pitch
       _poseBaseY: y,     // 未旋转时的支撑高度（桌面高度或夹点基准）
@@ -2049,6 +2050,7 @@ export class LabScene {
     // inside 则跟着插进倾斜/倒置 host 的内部。
     const qh = host.object.quaternion || new THREE.Quaternion();
     const local = new THREE.Vector3();
+    const rest = this._restBox(host);
     const name = typeof childName === 'object' ? childName.name : childName;
     const ch = CLAMP_ITEM_HEIGHT[name] || 0.12;
     if (role === 'clamp') {
@@ -2079,8 +2081,10 @@ export class LabScene {
       return { x: hp.x + off.x, y: hp.y + off.y, z: hp.z + off.z, role };
     }
     if (role === 'stopper') {
-      // 橡胶塞塞进容器口（下半部插入口内）
-      const off = new THREE.Vector3(0, (hb.max.y - hp.y) - 0.008, 0).applyQuaternion(qh);
+      // 橡胶塞塞进容器口（下半部插入口内）：口心取 rest 盒顶面中心再按 host 姿态旋转（倾斜/倒置时也贴在口上）
+      const off = rest
+        ? new THREE.Vector3((rest.min.x + rest.max.x) * 0.5, rest.max.y - 0.008, (rest.min.z + rest.max.z) * 0.5).applyQuaternion(qh)
+        : new THREE.Vector3(0, (hb.max.y - hp.y) - 0.008, 0).applyQuaternion(qh);
       return { x: hp.x + off.x, y: hp.y + off.y, z: hp.z + off.z, role };
     }
     if (role === 'through_stopper') {
@@ -2119,17 +2123,18 @@ export class LabScene {
     // 插进容器：一般器具（滴管尖、试管底）插到 35% 高度；温度计玻璃泡要浸到液面下，落到 10% 高度贴底
     if (role === 'inside') {
       const frac = name === 'thermometer' ? 0.10 : 0.35;
-      local.set(0, (hb.min.y - hp.y) + (hb.max.y - hb.min.y) * frac, 0).applyQuaternion(qh);
+      local.set(0, rest ? (rest.min.y + (rest.max.y - rest.min.y) * frac)
+        : ((hb.min.y - hp.y) + (hb.max.y - hb.min.y) * frac), 0).applyQuaternion(qh);
     }
     else if (role === 'onTop') {
-      local.set(0, hb.max.y - hp.y, 0).applyQuaternion(qh);
+      local.set(0, rest ? rest.max.y : (hb.max.y - hp.y), 0).applyQuaternion(qh);
       if (name === 'match') {
         // 倒置火柴：火柴头在瓶口上方 gap 处，木梗朝上（挂点 = 木梗底端 = 口部 + gap + 梗长）
         const gap = child && Number.isFinite(child.matchGap) ? child.matchGap : MATCH_TOP_GAP;
         return { x: hp.x + local.x, y: hp.y + local.y + gap + MATCH_TIP_Y, z: hp.z + local.z, role };
       }
     }
-    else local.set(0, hb.min.y - hp.y, 0).applyQuaternion(qh); // under
+    else local.set(0, rest ? rest.min.y : (hb.min.y - hp.y), 0).applyQuaternion(qh); // under
     return { x: hp.x + local.x, y: hp.y + local.y, z: hp.z + local.z, role };
   }
 
@@ -2183,7 +2188,7 @@ export class LabScene {
     child._clampPivot = role === 'clamp' && pose.pivot ? { ...pose.pivot } : null;
     child.object.updateMatrixWorld(true);
     child.assembled = { hostId: host.id, role };
-    if (child._mountRoll || child._keepBase || (child.pose && (child.pose.pitch || child.pose.yaw))) this._applyPose(child);
+    if (child._mountRoll || child._keepBase || (child.pose && (child.pose.pitch || child.pose.yaw || child.pose.roll))) this._applyPose(child);
     const dx = child.object.position.x - ox;
     const dy = child.object.position.y - oy;
     const dz = child.object.position.z - oz;
@@ -2450,10 +2455,20 @@ export class LabScene {
     const box = this._itemBox(item.object);
     if (!box) return null;
     const size = box.getSize(new THREE.Vector3());
-    let volumeL, heightM, layers;
+    let volumeL, heightM, layers, mouthAreaM2 = 0;
     if (CONTAINERS.has(item.name)) {
       const r = Math.max(0.004, Math.min(size.x, size.z) * 0.5);
-      volumeL = this._containerVolumeL(r * 0.62, Math.max(0.004, size.y));
+      // 异形容器：按侧壁轮廓积分估容积、按瓶颈/瓶口半径估开放口面积（烧杯广口、烧瓶细颈、试管小口）
+      const prof = this._shapeProfile(item);
+      const profVol = this._profileVolumeL(prof);
+      volumeL = profVol > 0.004
+        ? Math.max(0.02, Math.min(0.6, profVol))
+        : this._containerVolumeL(r * 0.62, Math.max(0.004, size.y));
+      if (prof) {
+        const hProf = prof.yMax - prof.yMin;
+        const rMouth = Math.max(0.004, this._profileRadius(prof, prof.yMax - Math.max(0.003, hProf * 0.04), 0.9) || 0.01);
+        mouthAreaM2 = Math.max(0.00008, Math.PI * rMouth * rMouth);
+      }
       heightM = Math.max(0.004, size.y);
       layers = 6;
     } else if (item.name === 'gas_bag') {
@@ -2472,8 +2487,10 @@ export class LabScene {
     const sealed = !CONTAINERS.has(item.name)
       || !!this.placed.some((p) => p.assembled && p.assembled.hostId === item.id && p.assembled.role === 'stopper');
     const old = this.gasNetwork.get(item.id);
+    const mouthDiff = mouthAreaM2 > 0 && old ? Math.abs((old.mouthAreaM2 || 0) - mouthAreaM2) : 0;
     if (old && Math.abs(old.volumeL - volumeL) < 1e-4 && Math.abs(old.heightM - heightM) < 1e-4
-      && Math.abs(old.zBottom - box.min.y) < 1e-4 && old.sealed === sealed && old.mouthDir === mouthDir) {
+      && Math.abs(old.zBottom - box.min.y) < 1e-4 && old.sealed === sealed && old.mouthDir === mouthDir
+      && mouthDiff < 1e-5) {
       old.setTemperature(item.temperatureK != null ? item.temperatureK : T_AMBIENT);
       return old;
     }
@@ -2481,7 +2498,7 @@ export class LabScene {
     const comp = this.gasNetwork.addCompartment({
       id: item.id, kind: CONTAINERS.has(item.name) ? 'vessel' : item.name,
       volumeL, heightM, zBottom: box.min.y, layers, T: item.temperatureK != null ? item.temperatureK : T_AMBIENT,
-      sealed, mouthDir, air: !preserved,
+      sealed, mouthDir, air: !preserved, mouthAreaM2: mouthAreaM2 > 0 ? mouthAreaM2 : undefined,
     });
     if (preserved) {
       // 旧气体按各组分总量重新分布到新单元（体积变化只改压强，不改物质的量）
@@ -2831,27 +2848,41 @@ export class LabScene {
     const ny = Math.max(0.08, nLocal.y);
     const bp = L.body.geometry.attributes.position.array;
     const sp = L.surf.geometry.attributes.position.array;
+    // 异形容器（锥形瓶/容量瓶/圆底烧瓶/分液漏斗…）：按侧壁轮廓取每个高度处的半径，液柱贴内壁不穿模
+    const prof = L.profile || null;
+    const capR = L.maxR || r * 1.25;
+    const radAt = (y) => {
+      if (!prof) return r;
+      const v = this._profileRadius(prof, y);
+      if (!(v > 0)) return r;
+      return Math.max(0.002, Math.min(capR, v));
+    };
     const ys = new Array(seg + 1);
-    const cs = new Array(seg + 1), sn = new Array(seg + 1);
+    const cs = new Array(seg + 1), sn = new Array(seg + 1), rt = new Array(seg + 1);
+    const rb = radAt(bot);
+    const rC = prof ? radAt(center) : r;
     for (let i = 0; i <= seg; i++) {
       const a = (i / seg) * Math.PI * 2;
       cs[i] = Math.cos(a); sn[i] = Math.sin(a);
-      const rim = center - (nLocal.x * cs[i] + nLocal.z * sn[i]) * r / ny;
+      const rim = center - (nLocal.x * cs[i] + nLocal.z * sn[i]) * rC / ny;
       ys[i] = Math.max(bot, Math.min(topMax, rim + Math.sin(phase + a * 2) * amp));
+      rt[i] = radAt(ys[i]);
     }
     for (let i = 0; i < seg; i++) {
       const b0 = i * 18;
-      const x0 = r * cs[i], z0 = r * sn[i], x1 = r * cs[i + 1], z1 = r * sn[i + 1];
-      bp[b0 + 0] = x0; bp[b0 + 1] = bot; bp[b0 + 2] = z0;
-      bp[b0 + 3] = x1; bp[b0 + 4] = bot; bp[b0 + 5] = z1;
-      bp[b0 + 6] = x1; bp[b0 + 7] = ys[i + 1]; bp[b0 + 8] = z1;
-      bp[b0 + 9] = x0; bp[b0 + 10] = bot; bp[b0 + 11] = z0;
-      bp[b0 + 12] = x1; bp[b0 + 13] = ys[i + 1]; bp[b0 + 14] = z1;
-      bp[b0 + 15] = x0; bp[b0 + 16] = ys[i]; bp[b0 + 17] = z0;
+      const x0b = rb * cs[i], z0b = rb * sn[i], x1b = rb * cs[i + 1], z1b = rb * sn[i + 1];
+      const x0t = rt[i] * cs[i], z0t = rt[i] * sn[i];
+      const x1t = rt[i + 1] * cs[i + 1], z1t = rt[i + 1] * sn[i + 1];
+      bp[b0 + 0] = x0b; bp[b0 + 1] = bot; bp[b0 + 2] = z0b;
+      bp[b0 + 3] = x1b; bp[b0 + 4] = bot; bp[b0 + 5] = z1b;
+      bp[b0 + 6] = x1t; bp[b0 + 7] = ys[i + 1]; bp[b0 + 8] = z1t;
+      bp[b0 + 9] = x0b; bp[b0 + 10] = bot; bp[b0 + 11] = z0b;
+      bp[b0 + 12] = x1t; bp[b0 + 13] = ys[i + 1]; bp[b0 + 14] = z1t;
+      bp[b0 + 15] = x0t; bp[b0 + 16] = ys[i]; bp[b0 + 17] = z0t;
       const s0 = i * 9;
       sp[s0 + 0] = 0; sp[s0 + 1] = center + Math.sin(phase * 1.3) * amp * 0.35; sp[s0 + 2] = 0;
-      sp[s0 + 3] = x1; sp[s0 + 4] = ys[i + 1]; sp[s0 + 5] = z1;
-      sp[s0 + 6] = x0; sp[s0 + 7] = ys[i]; sp[s0 + 8] = z0;
+      sp[s0 + 3] = x1t; sp[s0 + 4] = ys[i + 1]; sp[s0 + 5] = z1t;
+      sp[s0 + 6] = x0t; sp[s0 + 7] = ys[i]; sp[s0 + 8] = z0t;
     }
     L.body.geometry.attributes.position.needsUpdate = true;
     L.surf.geometry.attributes.position.needsUpdate = true;
@@ -2955,6 +2986,8 @@ export class LabScene {
         if (item._meniscus) {
           item._meniscus.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), wobble);
           item._meniscus.position.set(0, hc, 0);
+          const rSurf = L.profile ? Math.max(0.002, Math.min(L.maxR || L.radius, this._profileRadius(L.profile, hc) || L.radius)) : L.radius;
+          item._meniscus.scale.setScalar(Math.max(0.08, Math.min(1.3, rSurf / Math.max(0.002, L.radius))));
         }
       }
       L.mat.color.setRGB(S.rgb[0], S.rgb[1], S.rgb[2]);
@@ -3110,7 +3143,10 @@ export class LabScene {
       men.visible = false;
       g.add(men);
       item._meniscus = men;
-      item._liquid = { body, surf, mat, bottom, height, radius: pr, seg };
+      item._liquid = {
+        body, surf, mat, bottom, height, radius: pr, seg,
+        profile: this._shapeProfile(item), maxR: Math.max(0.004, radius * 0.95),
+      };
 
       // PBF 求解器只算物理（重力/压力/黏性/溢出），视觉由粒子场拟合连续液面网格，不渲染颗粒球
       const volL = this._containerVolumeL(Math.max(0.004, pr), Math.max(0.004, height));
@@ -3251,6 +3287,12 @@ export class LabScene {
             return { yLo: zLo, yHi: zHi, conc: s.mol / Math.max(1e-5, vol) };
           })
           : [{ yLo: bottom, yHi: bottom + height, conc: c.mol / Math.max(0.01, volumeL) }];
+        const profG = this._shapeProfile(item);
+        const gRad = (yy) => {
+          if (!profG) return radius * 0.92;
+          const v = this._profileRadius(profG, yy, 0.8);
+          return Math.max(0.004, Math.min(radius * 0.95, Number.isFinite(v) && v > 0 ? v : radius * 0.92));
+        };
         for (const sl of slices) {
           if (!(sl.conc > 0.0002)) continue;
           const gh = Math.max(0.004, Math.min(height + 0.002, sl.yHi - sl.yLo));
@@ -3263,8 +3305,10 @@ export class LabScene {
           const mat = new THREE.MeshBasicMaterial({
             color, transparent: true, opacity: op, depthWrite: false, side: THREE.DoubleSide,
           });
+          const rGTop = gRad(gy + gh * 0.5);
+          const rGBot = gRad(gy - gh * 0.5);
           const m = new THREE.Mesh(
-            new THREE.CylinderGeometry(radius * 0.92, radius * 0.92, gh, 16, 1, true), mat,
+            new THREE.CylinderGeometry(rGTop, rGBot, gh, 16, 1, true), mat,
           );
           m.position.set(0, gy, 0);
           m.renderOrder = 12;
@@ -3277,7 +3321,7 @@ export class LabScene {
           };
           g.add(m);
           if (ga.colored && concFrac > 0.15) {
-            const cap = new THREE.Mesh(new THREE.CircleGeometry(radius * 0.92, 16), mat);
+            const cap = new THREE.Mesh(new THREE.CircleGeometry(rGTop, 16), mat);
             cap.rotation.x = -Math.PI / 2;
             cap.position.set(0, gy + gh * 0.5, 0);
             cap.renderOrder = 12;
@@ -3533,7 +3577,14 @@ export class LabScene {
       item._fluid.viscosity = liquidViscosityAt(item.contents.filter((c) => c.kind === 'liquid'), item.temperatureK);
     }
     const comp = this.gasNetwork.get(item.id);
-    if (comp) comp.setTemperature(item.temperatureK);
+    if (comp) {
+      comp.setTemperature(item.temperatureK);
+      // 受热膨胀：封闭容器 P=nRT/V 随温度上升，超过阈值把橡胶塞顶飞（压强按真实摩尔数与温度算）
+      if (comp.sealed && comp.pressure() > STOPPER_POP_ATM) {
+        const stoppers = this.placed.filter((p) => p.assembled && p.assembled.hostId === item.id && p.assembled.role === 'stopper');
+        if (stoppers.length) this._popStopper(item, comp, stoppers, comp.pressure());
+      }
+    }
     const box = this._containerBox(item);
     const mouthZ = box ? box.max.y : item.y + 0.1;
     for (const ev of res.events) {
@@ -3552,6 +3603,38 @@ export class LabScene {
       this._logExperiment({ kind: 'phase', title: ev.type + ' ' + ev.formula, phaseKind: ev.type, formula: ev.formula, T: ev.T, mass: ev.mass });
     }
     if (res.events.length) this._syncContents(item);
+  }
+
+  /**
+   * 封闭容器受热膨胀顶飞橡胶塞：脱离装配、挪到旁边桌面，气腔变回敞口让膨胀气体冲出。
+   * 压强由理想气体 P = nRT/V 得到（comp.pressure() 返回 atm）。
+   */
+  _popStopper(host, comp, stoppers, P) {
+    const T = Number(host && host.temperatureK) > 0 ? host.temperatureK : T_AMBIENT;
+    let popped = 0;
+    for (const s of (stoppers || [])) {
+      if (!s || !s.assembled) continue;
+      const ok = this._detachToTable(s);
+      if (!ok) {
+        // 桌面找不到空位也要脱离，避免塞子继续封着口
+        s.assembled = null;
+        s._mountRoll = 0;
+        s._keepBase = false;
+        s._clampPivot = null;
+        this.rebakeItem(s);
+      }
+      popped++;
+    }
+    if (comp) comp.sealed = false;
+    this.recomputeGasTopology();
+    const kpa = Math.max(0, Math.round((P || 0) * 101.325));
+    if (popped) {
+      if (this._floatText) this._floatText.flash(host, '顶飞橡胶塞', '瓶内 ' + kpa + ' kPa', this);
+      if (this.onToast) this.onToast('气体受热膨胀：瓶内压强 ' + kpa + ' kPa（' + T.toFixed(0) + ' K），顶飞橡胶塞、气体冲出');
+      playLabStopperPop();
+      this._logExperiment({ kind: 'thermal', title: '受热膨胀顶塞', formula: 'P', T, pressureKPa: kpa });
+    }
+    return popped;
   }
 
   /**
@@ -3755,8 +3838,20 @@ export class LabScene {
   igniteContainer(item, opts = {}) {
     if (!item || !this.gasNetwork || !this.gasNetwork.get(item.id)) return null;
     const comp = this.gasNetwork.get(item.id);
+    // 瓶口塞着橡胶塞：外面瓶口/塞子上的火柴火焰接触不到容器内气体，不能点燃里面（先取下塞子）
+    const hasStopper = this.placed.some((p) => p.assembled && p.assembled.hostId === item.id && p.assembled.role === 'stopper');
+    if (hasStopper || comp.sealed) {
+      if (!item._sealedToastAt || this._simT - item._sealedToastAt > 3) {
+        item._sealedToastAt = this._simT;
+        if (this.onToast) this.onToast('瓶口塞着橡胶塞，火柴点不到容器里的气体（先取下塞子）');
+      }
+      return { quenched: true, blocked: true, sealed: true };
+    }
     const analysis = analyzeCombustion(comp.composition());
     if (!analysis) return null;
+    // 自动点火（置于瓶口的火柴每 0.4 s 扫描）加冷却：一次点燃/爆鸣后 1.2 s 内不重复触发，
+    // 避免同一团气体先播爆炸声、紧接着又被判成安静燃烧（文案与音效打架）
+    if (opts.source === 'matchMouth' && this._simT < (item._igniteCooldownUntil || -1)) return null;
     if (analysis.tooLean) {
       // 低于爆炸下限：点不着。0.4s 扫描会反复调用，这里做 3s 提示节流
       if (!item._leanToastAt || this._simT - item._leanToastAt > 3) {
@@ -3775,6 +3870,7 @@ export class LabScene {
     const flame = analysis.flame;
     if (analysis.explosive) {
       // 爆炸强度按放热量分档：小试管微爆只是「噗」一声，大瓶混气是重爆
+      item._igniteCooldownUntil = this._simT + 1.2;
       const strength = Math.max(0.35, Math.min(1.6, 0.35 + Math.sqrt(heatJ) / 40));
       // 试管里的小爆也是爆：烟环/爆炸光/点光齐出，强度与尺度随放热量缩放（strength 已做下限 0.4）
       const fx = ['boom', 'flash'];
@@ -3806,6 +3902,7 @@ export class LabScene {
       };
     }
     // 非爆炸：瓶口安静燃烧（纯气体超出爆炸上限，或没有足够助燃气）
+    item._igniteCooldownUntil = this._simT + 0.9;
     for (const f of analysis.fuels) {
       this.gasNetwork.extract(item.id, f.formula, f.mol);
       this.gasNetwork._recordFlow(item.id, item.id, f.formula, f.mol, '燃烧氧化');
@@ -3907,6 +4004,104 @@ export class LabScene {
     this._updateFlowArrows(dt);
   }
 
+  /**
+   * 容器侧壁半径轮廓（按容器名缓存，实验局部米）：沿高度分 14 层采样几何顶点，
+   * 每层取径向距离 85% 分位（避开倒水嘴/底沿离群点）。异形瓶（锥形瓶/容量瓶/圆底烧瓶/
+   * 分液漏斗…）的液体与气体按它贴合内壁，瓶口面积与气腔容积也由它估。
+   */
+  _shapeProfile(item) {
+    const name = item && item.name;
+    if (!name) return null;
+    if (!this._shapeProfiles) this._shapeProfiles = new Map();
+    if (this._shapeProfiles.has(name)) return this._shapeProfiles.get(name);
+    let prof = null;
+    try { prof = this._sampleShapeProfile(item); } catch (e) { prof = null; }
+    this._shapeProfiles.set(name, prof);
+    return prof;
+  }
+
+  _sampleShapeProfile(item) {
+    const obj = item && item.object;
+    if (!obj) return null;
+    const rest = this._restBox(item);
+    if (!rest) return null;
+    const yMin = rest.min.y, yMax = rest.max.y, H = yMax - yMin;
+    if (!(H > 0.004)) return null;
+    const N = 14;
+    const buckets = Array.from({ length: N }, () => []);
+    obj.updateMatrixWorld(true);
+    const inv = new THREE.Matrix4().copy(obj.matrixWorld).invert();
+    const m = new THREE.Matrix4();
+    const v = new THREE.Vector3();
+    obj.traverse((o) => {
+      if (!o.isMesh || !o.visible || !o.geometry || !o.geometry.attributes || !o.geometry.attributes.position) return;
+      let p = o.parent;
+      while (p && p !== obj) {
+        if (!p.visible || p.name === 'lab-fx' || p.name === 'lab-flame') return;
+        p = p.parent;
+      }
+      m.multiplyMatrices(inv, o.matrixWorld);
+      const pos = o.geometry.attributes.position;
+      const step = Math.max(1, Math.floor(pos.count / 900));
+      for (let i = 0; i < pos.count; i += step) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(m);
+        const fy = (v.y - yMin) / H;
+        if (fy < 0 || fy > 1) continue;
+        const r = Math.hypot(v.x, v.z);
+        if (!(r > 0)) continue;
+        buckets[Math.min(N - 1, Math.floor(fy * N))].push(r);
+      }
+    });
+    const rs = new Float32Array(N);
+    let any = false;
+    for (let i = 0; i < N; i++) {
+      const arr = buckets[i];
+      if (!arr.length) { rs[i] = NaN; continue; }
+      arr.sort((a, b) => a - b);
+      rs[i] = arr[Math.min(arr.length - 1, Math.floor(arr.length * 0.85))];
+      any = true;
+    }
+    if (!any) return null;
+    for (let i = 0; i < N; i++) {
+      if (Number.isFinite(rs[i])) continue;
+      let a = i - 1, b = i + 1;
+      while (a >= 0 && !Number.isFinite(rs[a])) a--;
+      while (b < N && !Number.isFinite(rs[b])) b++;
+      rs[i] = a >= 0 ? rs[a] : (b < N ? rs[b] : 0.01);
+    }
+    const sm = new Float32Array(N);
+    for (let i = 0; i < N; i++) {
+      const a = rs[Math.max(0, i - 1)], b = rs[i], c = rs[Math.min(N - 1, i + 1)];
+      sm[i] = (a + 2 * b + c) / 4;
+    }
+    let rMax = 0;
+    for (let i = 0; i < N; i++) if (sm[i] > rMax) rMax = sm[i];
+    return { yMin, yMax, n: N, rs: sm, rMax };
+  }
+
+  /** profile 在局部高度 y 处的半径（默认缩 0.84 贴玻璃内壁） */
+  _profileRadius(prof, y, shrink) {
+    if (!prof) return null;
+    const k = shrink == null ? 0.84 : shrink;
+    const t = (y - prof.yMin) / Math.max(1e-6, prof.yMax - prof.yMin);
+    const f = Math.max(0, Math.min(1, t)) * (prof.n - 1);
+    const i0 = Math.floor(f), i1 = Math.min(prof.n - 1, i0 + 1);
+    const g = f - i0;
+    return (prof.rs[i0] * (1 - g) + prof.rs[i1] * g) * k;
+  }
+
+  /** 由轮廓积分估算容器容积（升，内壁按 0.86 收缩） */
+  _profileVolumeL(prof) {
+    if (!prof) return 0;
+    const dy = (prof.yMax - prof.yMin) / (prof.n - 1);
+    let sum = 0;
+    for (let i = 0; i < prof.n - 1; i++) {
+      const r0 = prof.rs[i] * 0.86, r1 = prof.rs[i + 1] * 0.86;
+      sum += Math.PI * ((r0 * r0 + r0 * r1 + r1 * r1) / 3) * dy;
+    }
+    return sum * 1000;
+  }
+
   /** 未旋转时相对 object 原点的局部包围盒（缓存；用于姿态旋转后的支撑补偿） */
   _restBox(item) {
     if (item._restBox) return item._restBox;
@@ -3933,12 +4128,19 @@ export class LabScene {
    */
   _applyPose(item, opts) {
     if (!item || !item.object) return false;
-    if (!item.pose) item.pose = { pitch: 0, yaw: item.rotY || 0 };
-    const prevPitch = Number(item.pose.pitch) || 0, prevYaw = Number(item.pose.yaw) || 0;
+    if (!item.pose) item.pose = { pitch: 0, yaw: item.rotY || 0, roll: 0 };
+    const live = !!(opts && opts.live); // 拖动预览：只更新变换，跳过内容物重建/碰撞烘焙/气路拓扑（松手后 commitPose 一次性补全）
+    // 上次真正应用过的姿态（不能用 item.pose：setPose/adjustPose 会先把 item.pose 改成新值再调进来，
+    // 拿 item.pose 当旧值会让 dp/dyaw 恒为 0 → 装在容器上的胶塞/导管等子件永远不跟着转）
+    const prevPitch = Number.isFinite(item._appliedPitch) ? item._appliedPitch : (Number(item.tiltDeg) || 0);
+    const prevYaw = Number.isFinite(item._appliedYaw) ? item._appliedYaw : (Number(item.rotY) || 0);
+    const prevRoll = Number.isFinite(item._appliedRoll) ? item._appliedRoll : 0;
     const pitch = Math.max(0, Math.min(180, Number(item.pose.pitch) || 0));
     const yaw = ((Number(item.pose.yaw) || 0) % 360 + 360) % 360;
+    const roll = ((((Number(item.pose.roll) || 0) + 180) % 360) + 360) % 360 - 180;
     item.pose.pitch = pitch;
     item.pose.yaw = yaw;
+    item.pose.roll = roll;
     // 清掉旧 setInverted 直接改 LOD 顶点的遗留，姿态全部由 object.quaternion 表达
     const lods = (item.object.userData && Array.isArray(item.object.userData.lods))
       ? item.object.userData.lods : item.object.children;
@@ -3950,7 +4152,7 @@ export class LabScene {
         delete v.userData._flipOrig;
       }
     }
-    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch * DEG, yaw * DEG, 0, 'YXZ'));
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch * DEG, yaw * DEG, roll * DEG, 'YXZ'));
     // 装配基准滚转（如插进胶塞的导气管要绕自身 Z 转 +90° 才竖直）：作为内禀姿态乘在最里层
     if (item._mountRoll) {
       q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), item._mountRoll));
@@ -3987,9 +4189,17 @@ export class LabScene {
     item.tiltDeg = pitch;
     item.inverted = pitch >= 165;
     item.rotY = yaw;
+    item._appliedPitch = pitch;
+    item._appliedYaw = yaw;
+    item._appliedRoll = roll;
     item.x = obj.position.x; item.y = obj.position.y; item.z = obj.position.z;
     // 倒置瞬间：敞口容器液体与固体按重力洒出，气体留下按密度判定
-    if (item.inverted && !wasInverted && !(opts && opts.keepContents) && Array.isArray(item.contents)) {
+    // （拖动预览阶段不洒，记下标记，松手 commitPose 时一次性结算）
+    const spillBlocked = !!(opts && opts.keepContents) || !Array.isArray(item.contents);
+    if (live) {
+      if (item.inverted && !wasInverted && !spillBlocked) item._pendingInvertSpill = true;
+    } else if (item.inverted && (item._pendingInvertSpill || !wasInverted) && !spillBlocked) {
+      item._pendingInvertSpill = false;
       const liquid = item.contents.filter((c) => c.kind === 'liquid');
       const solid = item.contents.filter((c) => c.kind === 'solid');
       if (liquid.length || solid.length) {
@@ -3999,13 +4209,17 @@ export class LabScene {
             (liquid.length && solid.length ? '与' : '') + (solid.length ? '固体' : '') + '洒出，气体按密度留存');
         }
       }
+    } else if (!item.inverted) {
+      item._pendingInvertSpill = false;
     }
-    this._syncContents(item);
-    if (!opts || !opts.skipBake) this.rebakeItem(item);
+    if (!live) {
+      this._syncContents(item);
+      if (!opts || !opts.skipBake) this.rebakeItem(item);
+    }
     // 组装在它上面的子件随姿态联动：挂点按新姿态重算，非夹持子件（如插在烧杯里的试管）同步转动
     if (!(opts && opts.fromHost)) {
-      const dp = pitch - prevPitch, dyaw = yaw - prevYaw;
-      if (Math.abs(dp) > 0.01 || Math.abs(dyaw) > 0.01) {
+      const dp = pitch - prevPitch, dyaw = yaw - prevYaw, droll = roll - prevRoll;
+      if (Math.abs(dp) > 0.01 || Math.abs(dyaw) > 0.01 || Math.abs(droll) > 0.01) {
         for (const c of this.placed) {
           if (!c.assembled || c.assembled.hostId !== item.id) continue;
           const role = c.assembled.role;
@@ -4017,37 +4231,147 @@ export class LabScene {
           if (role !== 'clamp' && c.name !== 'match' && c.pose) {
             c.pose.pitch = Math.max(0, Math.min(180, c.pose.pitch + dp));
             c.pose.yaw = ((c.pose.yaw + dyaw) % 360 + 360) % 360;
+            c.pose.roll = ((((Number(c.pose.roll) || 0) + droll + 180) % 360) + 360) % 360 - 180;
           }
-          this._applyPose(c, { keepContents: true, fromHost: true });
+          this._applyPose(c, { keepContents: true, fromHost: true, live });
           const dx = c.object.position.x - ox, dy = c.object.position.y - oy, dz = c.object.position.z - oz;
-          if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) > 1e-6) this._shiftChildren(c, dx, dy, dz);
+          if (!live && Math.abs(dx) + Math.abs(dy) + Math.abs(dz) > 1e-6) this._shiftChildren(c, dx, dy, dz);
         }
       }
     }
-    this.recomputeGasTopology();
+    if (this._rotGizmo && this._rotGizmo.visible && this._rotGizmoItem === item) this._placeRotGizmo(item);
+    if (!live) this.recomputeGasTopology();
     return true;
   }
 
-  /** 设置任意可调仪器的姿态（度） */
-  setPose(item, { pitch, yaw } = {}) {
+  /** 设置任意可调仪器的姿态（度）：pitch 倾角 / yaw 朝向 / roll 绕自身竖轴滚转；opts.live 拖动预览 */
+  setPose(item, { pitch, yaw, roll } = {}, opts) {
     if (!item || !POSEABLE.has(item.name)) return false;
+    if (!item.pose) item.pose = { pitch: Number(item.tiltDeg) || 0, yaw: Number(item.rotY) || 0, roll: 0 };
     if (Number.isFinite(Number(pitch))) item.pose.pitch = Number(pitch);
     if (Number.isFinite(Number(yaw))) item.pose.yaw = Number(yaw);
-    return this._applyPose(item);
+    if (Number.isFinite(Number(roll))) item.pose.roll = Number(roll);
+    return this._applyPose(item, opts);
   }
 
   /**
-   * 姿态连续增量（度）：倾角 dp、朝向 dyaw。供鼠标/触屏平滑拖动使用（不吸附档位）。
-   * 返回新姿态 { pitch, yaw } 或 null。
+   * 姿态连续增量（度）：三轴 dp（绕 X 倾角）、dyaw（绕 Y 朝向）、droll（绕 Z 滚转）。
+   * 供鼠标/触屏平滑拖动使用（不吸附档位）；opts.live=true 时只更新变换（拖动中用），松手再 commitPose。
+   * 返回新姿态 { pitch, yaw, roll } 或 null。
    */
-  adjustPose(item, dp, dyaw) {
+  adjustPose(item, dp, dyaw, droll, opts) {
     if (!item || !POSEABLE.has(item.name)) return null;
     const curP = item.pose ? (Number(item.pose.pitch) || 0) : (Number(item.tiltDeg) || 0);
     const curY = item.pose ? (Number(item.pose.yaw) || 0) : (Number(item.rotY) || 0);
+    const curR = item.pose ? (Number(item.pose.roll) || 0) : 0;
     const pitch = Math.max(0, Math.min(180, curP + (Number(dp) || 0)));
     const yaw = (((curY + (Number(dyaw) || 0)) % 360) + 360) % 360;
-    const ok = this.setPose(item, { pitch, yaw });
-    return ok ? { pitch: item.pose.pitch, yaw: item.pose.yaw } : null;
+    const roll = ((((curR + (Number(droll) || 0) + 180) % 360) + 360) % 360) - 180;
+    const ok = this.setPose(item, { pitch, yaw, roll }, opts);
+    return ok ? { pitch: item.pose.pitch, yaw: item.pose.yaw, roll: item.pose.roll } : null;
+  }
+
+  /** 拖动松手：一次性把预览姿态补全（液面/内容物重建、碰撞烘焙、气路拓扑） */
+  commitPose(item) {
+    if (!item || !item.object) return false;
+    this._applyPose(item);
+    for (const c of this.placed) {
+      if (c !== item && c.assembled && c.assembled.hostId === item.id) {
+        this._syncContents(c);
+        this.rebakeItem(c);
+      }
+    }
+    if (this._rotGizmo && this._rotGizmo.visible && this._rotGizmoItem === item) this._placeRotGizmo(item);
+    return true;
+  }
+
+  /** 三轴旋转手柄：三色坐标轴（X 红 / Y 绿 / Z 蓝），按住 G 时显示在目标仪器上 */
+  _ensureRotGizmo() {
+    if (this._rotGizmo || !this.root) return this._rotGizmo;
+    const g = new THREE.Group();
+    g.name = 'lab-rot-gizmo';
+    g.visible = false;
+    g.renderOrder = 30;
+    const mkAxis = (key, dir, hex) => {
+      const mat = new THREE.MeshBasicMaterial({
+        color: hex, depthTest: false, transparent: true, opacity: 0.95, fog: false,
+      });
+      const axis = new THREE.Group();
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.08, 6), mat);
+      shaft.position.y = 0.04;
+      const head = new THREE.Mesh(new THREE.ConeGeometry(0.011, 0.03, 10), mat);
+      head.position.y = 0.095;
+      axis.add(shaft, head);
+      if (dir === 'x') axis.rotation.z = -Math.PI / 2;
+      else if (dir === 'z') axis.rotation.x = Math.PI / 2;
+      axis.renderOrder = 30;
+      shaft.renderOrder = 30;
+      head.renderOrder = 30;
+      axis.userData.axis = key;
+      axis.userData.baseHex = hex;
+      axis.userData.mat = mat;
+      g.add(axis);
+      return axis;
+    };
+    const originMat = new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true, opacity: 0.9, fog: false });
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.009, 10, 8), originMat);
+    ball.renderOrder = 30;
+    g.add(ball);
+    g.userData.axes = {
+      x: mkAxis('x', 'x', 0xff5a5a),
+      y: mkAxis('y', 'y', 0x5ce07a),
+      z: mkAxis('z', 'z', 0x5a9dff),
+    };
+    g.userData.ball = ball;
+    this.root.add(g);
+    this._rotGizmo = g;
+    return g;
+  }
+
+  /** 显示三轴手柄（active: 'pitch' | 'yaw' | 'roll' | 'pitch+roll' 等，用于高亮当前操作轴） */
+  showRotationGizmo(item, active) {
+    if (!item || !item.object) return;
+    const g = this._ensureRotGizmo();
+    if (!g) return;
+    this._rotGizmoItem = item;
+    g.visible = true;
+    this._placeRotGizmo(item);
+    this._highlightRotGizmo(active);
+  }
+
+  hideRotationGizmo() {
+    if (this._rotGizmo) this._rotGizmo.visible = false;
+    this._rotGizmoItem = null;
+  }
+
+  _highlightRotGizmo(active) {
+    const g = this._rotGizmo;
+    if (!g || !g.userData || !g.userData.axes) return;
+    const a = String(active || '');
+    const set = (key, on) => {
+      const axis = g.userData.axes[key];
+      if (!axis || !axis.userData || !axis.userData.mat) return;
+      axis.userData.mat.opacity = on ? 1 : 0.28;
+      axis.scale.setScalar(on ? 1.18 : 1);
+    };
+    set('x', a.indexOf('pitch') >= 0);
+    set('y', a.indexOf('yaw') >= 0);
+    set('z', a.indexOf('roll') >= 0);
+  }
+
+  _placeRotGizmo(item) {
+    const g = this._rotGizmo;
+    if (!g || !item || !item.object) return;
+    const rest = this._restBox(item);
+    const c = rest ? rest.getCenter(new THREE.Vector3()) : new THREE.Vector3(0, 0.08, 0);
+    const size = rest ? rest.getSize(new THREE.Vector3()) : new THREE.Vector3(0.1, 0.1, 0.1);
+    const maxDim = Math.max(size.x, size.y, size.z, 0.04);
+    const s = Math.max(0.06, maxDim * 0.5) / 0.1;
+    const q = item.object.quaternion;
+    const p = c.clone().applyQuaternion(q).add(item.object.position);
+    g.position.copy(p);
+    g.quaternion.copy(q);
+    g.scale.setScalar(s);
   }
 
   /** 铁架台夹持仪器倾角连续增量（度，0..180）：夹点不动，只摆仪器 */

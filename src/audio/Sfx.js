@@ -176,3 +176,37 @@ export function playLabMatchStrike() {
   src.start();
   src.onended = () => { try { src.disconnect(); hp.disconnect(); gain.disconnect(); } catch (e) { /* 已断开 */ } };
 }
+
+// 实验室：瓶内受热膨胀顶飞橡胶塞（短促「啵」的一声）
+export function playLabStopperPop() {
+  const r = ready();
+  if (!r) return;
+  const { ac, vol } = r;
+  const t0 = ac.currentTime;
+  const osc = ac.createOscillator();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(240, t0);
+  osc.frequency.exponentialRampToValueAtTime(70, t0 + 0.12);
+  const gain = ac.createGain();
+  const peak = Math.min(0.4, 0.22 * vol * 4);
+  gain.gain.setValueAtTime(0.0001, t0);
+  gain.gain.exponentialRampToValueAtTime(Math.max(0.0003, peak), t0 + 0.008);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.16);
+  osc.connect(gain).connect(ac.destination);
+  osc.start(t0);
+  osc.stop(t0 + 0.2);
+  osc.onended = () => { try { osc.disconnect(); gain.disconnect(); } catch (e) { /* 已断开 */ } };
+  const nd = 0.09;
+  const nsrc = ac.createBufferSource();
+  nsrc.buffer = noiseBuffer(ac, nd, 2);
+  const lp = ac.createBiquadFilter();
+  lp.type = 'lowpass';
+  lp.frequency.value = 1600;
+  const ng = ac.createGain();
+  ng.gain.setValueAtTime(0.0001, t0);
+  ng.gain.exponentialRampToValueAtTime(Math.max(0.0003, peak * 0.7), t0 + 0.006);
+  ng.gain.exponentialRampToValueAtTime(0.0001, t0 + nd);
+  nsrc.connect(lp).connect(ng).connect(ac.destination);
+  nsrc.start(t0);
+  nsrc.onended = () => { try { nsrc.disconnect(); lp.disconnect(); ng.disconnect(); } catch (e) { /* 已断开 */ } };
+}

@@ -140,7 +140,7 @@ export class GasCompartment {
   constructor({
     id, kind = 'vessel', volumeL = 0.3, heightM = 0.1, zBottom = 0,
     layers = 6, T = T_AMBIENT, sealed = false, mouthDir = 'up',
-    portZ = null, air = true,
+    portZ = null, air = true, mouthAreaM2 = 0,
   }) {
     this.id = id;
     this.kind = kind;
@@ -163,7 +163,9 @@ export class GasCompartment {
     }
     this.portZ = portZ != null ? portZ
       : mouthDir === 'down' ? zBottom : mouthDir === 'up' ? zBottom + this.heightM : zBottom + this.heightM * 0.5;
-    this.mouthAreaM2 = Math.max(0.0004, (this.volumeL * 1e-3) / Math.max(0.002, this.heightM));
+    this.mouthAreaM2 = Math.max(0.00008, Number(mouthAreaM2) > 0
+      ? Number(mouthAreaM2)
+      : (this.volumeL * 1e-3) / Math.max(0.002, this.heightM));
   }
 
   /** 最接近世界高度 z 的单元 */
@@ -397,16 +399,25 @@ export class GasNetwork {
         const A = (comp.volumeL * 1e-3) / Math.max(0.001, comp.heightM); // m²
         const Plo = lo.pressure(), Phi = hi.pressure();
 
-        // 1) 声速级压强平衡：同一气腔内压强必须迅速一致，否则注入点会虚假高压/高压
+        // 1) 声速级压强平衡：同温（近似）等体积两层压平 = 每层总摩尔向相等靠拢。
+        //    只搬「压力差额的一半」并松弛：以前按 qL ≤ 45% 层体积的流量搬，Gv 极大时会一步过冲，
+        //    把顶层灌到超压又反向搬回来 → 数值振荡，重气被搅到瓶口随排气漏光。
         const dP = Plo - Phi;
         if (Math.abs(dP) > 1e-7) {
           const src = dP > 0 ? lo : hi, dst = dP > 0 ? hi : lo;
-          const Gv = 2.0 * (A / dz) * 1000; // L/(s·atm)
-          const qL = Math.min(Gv * Math.abs(dP) * h, src.volL * 0.45);
-          if (qL > 1e-9) {
-            const moved = src.takeVolume(qL);
-            dst.addMoles(moved);
-            for (const k in moved) this._recordFlow(lo.compId, hi.compId, k, moved[k], '压强平衡');
+          const nS = src.totalMol();
+          const pMid = (Plo + Phi) * 0.5;
+          const nSTarget = (pMid * src.volL) / (R_LATM * src.T);
+          const moveMol = Math.max(0, Math.min(nS, nS - nSTarget)) * 0.5;
+          if (moveMol > 1e-12 && nS > 1e-12) {
+            const frac = Math.min(1, moveMol / nS);
+            for (const k in src.n) {
+              const d = (src.n[k] || 0) * frac;
+              if (!(d > 0)) continue;
+              src.n[k] -= d;
+              dst.n[k] = (dst.n[k] || 0) + d;
+              this._recordFlow(src.compId, dst.compId, k, d, '压强平衡');
+            }
           }
         }
 
@@ -417,23 +428,23 @@ export class GasNetwork {
         const rhoLo = mLo * pAvg / (R_LATM * lo.T), rhoHi = mHi * pAvg / (R_LATM * hi.T);
         const rhoAvg = (rhoLo + rhoHi) * 0.5 || 1;
         if (mHi > mLo + 1e-4) {
-          const vg = Math.sqrt((G_ACCEL * (rhoHi - rhoLo) / rhoAvg) * dz);
-          const qL = this.gravityK * A * vg * h * 1000; // m³ → L
-          const f = Math.min(0.48, qL / Math.max(1e-4, Math.min(lo.volL, hi.volL)));
-          if (f > 1e-7) {
-            const loN = lo.n, hiN = hi.n;
-            for (const k in loN) {
-              const d = (loN[k] - (hiN[k] || 0)) * f;
-              if (d > 1e-12) this._recordFlow(lo.compId, hi.compId, k, d, '重力对流');
-              else if (d < -1e-12) this._recordFlow(hi.compId, lo.compId, k, -d, '重力对流');
-              loN[k] -= d; hiN[k] = (hiN[k] || 0) + d;
+          // 不稳定分层要「翻转」而不是把两层差值抹平：只互换两层组成比例（各自总摩尔不变，
+          // 避免与上面的压强平衡打架——压强平衡负责每层总 mol 拉平，翻转负责把重气换到底层、
+          // 轻气换到上层）。若只按差值匀给对层，结果只是平均成同一混合组成，重气会被搅到瓶口排掉。
+          const loN = lo.n, hiN = hi.n;
+          const loTot = lo.totalMol(), hiTot = hi.totalMol();
+          if (loTot > 1e-12 && hiTot > 1e-12) {
+            const loSnap = { ...loN }, hiSnap = { ...hiN };
+            const kLo = loTot / hiTot, kHi = hiTot / loTot;
+            for (const k in loSnap) {
+              const v = loSnap[k], h = hiSnap[k] || 0;
+              if (v > h + 1e-12) this._recordFlow(lo.compId, hi.compId, k, v - h, '重力对流');
+              else if (h > v + 1e-12) this._recordFlow(hi.compId, lo.compId, k, h - v, '重力对流');
             }
-            for (const k in hiN) {
-              if (k in loN) continue;
-              const d = hiN[k] * f;
-              this._recordFlow(hi.compId, lo.compId, k, d, '重力对流');
-              hiN[k] -= d; loN[k] = (loN[k] || 0) + d;
-            }
+            for (const k in loN) delete loN[k];
+            for (const k in hiN) delete hiN[k];
+            for (const k in hiSnap) loN[k] = hiSnap[k] * kLo;
+            for (const k in loSnap) hiN[k] = loSnap[k] * kHi;
           }
         }
         // 3) 组分浮力漂移：M_i 小于周围平均摩尔质量 → 相对空气上浮；大于则下沉。
@@ -454,7 +465,19 @@ export class GasNetwork {
           const conc = (donor.n[k] || 0) / donor.volL; // mol/L
           const move = Math.min((donor.n[k] || 0) * 0.3, conc * qL);
           if (move > 1e-12) {
+            // 等摩尔置换：重气下沉的同时把下层等量混合气换到上层，两层总摩尔不变，
+            // 否则会打破压强平衡 → 下一步压强平衡又把刚沉下的重气顶回去（来回搬运、持续排气泄漏）
             donor.n[k] -= move;
+            const rTot = recv.totalMol();
+            if (rTot > 1e-12) {
+              const fr = Math.min(1, move / rTot);
+              for (const q in recv.n) {
+                const dq = (recv.n[q] || 0) * fr;
+                if (!(dq > 1e-12)) continue;
+                recv.n[q] -= dq;
+                donor.n[q] = (donor.n[q] || 0) + dq;
+              }
+            }
             recv.n[k] = (recv.n[k] || 0) + move;
             this._recordFlow(donor.compId, recv.compId, k, move, '浮力分层');
           }

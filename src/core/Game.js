@@ -2686,10 +2686,10 @@ export class Game {
     });
     await this._lab.build();
     const spawn = this._lab.getSpawnPoint();
-    // 实验室整体放大 LAB_WORLD_SCALE（房间/桌面/仪器/试剂瓶统一 ×1.8），
-    // 学生保持小体型 0.42（身高约 0.71m），眼位抬到放大桌面（1.62m）之上 0.10m。
-    // 相对比例：学生只有实验桌高的 44%，仪器在画面里明显放大；眼位抬升只改相机，离场全部恢复。
-    const LAB_STUDENT_SCALE = 0.42;
+    // 实验室整体放大 LAB_WORLD_SCALE（房间/桌面/仪器/试剂瓶统一 ×1.8），台面高 0.90×1.8 = 1.62 m。
+    // 玩家用正常体型 1.0（碰撞身高 1.70 m，比台面高 0.08 m，不再缩小成小人），
+    // 眼位 1.72 m 刚好在台面上方 0.10 m，能看到整个台面与仪器又不会顶到天花板；离场全部恢复。
+    const LAB_STUDENT_SCALE = 1.0;
     const LAB_EYE_Y = 1.72;
     setStudentSceneScale(LAB_STUDENT_SCALE);
     if (this.localPlayer && this.localPlayer.physics) {
@@ -2700,7 +2700,10 @@ export class Game {
     this.camera.fov = 55;
     this.camera.near = 0.02;
     this.camera.updateProjectionMatrix();
-    if (spawn) this._teleportLocal(spawn.x, spawn.y, spawn.z);
+    if (spawn) {
+      spawn.y = Config.PLAYER_HEIGHT * LAB_STUDENT_SCALE; // 脚底落地（旧值 0.714 是 0.42 体型的身高，1.0 体型会在楼下卡住）
+      this._teleportLocal(spawn.x, spawn.y, spawn.z);
+    }
     // 专注视角：相机飞近某件仪器（拖动环绕 / 滚轮或双指缩放）；建造模式与准星交互共用同一个 onFocus
     this._labFocus = new LabFocus({
       camera: this.camera,

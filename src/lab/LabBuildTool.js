@@ -725,7 +725,7 @@ export class LabBuildTool {
     if (!item || !this.lab) return;
     const p = mv.pose || { pitch: mv.tiltDeg || 0, yaw: mv.rotY || 0 };
     if (mv.clampPivot) item._clampPivot = { ...mv.clampPivot };
-    item.pose = { pitch: mv.inverted && !p.pitch ? 180 : (p.pitch || 0), yaw: p.yaw || 0 };
+    item.pose = { pitch: mv.inverted && !p.pitch ? 180 : (p.pitch || 0), yaw: p.yaw || 0, roll: Number(p.roll) || 0 };
     if (typeof this.lab._applyPose === 'function') this.lab._applyPose(item, { keepContents: true });
     else if (item.pose.pitch && typeof this.lab.setTilt === 'function') this.lab.setTilt(item, item.pose.pitch);
   }
