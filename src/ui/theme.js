@@ -381,6 +381,10 @@ export function ensureTheme() {
     body.kui-classroom .hp-box,
     body.kui-classroom .atk-btn,
     body.kui-classroom .minimap,
+    body.kui-classroom .minimap-time,
+    body.kui-classroom .chat-root,
+    body.kui-classroom .mc-reset,
+    body.kui-classroom .mc-view,
     body.kui-classroom .kui-attack { display: none !important; }
     .kui-classroom-bar {
       position: fixed; right: calc(env(safe-area-inset-right, 0px) + 12px); top: calc(env(safe-area-inset-top, 0px) + 12px);

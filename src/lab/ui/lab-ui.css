@@ -315,9 +315,10 @@
 /* 数据面板切换条（LabPanels）：左上角，避开右上「退出教室/操作」条 */
 .lab-tabbar {
   position: fixed;
-  top: calc(env(safe-area-inset-top, 0px) + 12px);
-  left: calc(env(safe-area-inset-left, 0px) + 12px);
-  z-index: 9600;
+  /* 与右上实验室浮层同组、排在其下方；左上角让给 FPS 角标，避免按钮互相压住 */
+  top: calc(env(safe-area-inset-top, 0px) + 46px);
+  right: calc(env(safe-area-inset-right, 0px) + 12px);
+  z-index: 9590;
   display: flex;
   gap: 6px;
   align-items: center;
@@ -612,7 +613,7 @@
   .lab-focus-name { max-width: 24vw; font-size: 12px; }
   .lab-focus-use, .lab-focus-exit { min-height: 34px; padding: 0 11px; font-size: 12px; }
   /* 面板切换条保持左上（避开右上退出/操作条与右侧面板），紧凑不占视野 */
-  .lab-tabbar { gap: 4px; top: calc(env(safe-area-inset-top, 0px) + 8px); left: calc(env(safe-area-inset-left, 0px) + 8px); }
+  .lab-tabbar { gap: 4px; top: calc(env(safe-area-inset-top, 0px) + 40px); right: calc(env(safe-area-inset-right, 0px) + 6px); }
   .lab-tabbtn { min-height: 30px; padding: 5px 8px; font-size: 11.5px; }
 }
 @media (pointer: coarse) and (orientation: portrait) {
@@ -715,21 +716,12 @@ body.kui-classroom .kui-classroom-bar .kui-cb { padding: 6px 9px; font-size: 12p
 }
 .lab-flow-row:last-child { border-bottom: none; }
 
-/* ---- 情境感知操作条（不作为按钮堆叠，一次只给最可能的 1-2 个动作） ---- */
-.lab-context-bar {
-  position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
-  transform: translateX(-50%); z-index: 24;
-  display: flex; align-items: center; gap: 6px; max-width: min(92vw, 560px);
-  padding: 5px 8px; border-radius: 10px;
-  background: rgba(10, 22, 30, 0.82); border: 1px solid rgba(79, 209, 197, 0.32);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35); backdrop-filter: blur(8px);
-}
-.lab-context-hint {
-  color: #d7edf2; font-size: 12px; line-height: 1.3; white-space: nowrap;
-  overflow: hidden; text-overflow: ellipsis; max-width: 48vw;
-}
-.lab-context-bar .lab-btn--xs { flex: 0 0 auto; }
-@media (pointer: coarse) and (orientation: landscape) and (max-height: 400px) {
-  .lab-context-bar { bottom: calc(env(safe-area-inset-bottom, 0px) + 6px); padding: 3px 6px; }
-  .lab-context-hint { font-size: 11px; max-width: 38vw; }
+
+/* 手机横屏：跳跃键抬到仪器栏上方，避免半透明圆压住右下物品栏 */
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 460px) {
+  body.kui-classroom .mc-jump {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 60px);
+    right: calc(env(safe-area-inset-right, 0px) + 12px);
+    width: 44px; height: 44px;
+  }
 }

@@ -181,10 +181,12 @@ export function createMapIndex(scene, opts = {}) {
   function ensureCanvas() {
     if (mapCanvas) return;
     mapCanvas = document.createElement('canvas');
+    mapCanvas.className = 'minimap';
     mapCanvas.style.cssText =
       'position:fixed;z-index:10500;cursor:pointer;user-select:none;background:rgba(12,18,28,.82);';
     document.body.appendChild(mapCanvas);
     timeLabel = document.createElement('div');
+    timeLabel.className = 'minimap-time';
     timeLabel.style.cssText =
       'position:fixed;z-index:10500;color:#fff;font:600 15px/1.2 var(--kui-font,system-ui);' +
       'text-shadow:0 1px 3px rgba(0,0,0,.9);pointer-events:none;background:transparent;';

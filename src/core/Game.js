@@ -109,7 +109,7 @@ async function _fetchRemoteScene(game, scene, roots, target) {
     buildEditorLights(scene, data); // 远端光源覆盖打包数据；函数内部会先清掉上一次的光源，不会重复叠加
     game._applyBoundary(data.boundary); // 边界（空气墙）：没有该字段时保持默认，行为与改动前一致
     game._applyTrack(data.track);       // 赛道（校园狂飙）：没有该字段时保持默认演示赛道
-    game._applyMapGround(!!data.noFloor); // 自带地板的地图（教室）隐藏默认大地面
+    game._applyMapGround(!!data.noFloor, game._mapId); // 自带地板的地图（教室/实验室）隐藏默认大地面
     game._setupGala(data);                // 跨年晚会：场景里的告示牌决定舞台位置
     // 实验沙盒：lab 地图没有 glb（placed 为空），房间与桌台必须由程序化场景补建，
     // 否则 ?map=lab 直达会落进空场景（没有地板、没有桌台）。
@@ -2452,22 +2452,25 @@ export class Game {
   // 入口映射：顶栏按钮文案 → 服务端 scenes/<id>.json 的 id。主地图 id 为空串。
   // 地图自带地板时隐藏默认大地面（仅影响渲染；物理地面由 PlayerPhysics 的 groundY 管，与此无关）
   // 同时切换「精简 UI」：教室这类地图只留退出 + 操作说明，技能栏/背包/对战等都藏掉
-  _applyMapGround(noFloor) {
+  _applyMapGround(noFloor, mapId) {
+    // 实验室自带程序化房间地板，同样走「精简 UI」：隐藏主地图顶栏/雷达/血条/技能栏，
+    // 只留右上实验室浮层 + 底部仪器栏 + 准星操作条，避免整套主地图 UI 叠在实验台上。
+    const clean = !!noFloor || mapId === 'lab';
     const ground = this._sceneryRoots && this._sceneryRoots[0];
-    if (ground) ground.visible = !noFloor;
-    document.body.classList.toggle('kui-classroom', !!noFloor);
+    if (ground) ground.visible = !clean;
+    document.body.classList.toggle('kui-classroom', clean);
     this._updateSkillBarVisibility();
-    // 教室地图：清掉篮球（球场在主地图，球的 mesh 留在场景里会从教室窗外看到）
+    // 独立室内地图：清掉篮球（球场在主地图，球的 mesh 留在场景里会从教室窗外看到）
     if (this.basketball) {
-      if (noFloor) this.basketball.clear();
+      if (clean) this.basketball.clear();
       else this.basketball.setColliders(this.colliders);
     }
-    // 教室地图：清掉学生 NPC / 巡视老师（他们是主地图的玩法元素；教室是独立空间）。
+    // 独立室内地图：清掉学生 NPC / 巡视老师（他们是主地图的玩法元素）。
     // 切回主地图后由服务端快照自动重建（applySnapshot 每帧拉），不用手动恢复。
     // ⚠ 必须同时挡住快照入口：只 clear() 的话下一帧快照又把它们加回来了（教室里仍能看到学生）。
-    this._npcSuppressed = !!noFloor;
-    if (noFloor && this.schoolNpc) this.schoolNpc.clear();
-    if (noFloor) this._ensureClassroomBar();
+    this._npcSuppressed = clean;
+    if (clean && this.schoolNpc) this.schoolNpc.clear();
+    if (clean) this._ensureClassroomBar();
     else if (this._classroomBar) this._classroomBar.style.display = 'none';
   }
   // 教室地图右上角浮层：退出 + 操作说明（切回主地图时整条隐藏）
@@ -2596,7 +2599,7 @@ export class Game {
       this._applyBoundary(data.boundary || defaultBoundary());
       this._applyTrack(data.track || defaultTrack()); // 同理：主地图没存赛道时回落默认演示赛道，别把教室的赛道带过来
       // 教室这类「自带地板」的地图：隐藏默认大地面（roots[0] = 地面），切回主地图时恢复
-      this._applyMapGround(!!data.noFloor);
+      this._applyMapGround(!!data.noFloor, id);
       this._setupGala(data);   // 跨年晚会：新地图里的告示牌决定舞台位置（没有告示牌 = 该图没有晚会）
       // 实验沙盒：lab 地图没有 glb，房间与桌台全部程序化生成，必须在传送之前建好
       await this._setupLab(id);

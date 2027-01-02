@@ -53,7 +53,8 @@ export class FormulaKeyboard {
       });
       input.addEventListener('focus', this._onFocus = () => this.show());
       this._build();
-      this.show();
+      // 默认收起：挂载即展开会常驻遮挡整块屏幕（尤其手机横屏），点输入框才弹出
+      this.hide();
     } else {
       // 桌面端：保留实体键盘；附加一个「键盘」按钮按需展开
       this._build();
