@@ -35,6 +35,7 @@ import { analyze } from './chem/index.js';
 import {
   T_AMBIENT, specificHeat, heatCapacity, phaseName, stepThermal, coolingPower, contentPhase,
 } from './chem/phase.js';
+import { initKinetics, stepKinetics, estimateDuration } from './chem/kinetics.js';
 import { CIRCUIT_META, isCircuitItem, solveLabCircuit } from './physics/circuitLab.js';
 import { FluidSolver, LIQUID_VISCOSITY } from './physics/fluid.js';
 import { GasNetwork } from './physics/gas.js';
@@ -638,6 +639,24 @@ function mixLiquidRgb(liquids) {
   }
   if (w <= 0) return [0.82, 0.92, 1];
   return [r / w, g / w, b / w];
+}
+
+// 液体运动黏度：按主成分查表并按温度 Arrhenius 降黏（升温变稀，沸腾时更明显）
+function liquidViscosityAt(liquids, temperatureK) {
+  let mu = 0, w = 0;
+  for (const c of (liquids || [])) {
+    const f = String(c && c.formula || '');
+    let base = LIQUID_VISCOSITY.default;
+    if (LIQUID_VISCOSITY[f] != null) base = LIQUID_VISCOSITY[f];
+    else if (f === 'H2O' || f === 'NaOH' || f === 'HCl' || f === 'NaCl') base = LIQUID_VISCOSITY.water;
+    else if (f === 'C2H5OH' || f === 'CH3CH2OH') base = LIQUID_VISCOSITY.ethanol;
+    else if (f === 'H2SO4') base = LIQUID_VISCOSITY.sulfuric_acid;
+    const wt = Number(c.mass) > 0 ? Number(c.mass) : 10;
+    mu += base * wt; w += wt;
+  }
+  const mu0 = w > 0 ? mu / w : LIQUID_VISCOSITY.water;
+  const T = Number(temperatureK) > 0 ? Number(temperatureK) : T_AMBIENT;
+  return Math.max(0.005, Math.min(0.9, mu0 * Math.exp(1800 * (1 / T - 1 / T_AMBIENT))));
 }
 
 // 液体体积 → 液面高度比例：按质量换算（水溶液 ≈ 1 g/mL，容器有效容积按 100 mL 折 0.62 满刻度）
@@ -2379,17 +2398,29 @@ export class LabScene {
     this.recomputeGasTopology();
   }
 
-  /** 反应产生的气体：按真实摩尔数注入物理气体网络，由压强/浮力/重力流自行迁移 */
+  /** 反应产气：按真实摩尔数注入物理气体网络，由压强/浮力/重力流自行迁移 */
+  _routeGasMol(source, formula, mol) {
+    if (!source || !formula || !(mol > 0)) return false;
+    const box = this._containerBox(source);
+    const injectZ = box ? box.min.y + (box.max.y - box.min.y) * 0.12 : 0.9;
+    // 每次注入不超过一个物理份，避免局部虚假高压
+    let left = Number(mol);
+    let ok = false;
+    for (let i = 0; i < 200 && left > 1e-9; i++) {
+      const amount = Math.min(GAS_UNIT_MOL, left);
+      if (this.gasNetwork.inject(source.id, formula, amount, injectZ)) ok = true;
+      left -= amount;
+    }
+    return ok;
+  }
+
+  /** 兼容旧调用：按份注入一组气体 */
   _routeGas(source, gases) {
     if (!gases || !gases.length) return false;
-    const box = source ? this._containerBox(source) : null;
-    const injectZ = box ? box.min.y + (box.max.y - box.min.y) * 0.12 : 0.9;
     let ok = false;
     for (const f of gases) {
-      const mw = formulaMw(f);
-      if (!mw) continue;
-      const amount = GAS_UNIT_MOL; // 每份 0.002 mol ≈ 0.05 L @25°C 1 atm（与 gasUnitsOf 同一摩尔尺度）
-      if (source && this.gasNetwork.inject(source.id, f, amount, injectZ)) ok = true;
+      if (!formulaMw(f)) continue;
+      if (this._routeGasMol(source, f, GAS_UNIT_MOL)) ok = true;
     }
     return ok;
   }
@@ -2848,6 +2879,7 @@ export class LabScene {
         }
         const F = item._fluid;
         F.setBounds({ radius: pr * 0.95, bottom: bottom + 0.001, top: bottom + height * 0.98 });
+        F.viscosity = liquidViscosityAt(liquid, item.temperatureK);
         F.setVolume(volL * targetLevel, Math.max(0.001, volL), massG);
         item._fluidMesh = null;
         body.visible = true;
@@ -3200,6 +3232,9 @@ export class LabScene {
       if (Math.abs(item._reactionHeatJ) < 0.1) item._reactionHeatJ = 0;
     }
     const res = stepThermal(item, Q, dt, { extraC: 25, maxT: 900 });
+    if (item._fluid) {
+      item._fluid.viscosity = liquidViscosityAt(item.contents.filter((c) => c.kind === 'liquid'), item.temperatureK);
+    }
     const comp = this.gasNetwork.get(item.id);
     if (comp) comp.setTemperature(item.temperatureK);
     const box = this._containerBox(item);
@@ -3699,11 +3734,12 @@ export class LabScene {
     const formulas = (item.contents || []).map((c) => c.formula).filter(Boolean);
     if (!formulas.length) return null;
     const heat = this.isHeated(item);
+    const T = Number(item.temperatureK) > 0 ? item.temperatureK : T_AMBIENT;
     let hit = null;
     try {
       hit = predictReaction(formulas, heat
-        ? { T: 373.15, forceFast: true, heat: true, catalysts: formulas }
-        : { catalysts: formulas });
+        ? { T, forceFast: true, heat: true, catalysts: formulas }
+        : { T, catalysts: formulas });
     } catch (e) { hit = null; }
     if (!hit || !hit.result || !hit.result.ok) return null;
     const v = hit.result.verdict;
@@ -4070,13 +4106,29 @@ export class LabScene {
       title: (hit.rule && hit.rule.title) || hit.result.equation || '',
       formulas: (item.contents || []).map((c) => c.formula).filter(Boolean),
     });
+    // 先收尾上一段反应，再基于最新 contents 做化学计量与动力学规划
+    if (item.reaction) this._finishReaction(item);
     const instant = !!(opts && opts.instant);
     const plan = this._planReaction(item, hit);
-    const duration = this._reactionDuration(hit, this.isHeated(item), plan.extent);
-    if (item.reaction) this._finishReaction(item); // 上一段还没完：先收尾
-    if (instant || duration <= 0.05) {
-      // 单一注气入口：瞬时反应在这里按份注入，渐进反应在 _updateReaction / _finishReaction 注入
-      if (plan.gases && plan.gases.length) this._routeGas(item, plan.gases);
+    const comp = this.gasNetwork.get(item.id);
+    const heated = this.isHeated(item);
+    const kin = initKinetics(item, hit, plan.stoich, {
+      sealed: !!(comp && comp.sealed),
+      ignited: heated || (Array.isArray(hit.rule && hit.rule.fx) && hit.rule.fx.indexOf('boom') >= 0),
+    });
+    const eta = kin ? estimateDuration(kin, item.temperatureK) : 0;
+    if (instant || !kin || !(Number.isFinite(eta) && eta > 0.05)) {
+      // 单一注气入口：瞬时反应按真实摩尔数注入全部气态产物与总反应热
+      if (kin) {
+        for (const p of kin.products) {
+          if (p.activity === 'gas') this._routeGasMol(item, p.formula, p.coeff * kin.extentMax);
+        }
+        if (Number.isFinite(kin.dH)) {
+          item._reactionHeatJ = (item._reactionHeatJ || 0) - kin.dH * 1000 * kin.extentMax;
+        }
+      } else if (plan.gases && plan.gases.length) {
+        this._routeGas(item, plan.gases);
+      }
       this._applyFinal(item, plan, true);
       return { duration: 0, instant: true, progress: 1, extent: plan.extent };
     }
@@ -4086,7 +4138,7 @@ export class LabScene {
     const prodRgb = finalLiquids.length ? mixLiquidRgb(finalLiquids) : baseRgb;
     const gasPhen = plan.finalPhen.indexOf('gas') >= 0 || plan.gases.length > 0;
     const reaction = {
-      hit, t: 0, duration, progress: 0,
+      hit, kin, t: 0, duration: Math.max(0.1, Math.round(eta * 10) / 10), progress: 0,
       finalContents: plan.finalContents, finalPhen: plan.finalPhen,
       gases: plan.gases, gasLeft: plan.gases.slice(),
       gasCarry: 0, bubbleTimer: 0,
@@ -4190,35 +4242,20 @@ export class LabScene {
     };
   }
 
-  /** 反应时长（秒）：按现象类型给默认值；反应物质的量越多越久；放热/加热加速；爆炸最短 */
-  _reactionDuration(hit, heated, extent) {
-    const fx = (hit.rule && hit.rule.fx) || [];
-    const ph = (hit.result && hit.result.phenomena) || [];
-    const has = (k) => fx.indexOf(k) >= 0 || ph.indexOf(k) >= 0;
-    let d = 2.0;
-    if (has('boom')) d = 0.9;
-    else if (has('flash')) d = 1.4;
-    else if (has('gas') && has('precipitate')) d = 3.2;
-    else if (has('gas')) d = 3.0;
-    else if (has('precipitate')) d = 2.6;
-    else if (has('color')) d = 2.4;
-    else if (has('heat')) d = 2.0;
-    if (heated) d *= 0.6;
-    // 变化量跟着物质的量走：ξ = 0.05 mol 约 1.25 倍时长，ξ 很小也至少 0.65 倍
-    const scale = Number(extent) > 0 ? Math.min(1.7, Math.max(0.65, 0.65 + (Number(extent) / 0.05) * 0.6)) : 1;
-    d *= scale;
-    return Math.max(0.5, Math.round(d * 10) / 10);
-  }
-
-  /** 反应推进（每帧，LabScene.update 里调用）：颜色渐变 / 沉淀析出 / 冒泡 / 导气 / 定时收尾 */
+  /** 反应推进（每帧，LabScene.update 里调用）：Arrhenius + 质量作用定律积分 → 颜色/沉淀/冒泡/导气/反应热 */
   _updateReaction(item, dt) {
     const r = item.reaction;
     if (!r) return;
     r.t += dt;
-    const raw = Math.min(1, r.t / r.duration);
-    // 速率随反应物消耗而变慢：开始快、后段拖尾
-    const p = 1 - Math.pow(1 - raw, 1.7);
+    const step = stepKinetics(r.kin, dt, { T: item.temperatureK });
+    const p = step.progress;
     r.progress = p;
+    // 反应焓逐子步释放，喂给热学模块升温，形成「升温 → k(T) 增大 → 加速」闭环
+    if (step.heatJ) item._reactionHeatJ = (item._reactionHeatJ || 0) + step.heatJ;
+    // 气态产物按真实摩尔速率注入物理气腔（不按动画秒数匀速发牌）
+    for (const f in step.gasDelta) {
+      if (step.gasDelta[f] > 0) this._routeGasMol(item, f, step.gasDelta[f]);
+    }
     // 液体颜色沿进度渐变（不是瞬间跳色）
     const S = item._liqState;
     if (S && (S.has || r.finalContents.some((c) => c.kind === 'liquid'))) {
@@ -4239,16 +4276,6 @@ export class LabScene {
       r.bubbleTimer -= dt;
       if (!item._bubbles && r.bubbleTimer <= 0) { this._startBubbles(item); r.bubbleTimer = 1.5; }
     }
-    // 导气管：气体一份一份送进接收容器（不是瞬间全过去）
-    if (r.gasLeft.length) {
-      const per = r.duration / (r.gases.length * 3 + 1);
-      r.gasCarry += dt;
-      while (r.gasCarry >= per && r.gasLeft.length) {
-        r.gasCarry -= per;
-        const g = r.gasLeft.shift();
-        this._routeGas(item, [g]);
-      }
-    }
     // 爆炸：进度到 0.3 左右才炸（先有剧烈反应，再轰）
     if (r.boomAt >= 0 && !r.boomDone && p >= r.boomAt) {
       r.boomDone = true;
@@ -4257,7 +4284,7 @@ export class LabScene {
       this._spawnPhenomenaFx(item, boomFx);
       r.fxSpawned = true;
     }
-    if (raw >= 1) this._finishReaction(item);
+    if (step.done) this._finishReaction(item);
   }
 
   /** 反应中沉淀缓慢铺满杯底（scale 从 0.15 → 1） */
@@ -4283,11 +4310,30 @@ export class LabScene {
     m.scale.set(s, 1, s);
   }
 
-  /** 反应收尾：气体余量送走，换成最终内容物并重画 */
+  /** 反应收尾：补齐剩余动力学进度（气体 / 反应热），换成最终内容物并重画 */
   _finishReaction(item) {
     const r = item && item.reaction;
     if (!r) return;
-    if (r.gasLeft.length) { this._routeGas(item, r.gasLeft.slice()); r.gasLeft.length = 0; }
+    if (r.kin) {
+      // 有动力学状态时只按未完成的 ξ 补齐，绝不走旧 gasLeft 兜底（否则重复注气）
+      if (!r.kin.done) {
+        const left = Math.max(0, r.kin.extentMax - r.kin.extent);
+        if (left > 1e-9) {
+          for (const p of r.kin.products) {
+            if (p.activity === 'gas') this._routeGasMol(item, p.formula, p.coeff * left);
+          }
+          if (Number.isFinite(r.kin.dH)) {
+            item._reactionHeatJ = (item._reactionHeatJ || 0) - r.kin.dH * 1000 * left;
+          }
+          r.kin.extent = r.kin.extentMax;
+          r.kin.done = true;
+          r.progress = 1;
+        }
+      }
+    } else if (r.gasLeft && r.gasLeft.length) {
+      this._routeGas(item, r.gasLeft.slice());
+      r.gasLeft.length = 0;
+    }
     item.reaction = null;
     this._applyFinal(item, r, !r.fxSpawned);
   }
@@ -4303,9 +4349,9 @@ export class LabScene {
         S.rgbTarget = mixLiquidRgb(liq);
       }
     }
-    // 气体唯一入口在 startReaction / _updateReaction / _finishReaction，此处不再重复注气。
-    // 反应焓注入体系热容（放热升温、吸热降温，驱动相变）
-    if (Number.isFinite(plan.dH) && Number.isFinite(plan.extent)) {
+    // 气体与反应焓由动力学逐子步注入（startReaction / _updateReaction / _finishReaction），此处不重复。
+    // 无动力学状态（兜底调用）时才一次性注入反应热。
+    if (!plan.kin && Number.isFinite(plan.dH) && Number.isFinite(plan.extent)) {
       item._reactionHeatJ = (item._reactionHeatJ || 0) - plan.dH * 1000 * plan.extent;
     }
     this._syncContents(item);
@@ -4333,7 +4379,8 @@ export class LabScene {
       const formulas = item.contents.map((c) => c.formula).filter(Boolean);
       if (!formulas.length) continue;
       let hit = null;
-      try { hit = predictReaction(formulas, { T: 373.15, forceFast: true, heat: true }); }
+      const T = Number(item.temperatureK) > 0 ? item.temperatureK : T_AMBIENT;
+      try { hit = predictReaction(formulas, { T, forceFast: true, heat: true, catalysts: formulas }); }
       catch (e) { hit = null; }
       if (!hit || !hit.result || !hit.result.ok) continue;
       const v = hit.result.verdict;
@@ -4400,7 +4447,7 @@ export class LabScene {
     return {
       progress: r.progress,
       duration: r.duration,
-      remaining: Math.max(0, r.duration - r.t),
+      remaining: Math.max(0, (r.duration || 0) * (1 - r.progress)),
       label: r.label,
       extent: r.extent || 0,
       limiting: r.limiting || null,

@@ -43,6 +43,9 @@ export class FluidSolver {
     this.neighborCount = new Int32Array(N);
     this.cellHead = new Int32Array(512);
     this.cellNext = new Int32Array(N);
+    this._cx = new Int16Array(N);
+    this._cy = new Int16Array(N);
+    this._cz = new Int16Array(N);
     this._hashScale = 1 / this.h;
     this._seed = 1337;
   }
@@ -129,7 +132,9 @@ export class FluidSolver {
     const N = this.n, h = this.h, inv = this._hashScale;
     const head = this.cellHead, next = this.cellNext;
     head.fill(-1);
-    const cx = new Int16Array(N), cy = new Int16Array(N), cz = new Int16Array(N);
+    const cx = this._cx, cy = this._cy, cz = this._cz;
+    // ⚠ 此 hash 会使同一邻居在 27 桶查询中被重复计入；重复权重已参与 restDensity=4 的密度标定，
+    //   切勿改成无冲突 hash（否则 ρ 偏低、C=0，液柱会塌成一层）。
     const hash = (x, y, z) => {
       const ix = ((x * inv) | 0) & 63;
       const iy = ((y * inv) | 0) & 63;
@@ -339,11 +344,13 @@ export class FluidSolver {
     const r = Math.hypot(x, z);
     if (r > R) {
       const s = R / r;
-      this.pos[k] = x * s;
-      this.pos[k + 2] = z * s;
-      // 只有真正越过杯沿（高于开口）且被推向侧壁的粒子才视作溢出
-      if (openTop && y > top - this.rp) {
+      // 只有液面越过杯沿且仍具有向外径向速度的粒子才真正翻越溢出，其余贴壁回流
+      const outward = x * this.vel[k] + z * this.vel[k + 2];
+      if (openTop && y > top - this.rp * 1.5 && outward > 0) {
         this.pos[k + 1] = top + this.h * 0.5;
+      } else {
+        this.pos[k] = x * s;
+        this.pos[k + 2] = z * s;
       }
       this.vel[k] *= 0.2; this.vel[k + 2] *= 0.2;
     }
@@ -360,20 +367,23 @@ export class FluidSolver {
     return ys[Math.min(ys.length - 1, Math.floor(ys.length * 0.9))];
   }
 
-  /** 液面最大倾斜（用于校验重力水平性） */
+  /** 液面最大倾斜（最小二乘平面 y = a + bx + cz 的梯度模，用于校验重力水平性） */
   surfaceTilt() {
     if (this.n < 6) return 0;
-    let sx = 0, sz = 0, sxx = 0, szz = 0, sxz = 0, sxy = 0, szy = 0;
+    let sx = 0, sy = 0, sz = 0, sxx = 0, sxy = 0, sxz = 0, syz = 0, szz = 0;
     const inv = 1 / this.n;
     for (let i = 0; i < this.n; i++) {
       const x = this.pos[i * 3], y = this.pos[i * 3 + 1], z = this.pos[i * 3 + 2];
-      sx += x; sz += z; sxx += x * x; szz += z * z; sxz += x * z; sxy += x * y; szy += z * y;
+      sx += x; sy += y; sz += z;
+      sxx += x * x; sxy += x * y; sxz += x * z; syz += z * y; szz += z * z;
     }
     const a = sxx - sx * sx * inv, b = szz - sz * sz * inv, c = sxz - sx * sz * inv;
+    const d = sxy - sx * sy * inv, e = syz - sz * sy * inv;
     const det = a * b - c * c;
     if (Math.abs(det) < 1e-12) return 0;
-    const gx = (b * (sxy - sx * (this.surfaceHeight() * inv)) - c * (szy - sz * (this.surfaceHeight() * inv))) / det;
-    return Math.hypot(gx, 0);
+    const bx = (b * d - c * e) / det;
+    const bz = (a * e - c * d) / det;
+    return Math.hypot(bx, bz);
   }
 }
 

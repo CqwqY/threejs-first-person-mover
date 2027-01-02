@@ -473,7 +473,7 @@ export class GasNetwork {
     }
   }
 
-  /** 单子步：压差边输运 */
+  /** 单子步：按组分分压差输运（互扩散），总净流量受总压差与流导约束 */
   _stepEdges(h) {
     for (const e of this.edges) {
       const ca = this.comps.get(e.aComp), cb = this.comps.get(e.bComp);
@@ -485,15 +485,33 @@ export class GasNetwork {
       const cellA = e.aCell || ca.portCell, cellB = e.bCell || cb.portCell;
       const dP = cellA.pressure() - cellB.pressure();
       if (Math.abs(dP) < 1e-7) continue;
-      const src = dP > 0 ? cellA : cellB;
-      const dst = dP > 0 ? cellB : cellA;
-      const qL = Math.min(G * Math.abs(dP) * h, src.volL * 0.6);
-      if (!(qL > 1e-9)) continue;
-      const moved = src.takeVolume(qL);
-      dst.addMoles(moved);
-      for (const k in moved) {
-        this._recordFlow(src.compId, dst.compId, k, moved[k],
-          e.valveOpen === false ? '关阀阻断' : '压差输运');
+      const budget = Math.min(G * Math.abs(dP) * h, Math.max(cellA.volL, cellB.volL) * 0.6);
+      if (!(budget > 1e-9)) continue;
+
+      // 每个组分沿自身分压梯度流动：顶部富集的轻气被优先采进导管，而非被空气整体稀释拖走
+      const keys = new Set([...Object.keys(cellA.n), ...Object.keys(cellB.n)]);
+      const flows = [];
+      let sumPos = 0, sumNeg = 0;
+      for (const k of keys) {
+        const pa = (cellA.n[k] || 0) * R_LATM * cellA.T / cellA.volL;
+        const pb = (cellB.n[k] || 0) * R_LATM * cellB.T / cellB.volL;
+        const q = G * (pa - pb) * h;
+        if (q > 1e-10) sumPos += q;
+        else if (q < -1e-10) sumNeg -= q;
+        flows.push({ k, q });
+      }
+      const scale = Math.min(1, budget / Math.max(sumPos, sumNeg, 1e-12));
+      for (const { k, q } of flows) {
+        const vol = Math.abs(q) * scale;
+        if (!(vol > 1e-10)) continue;
+        const src = q > 0 ? cellA : cellB;
+        const dst = q > 0 ? cellB : cellA;
+        const mol = Math.min((src.n[k] || 0) * 0.6, (src.n[k] || 0) * vol / src.volL);
+        if (mol > 1e-12) {
+          src.n[k] = (src.n[k] || 0) - mol;
+          dst.n[k] = (dst.n[k] || 0) + mol;
+          this._recordFlow(src.compId, dst.compId, k, mol, '压差输运');
+        }
       }
     }
   }

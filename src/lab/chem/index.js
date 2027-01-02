@@ -145,6 +145,7 @@ export function analyze(eq, opts = {}) {
     deltaE: v.deltaE,
     catalyst: cat ? cat.catalyst : null,
     catalystLabel: cat ? cat.label : null,
+    catalystFactor,
     phenomena,
     phenomenaText: describePhenomena(phenomena),
     reactants: reaction.reactants.map((x) => ({ formula: keyOf(x.sp), coef: x.coef })),

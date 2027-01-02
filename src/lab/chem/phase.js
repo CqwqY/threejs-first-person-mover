@@ -333,9 +333,14 @@ export function stepThermal(item, Q, dt = 0, opts = {}) {
   return { T: item.temperatureK, events, changed, Qused };
 }
 
-/** 环境散热功率（W）：近似牛顿冷却定律 */
-export function coolingPower(temperatureK, areaCm2 = 40, h = 0.0012) {
-  return h * Math.max(1, areaCm2) * (temperatureK - T_AMBIENT);
+/** 环境散热功率（W）：牛顿冷却 + 线性化辐射（4σ ε A T³ ΔT，玻璃 ε≈0.85） */
+export function coolingPower(temperatureK, areaCm2 = 40, h = 0.0012, emissivity = 0.85) {
+  const dT = temperatureK - T_AMBIENT;
+  const A = Math.max(1, areaCm2);
+  const conv = h * A * dT;
+  const rad = 4 * 5.670374419e-8 * emissivity * (A * 1e-4)
+    * Math.pow(Math.max(1, temperatureK), 3) * dT;
+  return conv + rad;
 }
 
 export default {
