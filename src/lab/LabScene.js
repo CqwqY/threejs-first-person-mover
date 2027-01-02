@@ -210,12 +210,23 @@ const PROC_ITEMS = {
   },
 };
 
-// 组装规则：child -> 有序 [{ role, hosts }]（先匹配排在前面的 host；onTop 放上去 / under 垫下面 / clamp 夹在杆侧）
+// 组装规则：child -> 有序 [{ role, hosts }]（先匹配排在前面的 host）
+// role: onTop 放上去（host 倒置时即倒扣）/ under 垫下面 / clamp 夹在杆侧 / rack 试管架 / inside 插入容器内部
+// 支持任意姿态组装：倾斜或倒置的试管可插进烧杯，烧杯也可倒扣在试管 / 集气瓶上。
 const ASSEMBLY = {
   wire_gauze: [{ role: 'onTop', hosts: ['tripod', 'iron_ring'] }],
-  beaker_100: [{ role: 'onTop', hosts: ['wire_gauze', 'tripod', 'iron_ring'] }],
-  beaker_250: [{ role: 'onTop', hosts: ['wire_gauze', 'tripod', 'iron_ring'] }],
-  beaker_500: [{ role: 'onTop', hosts: ['wire_gauze', 'tripod', 'iron_ring'] }],
+  beaker_100: [
+    { role: 'onTop', hosts: ['wire_gauze', 'tripod', 'iron_ring'] },
+    { role: 'onTop', hosts: ['test_tube', 'gas_jar'] },
+  ],
+  beaker_250: [
+    { role: 'onTop', hosts: ['wire_gauze', 'tripod', 'iron_ring'] },
+    { role: 'onTop', hosts: ['test_tube', 'gas_jar'] },
+  ],
+  beaker_500: [
+    { role: 'onTop', hosts: ['wire_gauze', 'tripod', 'iron_ring'] },
+    { role: 'onTop', hosts: ['test_tube', 'gas_jar'] },
+  ],
   flask_conical: [{ role: 'onTop', hosts: ['wire_gauze', 'tripod', 'iron_ring'] }],
   evaporating_dish: [{ role: 'onTop', hosts: ['wire_gauze', 'tripod', 'iron_ring'] }],
   crucible: [{ role: 'onTop', hosts: ['wire_gauze', 'tripod', 'iron_ring'] }],
@@ -229,12 +240,19 @@ const ASSEMBLY = {
   test_tube: [
     { role: 'rack', hosts: ['test_tube rack'] },
     { role: 'clamp', hosts: ['iron_stand'] },
+    { role: 'inside', hosts: ['beaker_250', 'beaker_500', 'beaker_100', 'gas_jar', 'flask_conical', 'flask_round'] },
   ],
   flask_round: [{ role: 'clamp', hosts: ['iron_stand'] }],
   condenser: [{ role: 'clamp', hosts: ['iron_stand'] }],
   separatory_funnel: [{ role: 'clamp', hosts: ['iron_stand'] }],
-  thermometer: [{ role: 'clamp', hosts: ['iron_stand'] }],
-  dropper: [{ role: 'clamp', hosts: ['iron_stand'] }],
+  thermometer: [
+    { role: 'clamp', hosts: ['iron_stand'] },
+    { role: 'inside', hosts: ['beaker_250', 'beaker_500', 'beaker_100', 'flask_conical'] },
+  ],
+  dropper: [
+    { role: 'clamp', hosts: ['iron_stand'] },
+    { role: 'inside', hosts: ['test_tube', 'beaker_250', 'flask_conical', 'gas_jar'] },
+  ],
   combustion_spoon: [{ role: 'clamp', hosts: ['iron_stand'] }],
   iron_clamp: [{ role: 'clamp', hosts: ['iron_stand'] }],
   delivery_tube: [
@@ -319,8 +337,16 @@ function gasUnitsOf(mol) {
   return Math.max(1, Math.min(6, Math.round((Number(mol) || 0) / GAS_UNIT_MOL)));
 }
 
-// 铁架台 / 仪器倾斜档位（度）：按 E 或「倾斜」按钮逐档循环
-const TILT_STEPS = [0, 15, 30, 45];
+// 仪器姿态档位（度）：pitch 绕局部 X 轴（180° = 倒置），yaw 绕世界 Y 轴（朝向）
+const PITCH_STEPS = [0, 15, 30, 45, 60, 75, 90, 135, 180];
+const CLAMP_PITCH_STEPS = [0, 15, 30, 45, 90, 180];
+const YAW_STEPS = [0, 45, 90, 135, 180, 225, 270, 315];
+// 可调整姿态的仪器；铁架台 / 三脚架 / 石棉网 / 酒精灯 / 试剂架 / 通风橱本体固定不动
+export const POSEABLE = new Set([
+  ...CONTAINERS,
+  'funnel_glass', 'dropper', 'thermometer', 'combustion_spoon',
+  'delivery_tube', 'iron_clamp', 'glass_rod', 'tweezers',
+]);
 
 
 export class LabScene {
@@ -1020,8 +1046,14 @@ export class LabScene {
       assembled: null,   // 组装关系：{ hostId, role: 'onTop' | 'under' | 'clamp' }
       heated: false,
       closed: false,     // 电学开关：闭合 true / 断开 false（其他元件不用）
-      inverted: false,   // 容器倒置（瓶口向下，用向下排空气法收集比空气轻的气体）
-      tiltDeg: 0,        // 铁架台/仪器倾斜角（度，0~45；铁架台倾斜带动夹持仪器）
+      pose: { pitch: 0, yaw: r }, // 统一刚体姿态：pitch 绕局部 X 轴（度，0..180，180=倒置），yaw 绕世界 Y 轴（度）
+      inverted: false,   // 兼容派生量：pose.pitch >= 165（瓶口向下，用向下排空气法收集比空气轻的气体）
+      tiltDeg: 0,        // 兼容派生量：pose.pitch
+      _poseBaseY: y,     // 未旋转时的支撑高度（桌面高度或夹点基准）
+      _poseBaseX: px,
+      _poseBaseZ: pz,
+      _restBox: null,    // 未旋转相对 object 原点的局部包围盒（缓存）
+      _clampPivot: null, // 仅 role=clamp 子件：{ x, y, z } 铁夹夹点，调朝向时绕它旋转
       air: null,         // 敞口容器内的环境空气（成分/体积/被气体排出的比例）
     };
     object.userData.labId = item.id;
@@ -1431,7 +1463,10 @@ export class LabScene {
         role,
       };
     }
-    if (role === 'onTop') return { x: hp.x, y: hb.max.y, z: hp.z, role };
+    // 挂点按 host 当前姿态旋转：host 倒置时 onTop 自动变成「扣在它原底部上方」，
+    // inside 则跟着插进倾斜/倒置 host 的内部。
+    const qh = host.object.quaternion || new THREE.Quaternion();
+    const local = new THREE.Vector3();
     if (role === 'clamp') {
       const hgt = Math.max(0.05, hb.max.y - hb.min.y);
       let n = 0;
@@ -1439,21 +1474,32 @@ export class LabScene {
         if (c.assembled && c.assembled.hostId === host.id && c.assembled.role === 'clamp') n++;
       }
       const frac = CLAMP_SLOTS[Math.min(n, CLAMP_SLOTS.length - 1)];
-      return { x: hp.x + 0.075, y: hb.min.y + hgt * frac, z: hp.z, role };
+      local.set(0.075, hb.min.y - hp.y + hgt * frac, 0).applyQuaternion(qh);
+      const p = { x: hp.x + local.x, y: hp.y + local.y, z: hp.z + local.z, role };
+      p.pivot = { x: p.x, y: p.y, z: p.z };
+      return p;
     }
-    return { x: hp.x, y: hp.y, z: hp.z, role }; // under
+    if (role === 'inside') local.set(0, (hb.min.y - hp.y) + (hb.max.y - hb.min.y) * 0.35, 0).applyQuaternion(qh);
+    else if (role === 'onTop') local.set(0, hb.max.y - hp.y, 0).applyQuaternion(qh);
+    else local.set(0, hb.min.y - hp.y, 0).applyQuaternion(qh); // under
+    return { x: hp.x + local.x, y: hp.y + local.y, z: hp.z + local.z, role };
   }
 
-  /** 把 child 吸附到 host 上，host 上原有的子件一起跟着平移 */
+  /** 把 child 吸附到 host 上，host 上原有的子件一起跟着平移（保留 child 自身姿态） */
   _attachTo(host, child, role) {
     const pose = this._attachPose(host, child.name, role);
     if (!pose) return false;
     const ox = child.object.position.x, oy = child.object.position.y, oz = child.object.position.z;
     child.x = pose.x; child.y = pose.y; child.z = pose.z;
     child.object.position.set(pose.x, pose.y, pose.z);
+    child._poseBaseX = pose.x; child._poseBaseY = pose.y; child._poseBaseZ = pose.z;
+    child._clampPivot = role === 'clamp' && pose.pivot ? { ...pose.pivot } : null;
     child.object.updateMatrixWorld(true);
     child.assembled = { hostId: host.id, role };
-    const dx = pose.x - ox, dy = pose.y - oy, dz = pose.z - oz;
+    if (child.pose && (child.pose.pitch || child.pose.yaw)) this._applyPose(child);
+    const dx = child.object.position.x - ox;
+    const dy = child.object.position.y - oy;
+    const dz = child.object.position.z - oz;
     if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) > 1e-6) this._shiftChildren(child, dx, dy, dz);
     return true;
   }
@@ -1854,12 +1900,48 @@ export class LabScene {
     return item._liqState;
   }
 
-  /** 每帧液体模拟：液面平滑推移 + 晃动弹簧 + 颜色平滑混合（不是瞬间跳变） */
+  /** 按世界水平面斜切液柱侧壁与液面（局部空间：容器旋转后液面仍保持世界水平） */
+  _writeLiquidGeometry(L, hc, nLocal, phase, amp) {
+    const seg = L.seg, r = L.radius, bot = L.bottom + 0.001;
+    const topMax = L.bottom + L.height * 0.98;
+    const center = Math.max(bot, Math.min(topMax, hc));
+    const ny = Math.max(0.08, nLocal.y);
+    const bp = L.body.geometry.attributes.position.array;
+    const sp = L.surf.geometry.attributes.position.array;
+    const ys = new Array(seg + 1);
+    const cs = new Array(seg + 1), sn = new Array(seg + 1);
+    for (let i = 0; i <= seg; i++) {
+      const a = (i / seg) * Math.PI * 2;
+      cs[i] = Math.cos(a); sn[i] = Math.sin(a);
+      const rim = center - (nLocal.x * cs[i] + nLocal.z * sn[i]) * r / ny;
+      ys[i] = Math.max(bot, Math.min(topMax, rim + Math.sin(phase + a * 2) * amp));
+    }
+    for (let i = 0; i < seg; i++) {
+      const b0 = i * 18;
+      const x0 = r * cs[i], z0 = r * sn[i], x1 = r * cs[i + 1], z1 = r * sn[i + 1];
+      bp[b0 + 0] = x0; bp[b0 + 1] = bot; bp[b0 + 2] = z0;
+      bp[b0 + 3] = x1; bp[b0 + 4] = bot; bp[b0 + 5] = z1;
+      bp[b0 + 6] = x1; bp[b0 + 7] = ys[i + 1]; bp[b0 + 8] = z1;
+      bp[b0 + 9] = x0; bp[b0 + 10] = bot; bp[b0 + 11] = z0;
+      bp[b0 + 12] = x1; bp[b0 + 13] = ys[i + 1]; bp[b0 + 14] = z1;
+      bp[b0 + 15] = x0; bp[b0 + 16] = ys[i]; bp[b0 + 17] = z0;
+      const s0 = i * 9;
+      sp[s0 + 0] = 0; sp[s0 + 1] = center; sp[s0 + 2] = 0;
+      sp[s0 + 3] = x1; sp[s0 + 4] = ys[i + 1]; sp[s0 + 5] = z1;
+      sp[s0 + 6] = x0; sp[s0 + 7] = ys[i]; sp[s0 + 8] = z0;
+    }
+    L.body.geometry.attributes.position.needsUpdate = true;
+    L.surf.geometry.attributes.position.needsUpdate = true;
+    L.body.geometry.computeVertexNormals();
+    L.surf.geometry.computeVertexNormals();
+  }
+
+  /** 每帧液体模拟：液面平滑推移 + 晃动弹簧 + 颜色平滑 + 世界水平斜切几何 */
   _updateLiquid(item, dt) {
     const S = item._liqState;
     if (!S) return;
     dt = Math.min(0.05, Math.max(0.0001, dt || 0));
-    // 液面平滑推移（加药 / 反应生成水 / 清空）
+    // 液面平滑推移（加药 / 反应生成水 / 清空 / 倾斜溢出）
     const prev = S.level;
     S.level += (S.levelTarget - S.level) * (1 - Math.exp(-dt * 3.8));
     if (Math.abs(S.levelTarget - S.level) < 0.0006) S.level = S.levelTarget;
@@ -1881,18 +1963,31 @@ export class LabScene {
     // 颜色渐变（混合 / 反应变色）
     const ck = 1 - Math.exp(-dt * 2.4);
     for (let i = 0; i < 3; i++) S.rgb[i] += (S.rgbTarget[i] - S.rgb[i]) * ck;
-    // 应用给网格
+    // 应用给网格：把世界上方向变换到容器局部空间，液面按它斜切
     const L = item._liquid;
     if (!L) return;
-    const h = Math.max(0.0008, S.level * L.height);
-    L.body.scale.y = h;
-    L.body.position.y = L.bottom + h / 2 + 0.001;
-    L.surf.position.y = L.bottom + h + 0.0015;
-    if (item._meniscus) item._meniscus.position.y = L.bottom + h + 0.001;
-    S.phase += dt * (item._bubbles ? 5.5 : 1.8);
-    const amp = item._bubbles ? 0.03 : 0.011;
-    const rip = Math.sin(S.phase) * amp;
-    L.surf.rotation.set(-Math.PI / 2 + S.tx + rip, 0, S.tz + Math.cos(S.phase * 0.7) * amp * 0.6);
+    const qInv = (item.object.quaternion || new THREE.Quaternion()).clone().invert();
+    const nLocal = new THREE.Vector3(0, 1, 0).applyQuaternion(qInv);
+    const visible = nLocal.y > 0.08 && S.level > 0.001 && L.body.geometry.attributes.position;
+    L.body.visible = !!visible;
+    L.surf.visible = !!visible;
+    if (item._meniscus) item._meniscus.visible = !!visible;
+    if (visible) {
+      // 晃动与沸腾扰动并入局部法线
+      const amp = item._bubbles ? 0.03 : 0.011;
+      const wobble = new THREE.Vector3(
+        nLocal.x + S.tx * 0.35,
+        nLocal.y,
+        nLocal.z + S.tz * 0.35,
+      ).normalize();
+      const hc = L.bottom + Math.max(0.0008, S.level * L.height);
+      S.phase += dt * (item._bubbles ? 5.5 : 1.8);
+      this._writeLiquidGeometry(L, hc, wobble, S.phase, amp);
+      if (item._meniscus) {
+        item._meniscus.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), wobble);
+        item._meniscus.position.set(0, hc, 0);
+      }
+    }
     L.mat.color.setRGB(S.rgb[0], S.rgb[1], S.rgb[2]);
     if (!item.reaction) {
       for (let i = 0; i < 3; i++) if (Math.abs(S.rgbTarget[i] - S.rgb[i]) < 0.002) S.rgb[i] = S.rgbTarget[i];
@@ -1904,10 +1999,12 @@ export class LabScene {
     if (!item || !item.object) return;
     this._clearFx(item);
     const g = this._ensureFx(item);
-    const box = this._containerBox(item);
+    // 用未旋转局部盒做内容物基准：倾斜/倒置后液面仍按真实重力斜切，不会跟包围盒错位
+    const rest = this._restBox(item);
+    const box = rest || this._containerBox(item);
     if (!box) return;
     const size = box.getSize(new THREE.Vector3());
-    const bottom = box.min.y - item.object.position.y; // 容器内底（局部 y）
+    const bottom = rest ? rest.min.y : box.min.y - item.object.position.y;
     const height = Math.max(0.004, size.y);
     const radius = Math.max(0.004, Math.min(size.x, size.z) * 0.5);
     const liquid = item.contents.filter((c) => c.kind === 'liquid');
@@ -1915,50 +2012,47 @@ export class LabScene {
     const gas = item.contents.filter((c) => c.kind === 'gas');
     const precip = (item.phenomena || []).indexOf('precipitate') >= 0;
 
-    // ---- 液体（带模拟：液面高度 / 颜色混合 / 晃动表面；状态存 item._liqState）----
+    // ---- 液体（带模拟：液面高度 / 颜色混合 / 世界水平斜切；状态存 item._liqState）----
     const S = this._initLiqState(item);
     if (liquid.length) {
       const targetLevel = liquidLevelOf(liquid);
       S.levelTarget = targetLevel;
       S.rgbTarget = mixLiquidRgb(liquid);
       if (!S.has) { S.has = true; S.level = targetLevel; S.rgb = S.rgbTarget.slice(); }
-      const h0 = Math.max(0.001, S.level * height);
+      const seg = 20;
       const pr = radius * 0.62;
       const mat = new THREE.MeshStandardMaterial({
         color: new THREE.Color(S.rgb[0], S.rgb[1], S.rgb[2]), transparent: true, opacity: precip ? 0.88 : 0.62,
-        roughness: 0.15, metalness: 0.0, depthWrite: false,
+        roughness: 0.15, metalness: 0.0, depthWrite: false, side: THREE.DoubleSide,
       });
-      // 液柱：单位高圆柱，按 scale.y 伸缩成当前液面高度（顶面不封口，由下面的液面圆片盖住）
-      const body = new THREE.Mesh(new THREE.CylinderGeometry(pr, pr * 0.97, 1, 20, 1, true), mat);
-      body.position.set(0, bottom + h0 / 2 + 0.001, 0);
-      body.scale.y = h0;
+      const bodyGeo = new THREE.BufferGeometry();
+      bodyGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(seg * 6 * 3), 3));
+      const surfGeo = new THREE.BufferGeometry();
+      surfGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(seg * 3 * 3), 3));
+      const body = new THREE.Mesh(bodyGeo, mat);
       body.renderOrder = 12;
       body.castShadow = false;
       body.receiveShadow = false;
       body.name = 'lab-liquid';
       g.add(body);
-      // 液面：可倾斜的圆片，每帧按晃动角速度倾转（倒水 / 反应冒泡 / 挪动容器都会晃）
-      const surf = new THREE.Mesh(new THREE.CircleGeometry(pr * 1.015, 20), mat);
-      surf.rotation.x = -Math.PI / 2;
-      surf.position.set(0, bottom + h0 + 0.0015, 0);
+      const surf = new THREE.Mesh(surfGeo, mat);
       surf.renderOrder = 12;
       surf.castShadow = false;
       surf.receiveShadow = false;
       surf.name = 'lab-surface';
       g.add(surf);
-      // 弯月面：贴壁一圈细环，让液面与玻璃壁的接触更真实（跟液面同步升降）
+      // 弯月面：贴壁一圈细环，法线对齐世界水平
       const men = new THREE.Mesh(
         new THREE.TorusGeometry(pr * 0.985, 0.0011, 6, 24),
         mat,
       );
-      men.rotation.x = Math.PI / 2;
-      men.position.y = bottom + h0 + 0.001;
       men.renderOrder = 12;
       men.castShadow = false;
       men.name = 'lab-meniscus';
       g.add(men);
       item._meniscus = men;
-      item._liquid = { body, surf, mat, bottom, height, radius: pr };
+      item._liquid = { body, surf, mat, bottom, height, radius: pr, seg };
+      this._updateLiquid(item, 0);
     } else if (S.has) {
       S.levelTarget = 0; // 液体被倒空：液面平滑降到 0
     }
@@ -2071,8 +2165,11 @@ export class LabScene {
         const m = new THREE.Mesh(
           new THREE.CylinderGeometry(radius * 0.92, radius * 0.92, gh, 16, 1, true), mat,
         );
-        // 重气体沉底（向上排空气法把空气从上口顶出）；轻气体浮在上部（倒置集气瓶时用向下排空气法留住）
-        const gy = layer === 'light'
+        // 重气体沉在世界下方、轻气体浮在世界上方；容器倒置时局部上下翻转
+        const qInvG = (item.object.quaternion || new THREE.Quaternion()).clone().invert();
+        const nLocalG = new THREE.Vector3(0, 1, 0).applyQuaternion(qInvG);
+        const atLocalTop = nLocalG.y < 0 ? (layer === 'heavy') : (layer === 'light');
+        const gy = atLocalTop
           ? bottom + height - cursor - gh / 2
           : bottom + cursor + gh / 2 + 0.002;
         m.position.set(0, gy, 0);
@@ -2099,12 +2196,7 @@ export class LabScene {
         }
       }
     }
-    // 容器倾斜时液面仍保持世界水平（相对容器反向转回倾斜角）
-    if (item.tiltDeg && item._liquid) {
-      const td = item.tiltDeg * DEG;
-      if (item._liquid.surf) item._liquid.surf.rotation.x = -Math.PI / 2 - td;
-      if (item._meniscus) item._meniscus.rotation.x = Math.PI / 2 - td;
-    }
+    // 液面水平由 _updateLiquid 按 nLocal 斜切几何实现，这里不再旋转 mesh
   }
 
   /** 容器容积（升）：由可见玻璃模型的半径与高度按圆柱近似 */
@@ -2118,6 +2210,10 @@ export class LabScene {
     const r = item.reaction;
     const p = r ? r.progress : 0;
     const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), V = new THREE.Vector3(), S = new THREE.Vector3();
+    // 重力方向变换到容器局部空间：倾斜时颗粒沿低侧滑移堆积
+    const qInv = (item.object.quaternion || new THREE.Quaternion()).clone().invert();
+    const gLocal = new THREE.Vector3(0, -1, 0).applyQuaternion(qInv);
+    const sliding = dt > 0 && (Math.abs(gLocal.x) + Math.abs(gLocal.z) > 0.01);
     for (const im of item._grains) {
       const ud = im.userData;
       if (!ud || !ud.data) continue;
@@ -2129,6 +2225,20 @@ export class LabScene {
           const target = ud.bottom + d.sz;
           if (isPrecip) d.y = Math.max(target, d.y + d.vy * dt);
           else if (d.y > target) d.y = Math.max(target, d.y - 0.012 * dt);
+          if (sliding && !isPrecip) {
+            d.vx = (d.vx || 0) + gLocal.x * 0.06 * dt;
+            d.vz = (d.vz || 0) + gLocal.z * 0.06 * dt;
+            d.x += d.vx * dt;
+            d.z += d.vz * dt;
+            const lim = (ud.radius || 0.02) * 0.58;
+            const rr = Math.hypot(d.x, d.z);
+            if (rr > lim) {
+              d.x = d.x / rr * lim;
+              d.z = d.z / rr * lim;
+              d.vx *= 0.3;
+              d.vz *= 0.3;
+            }
+          }
         }
         const s = d.sz * shrink;
         if (ud.form === 'strip') S.set(s * 1.6, s, s);
@@ -2139,6 +2249,66 @@ export class LabScene {
         im.setMatrixAt(i, M);
       }
       im.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  /**
+   * 倾斜溢出：按容器几何算临界角 tan(pitch) > (H - h) / R。
+   * 细长试管可倾到 ~80° 才洒，粗烧杯约 45° 即洒；超过临界角后液体按重力连续流出，
+   * 倾角 > 60° 时固体颗粒向低侧滑出。倒置（>=165°）由 _applyPose 一次性清空。
+   */
+  _updateSpill(item, dt) {
+    if (!(dt > 0) || !Array.isArray(item.contents)) return;
+    const pitch = item.pose ? item.pose.pitch : (item.tiltDeg || 0);
+    if (pitch < 20 || pitch >= 165) return;
+    const rest = this._restBox(item);
+    if (!rest) return;
+    const H = Math.max(0.01, rest.max.y - rest.min.y);
+    const R = Math.max(0.004, Math.min(rest.max.x - rest.min.x, rest.max.z - rest.min.z) * 0.5 * 0.62);
+    const S = this._initLiqState(item);
+    const liquids = item.contents.filter((c) => c.kind === 'liquid' && Number(c.mass) > 0);
+    const solids = item.contents.filter((c) => c.kind === 'solid' && Number(c.mass) > 0);
+    let changed = false;
+    if (liquids.length && S.level > 0.001) {
+      const h = S.level * H;
+      const over = Math.tan(pitch * DEG) - (H - h) / R;
+      if (over > 0) {
+        const drain = Math.min(0.55, over * 1.1 * dt);
+        for (const c of liquids) c.mass *= (1 - drain);
+        const total = liquids.reduce((s, c) => s + c.mass, 0);
+        if (total < 0.0005) {
+          item.contents = item.contents.filter((c) => c.kind !== 'liquid');
+          S.levelTarget = 0;
+        } else {
+          S.levelTarget = Math.max(0, S.levelTarget * (1 - drain));
+        }
+        changed = true;
+        this._spillToastT = Math.max(0, (this._spillToastT || 0) - dt);
+        if (this._spillToastT <= 0) {
+          this._spillToastT = 1.5;
+          if (this.onToast) this.onToast('倾斜溢出：液体从瓶口流出（倾角 ' + Math.round(pitch) + '°）');
+        }
+      }
+    }
+    if (solids.length && pitch > 60) {
+      const rate = Math.min(0.6, (pitch - 60) * 0.012 * dt);
+      for (const c of solids) c.mass *= (1 - rate);
+      const total = solids.reduce((s, c) => s + c.mass, 0);
+      if (total < 0.0005) item.contents = item.contents.filter((c) => c.kind !== 'solid');
+      changed = true;
+      this._solidSpillToastT = Math.max(0, (this._solidSpillToastT || 0) - dt);
+      if (this._solidSpillToastT <= 0 && pitch > 75) {
+        this._solidSpillToastT = 1.5;
+        if (this.onToast) this.onToast('固体颗粒沿低侧滑出容器');
+      }
+    }
+    this._solidSpillToastT = Math.max(0, (this._solidSpillToastT || 0) - dt);
+    if (changed) {
+      item._spillSyncT = (item._spillSyncT || 0) + dt;
+      if (item._spillSyncT >= 0.25 || !item.contents.some((c) => c.kind === 'liquid' || c.kind === 'solid')) {
+        item._spillSyncT = 0;
+        this._syncContents(item);
+      }
     }
   }
 
@@ -2177,14 +2347,20 @@ export class LabScene {
           gases.push(entry);
         }
       }
+      // 瓶口朝向由姿态决定，而不是布尔 inverted
+      const pitchG = item.pose ? item.pose.pitch : (item.tiltDeg || 0);
+      const mouthDown = pitchG > 105; // 瓶口朝下：重气体从下方沉出，轻气体留存
+      const mouthUp = pitchG < 75;    // 瓶口朝上：轻气体从上口逸出，重气体留存
       for (const c of gases) {
         const ratio = c.ratio != null ? c.ratio : (densityRatio(c.formula) || 1);
         const light = c.layer === 'light' || ratio < 0.95;
         let rate = 0;
-        if (light && !item.inverted) {
+        if (light && mouthUp) {
           rate = 0.35 + Math.min(1.8, (1 - ratio) * 3.4);
-        } else if (item.inverted && !light) {
+        } else if (mouthDown && !light) {
           rate = 0.35; // 倒置后瓶口向下，比空气重的气体从下方瓶口沉出
+        } else if (!mouthUp && !mouthDown) {
+          rate = 0.28; // 横放：轻重气体都从侧倾瓶口与空气快速交换
         } else if (item.name !== 'gas_jar') {
           rate = 0.02; // 敞口烧杯/试管里即使重气体也会慢慢扩散回空气
         }
@@ -2203,34 +2379,80 @@ export class LabScene {
     }
   }
 
-  /** 集气瓶正放 / 倒置（兼容旧接口）：倒置后瓶口向下，用向下排空气法收集比空气轻的气体 */
-  setJarInverted(item, on) {
-    if (!item || item.name !== 'gas_jar') return false;
-    return this.setInverted(item, on);
+  /** 未旋转时相对 object 原点的局部包围盒（缓存；用于姿态旋转后的支撑补偿） */
+  _restBox(item) {
+    if (item._restBox) return item._restBox;
+    const obj = item.object;
+    const q = obj.quaternion.clone(), p = obj.position.clone();
+    const rx = obj.rotation.x, ry = obj.rotation.y, rz = obj.rotation.z;
+    obj.quaternion.identity();
+    obj.position.set(0, 0, 0);
+    obj.updateMatrixWorld(true);
+    const b = this._containerBox(item);
+    obj.quaternion.copy(q);
+    obj.position.copy(p);
+    obj.rotation.set(rx, ry, rz);
+    obj.updateMatrixWorld(true);
+    if (!b) return null;
+    item._restBox = b.clone();
+    return item._restBox;
   }
 
   /**
-   * 装置正放 / 倒置：试管、烧杯、烧瓶、集气瓶等容器都支持。
-   * 翻转可见 LOD 模型并补偿高度；倒置后敞口容器里的液体/固体洒出，气体按密度重新判定留存。
+   * 统一刚体姿态：pitch 绕局部 X 轴（0..180°，180°=倒置），yaw 绕世界 Y 轴（0..360°）。
+   * 夹在铁架台上的仪器绕铁夹夹点摆动（夹点不动）；桌面仪器旋转后最低点贴合桌面。
+   * 液面与内容物按世界重力重算；倒置瞬间液体/固体洒出，气体按密度留存。
    */
-  setInverted(item, on) {
-    if (!item || !item.object || !CONTAINERS.has(item.name)) return false;
-    const next = !!on;
-    if (!!item.inverted === next) return next;
-    const box = this._containerBox(item);
-    const height = box ? Math.max(0.02, box.max.y - box.min.y) : 0.1;
+  _applyPose(item, opts) {
+    if (!item || !item.object) return false;
+    if (!item.pose) item.pose = { pitch: 0, yaw: item.rotY || 0 };
+    const prevPitch = Number(item.pose.pitch) || 0, prevYaw = Number(item.pose.yaw) || 0;
+    const pitch = Math.max(0, Math.min(180, Number(item.pose.pitch) || 0));
+    const yaw = ((Number(item.pose.yaw) || 0) % 360 + 360) % 360;
+    item.pose.pitch = pitch;
+    item.pose.yaw = yaw;
+    // 清掉旧 setInverted 直接改 LOD 顶点的遗留，姿态全部由 object.quaternion 表达
     const lods = (item.object.userData && Array.isArray(item.object.userData.lods))
       ? item.object.userData.lods : item.object.children;
     for (const v of lods) {
-      if (!v || !v.isObject3D) continue;
-      if (!v.userData._flipOrig) v.userData._flipOrig = { rx: v.rotation.x, y: v.position.y };
-      const o = v.userData._flipOrig;
-      v.rotation.x = o.rx + (next ? Math.PI : 0);
-      v.position.y = o.y + (next ? height : 0);
+      if (v && v.userData && v.userData._flipOrig) {
+        const o = v.userData._flipOrig;
+        v.rotation.x = o.rx;
+        v.position.y = o.y;
+        delete v.userData._flipOrig;
+      }
     }
-    item.inverted = next;
-    if (next && Array.isArray(item.contents)) {
-      // 敞口容器倒置：液体与固体洒出，气体留下按密度判定（轻气体留在倒置瓶内，重气体沉出）
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch * DEG, yaw * DEG, 0, 'YXZ'));
+    const rest = this._restBox(item);
+    const obj = item.object;
+    if (item._clampPivot && rest) {
+      // 夹点不动：仪器绕夹点摆动，夹点位于容器高度 60% 处
+      const H = Math.max(0.02, rest.max.y - rest.min.y);
+      const v = new THREE.Vector3(0, H * 0.6, 0).applyQuaternion(q);
+      obj.position.set(item._clampPivot.x - v.x, item._clampPivot.y - v.y, item._clampPivot.z - v.z);
+      item._poseBaseX = obj.position.x; item._poseBaseY = obj.position.y; item._poseBaseZ = obj.position.z;
+    } else if (rest) {
+      // 桌面支撑补偿：旋转后包围盒最低点刚好落在原支撑面
+      let minY = Infinity;
+      for (const cx of [rest.min.x, rest.max.x]) {
+        for (const cy of [rest.min.y, rest.max.y]) {
+          for (const cz of [rest.min.z, rest.max.z]) {
+            const y = new THREE.Vector3(cx, cy, cz).applyQuaternion(q).y;
+            if (y < minY) minY = y;
+          }
+        }
+      }
+      obj.position.set(item._poseBaseX, item._poseBaseY - (Number.isFinite(minY) ? minY : 0), item._poseBaseZ);
+    }
+    obj.quaternion.copy(q);
+    obj.updateMatrixWorld(true);
+    const wasInverted = !!item.inverted;
+    item.tiltDeg = pitch;
+    item.inverted = pitch >= 165;
+    item.rotY = yaw;
+    item.x = obj.position.x; item.y = obj.position.y; item.z = obj.position.z;
+    // 倒置瞬间：敞口容器液体与固体按重力洒出，气体留下按密度判定
+    if (item.inverted && !wasInverted && !(opts && opts.keepContents) && Array.isArray(item.contents)) {
       const liquid = item.contents.filter((c) => c.kind === 'liquid');
       const solid = item.contents.filter((c) => c.kind === 'solid');
       if (liquid.length || solid.length) {
@@ -2242,9 +2464,53 @@ export class LabScene {
       }
     }
     this._syncContents(item);
-    this.rebakeItem(item);
+    if (!opts || !opts.skipBake) this.rebakeItem(item);
+    // 组装在它上面的子件随姿态联动：挂点按新姿态重算，非夹持子件（如插在烧杯里的试管）同步转动
+    if (!(opts && opts.fromHost)) {
+      const dp = pitch - prevPitch, dyaw = yaw - prevYaw;
+      if (Math.abs(dp) > 0.01 || Math.abs(dyaw) > 0.01) {
+        for (const c of this.placed) {
+          if (!c.assembled || c.assembled.hostId !== item.id) continue;
+          const role = c.assembled.role;
+          const attach = this._attachPose(item, c.name, role);
+          if (!attach) continue;
+          const ox = c.object.position.x, oy = c.object.position.y, oz = c.object.position.z;
+          c._poseBaseX = attach.x; c._poseBaseY = attach.y; c._poseBaseZ = attach.z;
+          if (role === 'clamp' && attach.pivot) c._clampPivot = { ...attach.pivot };
+          if (role !== 'clamp' && c.pose) {
+            c.pose.pitch = Math.max(0, Math.min(180, c.pose.pitch + dp));
+            c.pose.yaw = ((c.pose.yaw + dyaw) % 360 + 360) % 360;
+          }
+          this._applyPose(c, { keepContents: true, fromHost: true });
+          const dx = c.object.position.x - ox, dy = c.object.position.y - oy, dz = c.object.position.z - oz;
+          if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) > 1e-6) this._shiftChildren(c, dx, dy, dz);
+        }
+      }
+    }
     if (this.links.length) this._refreshLinks();
-    return next;
+    return true;
+  }
+
+  /** 设置任意可调仪器的姿态（度） */
+  setPose(item, { pitch, yaw } = {}) {
+    if (!item || !POSEABLE.has(item.name)) return false;
+    if (Number.isFinite(Number(pitch))) item.pose.pitch = Number(pitch);
+    if (Number.isFinite(Number(yaw))) item.pose.yaw = Number(yaw);
+    return this._applyPose(item);
+  }
+
+  /** 集气瓶正放 / 倒置（兼容旧接口）：倒置后瓶口向下，用向下排空气法收集比空气轻的气体 */
+  setJarInverted(item, on) {
+    if (!item || item.name !== 'gas_jar') return false;
+    return this.setInverted(item, on);
+  }
+
+  /** 正放 / 倒置（兼容旧接口）：倒置即 pitch=180° */
+  setInverted(item, on) {
+    if (!item || !POSEABLE.has(item.name)) return false;
+    const next = !!on;
+    if (!!item.inverted === next) return next;
+    return this.setPose(item, { pitch: next ? 180 : 0 });
   }
 
   /** 切换容器倒置状态，返回新状态 */
@@ -2252,50 +2518,63 @@ export class LabScene {
     return this.setInverted(item, !item.inverted);
   }
 
-  /**
-   * 铁架台 / 仪器倾斜到指定角度（0~45°）。
-   * 铁架台倾斜时，夹在它上面的仪器按底座轴心同步旋转与位移，液面仍保持水平。
-   */
-  setTilt(item, deg) {
-    if (!item || !item.object) return 0;
-    const v = Number(deg);
-    const next = Number.isFinite(v) ? Math.max(0, Math.min(45, v)) : 0;
-    if ((item.tiltDeg || 0) === next) return next;
-    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), next * DEG);
-    const kids = this.placed.filter((p) => p.assembled && p.assembled.hostId === item.id);
-    for (const c of kids) {
-      if (!c._tiltOrigin) c._tiltOrigin = { x: c.x, y: c.y, z: c.z };
-      const o = c._tiltOrigin;
-      const rel = new THREE.Vector3(o.x - item.x, o.y - item.y, o.z - item.z).applyQuaternion(q);
-      c.x = item.x + rel.x;
-      c.y = item.y + rel.y;
-      c.z = item.z + rel.z;
-      c.object.position.set(c.x, c.y, c.z);
-      c.object.rotation.x = next * DEG;
-      c.tiltDeg = next;
-      this.rebakeItem(c);
-      if (c._liquid) {
-        if (c._liquid.surf) c._liquid.surf.rotation.x = -Math.PI / 2 - next * DEG;
-        if (c._meniscus) c._meniscus.rotation.x = Math.PI / 2 - next * DEG;
-      }
-    }
-    item.tiltDeg = next;
-    item.object.rotation.x = next * DEG;
-    this.rebakeItem(item);
-    if (item._liquid) {
-      if (item._liquid.surf) item._liquid.surf.rotation.x = -Math.PI / 2 - next * DEG;
-      if (item._meniscus) item._meniscus.rotation.x = Math.PI / 2 - next * DEG;
-    }
-    if (this.links.length) this._refreshLinks();
+  /** 倾角循环（0 → 15 → 30 → 45 → 60 → 75 → 90 → 135 → 180 → 0），返回新角度 */
+  cyclePitch(item) {
+    if (!item || !POSEABLE.has(item.name)) return 0;
+    const cur = item.pose ? item.pose.pitch : (item.tiltDeg || 0);
+    const i = PITCH_STEPS.findIndex((s) => Math.abs(s - cur) < 1);
+    const next = PITCH_STEPS[(i + 1) % PITCH_STEPS.length];
+    this.setPose(item, { pitch: next });
     return next;
   }
 
-  /** 倾斜档位循环（0 → 15 → 30 → 45 → 0），返回新角度 */
+  /** 朝向循环（每档 45°），返回新方位角 */
+  cycleYaw(item) {
+    if (!item || !POSEABLE.has(item.name)) return 0;
+    const cur = item.pose ? item.pose.yaw : (item.rotY || 0);
+    const i = YAW_STEPS.findIndex((s) => Math.abs(s - ((cur % 360) + 360) % 360) < 1);
+    const next = YAW_STEPS[(i + 1) % YAW_STEPS.length];
+    this.setPose(item, { yaw: next });
+    return next;
+  }
+
+  /**
+   * 铁架台调夹持朝向：铁架台本体纹丝不动，只循环夹在其上的仪器倾角
+   * （0 → 15 → 30 → 45 → 90 → 180 → 0），夹点不动、仪器绕铁夹摆动。
+   */
+  cycleClampPose(stand) {
+    if (!stand || stand.name !== 'iron_stand') return 0;
+    const kids = this.placed.filter((p) => p.assembled && p.assembled.hostId === stand.id &&
+      p.assembled.role === 'clamp' && POSEABLE.has(p.name));
+    if (!kids.length) return -1;
+    const cur = kids[0].pose ? kids[0].pose.pitch : (kids[0].tiltDeg || 0);
+    const i = CLAMP_PITCH_STEPS.findIndex((s) => Math.abs(s - cur) < 1);
+    const next = CLAMP_PITCH_STEPS[(i + 1) % CLAMP_PITCH_STEPS.length];
+    for (const c of kids) this.setPose(c, { pitch: next });
+    return next;
+  }
+
+  /** 兼容旧接口 setTilt(item, deg)：铁架台本体不再倾斜，改为调夹持仪器；其余仪器设 pitch */
+  setTilt(item, deg) {
+    if (!item) return 0;
+    const v = Number(deg);
+    const next = Number.isFinite(v) ? Math.max(0, Math.min(180, v)) : 0;
+    if (item.name === 'iron_stand') {
+      const kids = this.placed.filter((p) => p.assembled && p.assembled.hostId === item.id &&
+        p.assembled.role === 'clamp' && POSEABLE.has(p.name));
+      for (const c of kids) this.setPose(c, { pitch: next });
+      return next;
+    }
+    if (!POSEABLE.has(item.name)) return 0;
+    this.setPose(item, { pitch: next });
+    return next;
+  }
+
+  /** 兼容旧接口 cycleTilt(item)：铁架台 → 调夹持朝向；可调仪器 → 调自身倾角 */
   cycleTilt(item) {
     if (!item) return 0;
-    const cur = item.tiltDeg || 0;
-    const i = TILT_STEPS.findIndex((s) => Math.abs(s - cur) < 1);
-    return this.setTilt(item, TILT_STEPS[(i + 1) % TILT_STEPS.length]);
+    if (item.name === 'iron_stand') return this.cycleClampPose(item);
+    return this.cyclePitch(item);
   }
 
   /** 通风橱：推拉玻璃视窗（打开时自动启排风，关窗时停排风） */
@@ -2520,6 +2799,9 @@ export class LabScene {
     addKids(root);
     const parts = members.map((p, idx) => ({
       id: p.id, name: p.name, rotY: p.rotY,
+      pitch: p.pose ? p.pose.pitch : (p.tiltDeg || 0),
+      yaw: p.pose ? p.pose.yaw : (p.rotY || 0),
+      clampPivot: p._clampPivot ? { ...p._clampPivot } : null,
       lit: !!p.lit, inverted: !!p.inverted, tiltDeg: p.tiltDeg || 0,
       contents: Array.isArray(p.contents) ? p.contents.map((c) => ({ ...c })) : [],
       dx: p.x - root.x,
@@ -2534,13 +2816,18 @@ export class LabScene {
     };
   }
 
-  /** 还原一件部件的点燃标记与内容物（火焰由 LabInteract 补建） */
+  /** 还原一件部件的点燃标记、内容物与姿态（火焰由 LabInteract 补建） */
   _restorePartState(item, part) {
     if (!item || !part) return;
     if (part.contents && part.contents.length) this.restoreContents(item, part.contents);
     if (part.lit) item.lit = true;
-    if (part.inverted && typeof this.setInverted === 'function') this.setInverted(item, true);
-    if (part.tiltDeg && typeof this.setTilt === 'function') this.setTilt(item, part.tiltDeg);
+    if (part.clampPivot) item._clampPivot = { ...part.clampPivot };
+    const pitch = part.pitch != null ? part.pitch : (part.tiltDeg || 0);
+    const yaw = part.yaw != null ? part.yaw : (part.rotY || 0);
+    if (pitch || yaw || part.inverted) {
+      item.pose = { pitch: part.inverted && pitch === 0 ? 180 : pitch, yaw };
+      this._applyPose(item, { keepContents: true });
+    }
   }
 
   /** 只尝试把 root 自己装到附近兼容的 host 上（不把周围散件也吸过来） */
@@ -2563,54 +2850,71 @@ export class LabScene {
   }
 
   /**
-   * 把手持组合仪器放到 (x, z)：先按根仪器走智能放置（吸附 host / 夹在桌面内 / 重叠让位），
-   * 再按相对偏移还原其余部件与组装关系（内容物、点燃状态一起还原）。
+   * 手持组合仪器放到 (x, z)；opts.attachTo={ host, role } 时直接组装到指定仪器上。
+   * 按根仪器走智能放置，再按相对偏移还原其余部件与各自姿态（含倒置/倾斜）。
    * 返回 { ok, items } 或 { ok:false, reason }。
    */
-  restoreCombo(combo, x, z, rotY = 0) {
+  restoreCombo(combo, x, z, rotY = 0, opts = {}) {
     if (!combo || !Array.isArray(combo.parts) || !combo.parts.length) return { ok: false, reason: '没有可放置的仪器' };
     const rootPart = combo.parts[0];
-    const pos = this.resolvePlacement(rootPart.name, x, z, rotY, {});
-    if (!pos || !pos.valid) return { ok: false, reason: (pos && pos.reason) || '这里放不下' };
+    const attach = opts && opts.attachTo;
     const multi = combo.parts.length > 1;
-    const root = this.placeItem(rootPart.name, pos.x, pos.z, rotY, { skipAssemble: multi });
-    if (!root) return { ok: false, reason: '放置失败' };
-    if (multi) {
-      if (this._attachRootOnly(root)) this.rebakeItem(root);
+    let root;
+    if (attach && attach.host && this.placed.indexOf(attach.host) >= 0) {
+      root = this.placeItem(rootPart.name, attach.host.x, attach.host.z, rotY, { skipAssemble: true });
+      if (!root) return { ok: false, reason: '放置失败' };
+      if (!this._attachTo(attach.host, root, attach.role || 'onTop')) {
+        this.removeItem(root.id);
+        return { ok: false, reason: '无法组装到这里' };
+      }
+      this.rebakeItem(root);
+    } else {
+      const pos = this.resolvePlacement(rootPart.name, x, z, rotY, {});
+      if (!pos || !pos.valid) return { ok: false, reason: (pos && pos.reason) || '这里放不下' };
+      root = this.placeItem(rootPart.name, pos.x, pos.z, rotY, { skipAssemble: multi });
+      if (!root) return { ok: false, reason: '放置失败' };
+      if (multi && this._attachRootOnly(root)) this.rebakeItem(root);
     }
     this._restorePartState(root, rootPart);
     const items = [root];
+    const rootQ = root.object.quaternion || new THREE.Quaternion();
     for (let i = 1; i < combo.parts.length; i++) {
       const part = combo.parts[i];
       const hostItem = items[part.host >= 0 ? part.host : 0] || root;
-      const cx = root.x + part.dx;
-      const cz = root.z + part.dz;
-      const cy = root.object.position.y + part.dy;
+      const rel = new THREE.Vector3(part.dx || 0, part.dy || 0, part.dz || 0).applyQuaternion(rootQ);
+      const cx = root.x + rel.x;
+      const cz = root.z + rel.z;
+      const cy = root.object.position.y + rel.y;
       const child = this.placeItem(part.name, cx, cz, part.rotY, { skipAssemble: true, y: cy });
       if (!child) continue;
       child.assembled = { hostId: hostItem.id, role: part.role || 'onTop' };
+      child._poseBaseX = cx; child._poseBaseY = cy; child._poseBaseZ = cz;
       child.x = cx; child.z = cz; child.y = cy;
       child.object.position.set(cx, cy, cz);
-      child.object.rotation.y = (Number(part.rotY) || 0) * DEG;
       child.object.updateMatrixWorld(true);
-      this.rebakeItem(child);
       this._restorePartState(child, part);
+      this.rebakeItem(child);
       items.push(child);
     }
     if (this.links.length) this._refreshLinks();
     return { ok: true, items };
   }
 
-  /** 手持仪器的画面模型（挂在相机前显示）：按组合件的相对位置拼出来，整体缩放到最长边不超过 0.24m */
+  /** 手持仪器的画面模型（挂在相机前显示）：按组合件的相对位置与姿态拼出来，最长边不超过 0.24m */
   buildHeldModel(combo) {
     if (!combo || !Array.isArray(combo.parts) || !combo.parts.length) return null;
     const g = new THREE.Group();
     g.name = 'lab-held-model';
     for (const part of combo.parts) {
       const obj = this._instantiate(part.name);
+      const pitch = part.pitch != null ? part.pitch : (part.tiltDeg || 0);
+      const yaw = part.yaw != null ? part.yaw : (part.rotY || 0);
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch * DEG, yaw * DEG, 0, 'YXZ'));
+      obj.quaternion.copy(q);
       obj.position.set(part.dx || 0, part.dy || 0, part.dz || 0);
-      obj.rotation.y = (Number(part.rotY) || 0) * DEG;
-      obj.rotation.x = (Number(part.tiltDeg) || 0) * DEG;
+      // 倾斜 / 倒置时补偿最低点，避免手持模型穿过组合中的 host
+      const b = new THREE.Box3().setFromObject(obj);
+      if (!b.isEmpty()) obj.position.y -= b.min.y - (part.dy || 0);
       g.add(obj);
     }
     g.updateMatrixWorld(true);
@@ -2634,6 +2938,25 @@ export class LabScene {
       o.frustumCulled = false;
     });
     return holder;
+  }
+
+  /**
+   * 手持组合仪器时，判断能否把其中某件组装到准星所指的 hover 上。
+   * 返回 { mode: 'attachToHover', role, host, childName } 或 null。
+   */
+  findAssemblyForHeld(combo, hover) {
+    if (!combo || !Array.isArray(combo.parts) || !combo.parts.length || !hover || !hover.name) return null;
+    if (hover.isBottle || hover.name === 'reagent_shelf' || hover.name === 'fume_hood') return null;
+    for (const part of combo.parts) {
+      const rules = ASSEMBLY[part.name];
+      if (!rules) continue;
+      for (const rule of rules) {
+        if (rule.hosts.indexOf(hover.name) >= 0) {
+          return { mode: 'attachToHover', role: rule.role, host: hover, childName: part.name };
+        }
+      }
+    }
+    return null;
   }
 
   /**
@@ -3343,6 +3666,7 @@ export class LabScene {
     }
     for (const item of this.placed) {
       if (item.reaction) this._updateReaction(item, dt);
+      this._updateSpill(item, dt);
       this._updateLiquid(item, dt);
       this._updateGrains(item, dt);
       const bg = item._bubbles;

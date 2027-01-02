@@ -2492,8 +2492,8 @@ export class Game {
           help.className = 'kui-classroom-help';
           help.textContent = this._mapId === 'lab'
             ? (this._coarsePointer
-              ? '左摇杆 移动 / 右半屏 转视角 · 东墙试剂架取瓶，对准容器点「使用」倾倒，点「放桌上」放下；点「倒置」收轻气体，对准铁架台点「倾斜」调角度；右上「空气」「暂停反应」'
-              : 'WASD 移动 / 鼠标 转视角 · 试剂架取瓶 / 手输化学式 / 对准容器 E 倾倒 / F 放桌上 / Q 取仪器 / T 专注 / G 倒置或倾斜铁架台 / P 暂停反应 / 右上「空气」查环境成分')
+              ? '左摇杆 移动 / 右半屏 转视角 · 东墙试剂架取瓶，对准容器点「倾倒」；点「查看」单独看内容物；点「倾角」「朝向」调姿态；对准铁架台点「调夹持」只转夹持仪器；手持对准可组装仪器点「组装到…」；右上「空气」「暂停反应」'
+              : 'WASD 移动 / 鼠标 转视角 · 试剂架取瓶 / 手输化学式 / 对准容器 E 倾倒 / V 查看 / Q 取 / F 组装或放下 / T 专注 / G 调仪器倾角(180°倒置) / Shift+G 调朝向 / 对准铁架台 E 调夹持朝向 / P 暂停反应')
             : (this._coarsePointer
               ? '左摇杆 移动 / 右半屏 转视角 / 跳跃键 跳 · 底部物品栏横滑选仪器'
               : 'WASD 移动 / 空格 跳跃 / 鼠标 转视角 / Esc 释放鼠标 · 底部物品栏选仪器（滚轮可滚）');
@@ -2667,6 +2667,8 @@ export class Game {
         this._labFocusLock = false;
       },
       onUse: (item) => this._labUseItem(item),
+      onInspect: (item) => { if (this._labInteract) this._labInteract.inspectFor(item); },
+      onUseLabel: () => (this._labInteract && this._labInteract.heldBottle ? '倾倒' : '使用'),
     });
     const focusItem = (item) => { if (this._labFocus) this._labFocus.focus(item); };
     this._labTool = new LabBuildTool({
@@ -2753,13 +2755,9 @@ export class Game {
       : '实验室已就绪：东墙试剂架选瓶 / 输入化学式配制，手持对准容器 E 倾倒；Q 取 / F 组装 / T 专注');
   }
 
-  /** 专注视角下的「使用」：与准星 E 共用同一条分派，手持试剂瓶时要求先退出专注再倾倒 */
+  /** 专注视角下的「使用 / 倾倒」：与准星 E 共用同一条分派，专注时也能直接倾倒手持试剂瓶 */
   _labUseItem(item) {
     if (!item || !this._labInteract) return;
-    if (this._labInteract.heldBottle) {
-      this._toast('先退出专注视角（Esc / T），再对准容器倾倒试剂');
-      return;
-    }
     this._labInteract.activateFor(item);
   }
 

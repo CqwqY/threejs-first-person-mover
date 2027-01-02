@@ -168,30 +168,31 @@ export class LabExpPanel {
       this.render();
     });
     actRow.appendChild(heatBtn);
-    if (typeof this.lab.setInverted === 'function') {
-      const invBtn = el('button', 'lab-btn lab-btn--xs' + (item.inverted ? ' lab-btn--primary' : ''), {
-        type: 'button', text: item.inverted ? '正放' : '倒置',
-        title: '倒置后液体/固体洒出、气体按密度留存；倒置瓶口向下可收集轻气体（向下排空气法）',
+    if (typeof this.lab.cyclePitch === 'function') {
+      const pitch = item.pose ? Math.round(item.pose.pitch) : (item.tiltDeg || 0);
+      const pitchBtn = el('button', 'lab-btn lab-btn--xs' + (pitch ? ' lab-btn--primary' : ''), {
+        type: 'button', text: '倾角 ' + pitch + '°',
+        title: '循环 0°→15°→30°→45°→60°→75°→90°→135°→180°（倒置）→0°；液面始终世界水平，超过临界角液体按重力溢出，倒置液体/固体洒出、气体按密度留存',
       });
-      invBtn.addEventListener('click', () => {
-        const next = this.lab.toggleInverted(item);
-        this.onToast(next ? '已倒置：瓶口向下，用向下排空气法收集比空气轻的气体' : '已正放：瓶口向上，用向上排空气法收集比空气重的气体');
+      pitchBtn.addEventListener('click', () => {
+        const next = this.lab.cyclePitch(item);
+        this.onToast(next >= 165
+          ? '已倒置 180°：瓶口向下，液体/固体洒出，比空气轻的气体留存（向下排空气法）'
+          : '倾角 ' + next + '°' + (next === 0 ? '（已复位正放）' : '，液面保持水平，超过临界角会溢出'));
         this.render();
       });
-      actRow.appendChild(invBtn);
-    }
-    if (typeof this.lab.cycleTilt === 'function') {
-      const deg = item.tiltDeg || 0;
-      const tiltBtn = el('button', 'lab-btn lab-btn--xs' + (deg ? ' lab-btn--primary' : ''), {
-        type: 'button', text: deg ? '倾斜 ' + deg + '°' : '倾斜',
-        title: '倾斜装置 0°→15°→30°→45°→0°，液面保持水平；铁架台倾斜带动夹持仪器同步倾斜',
+      actRow.appendChild(pitchBtn);
+      const yaw = item.pose ? Math.round(item.pose.yaw) : (item.rotY || 0);
+      const yawBtn = el('button', 'lab-btn lab-btn--xs' + (yaw ? ' lab-btn--primary' : ''), {
+        type: 'button', text: '朝向 ' + yaw + '°',
+        title: '绕竖轴每档转 45°，可改变倾斜方向（手机端也可用提示条「朝向」按钮或 Shift+G）',
       });
-      tiltBtn.addEventListener('click', () => {
-        const next = this.lab.cycleTilt(item);
-        this.onToast('装置倾斜 ' + next + '°' + (next === 0 ? '（已复位）' : '，液面保持水平'));
+      yawBtn.addEventListener('click', () => {
+        const next = this.lab.cycleYaw(item);
+        this.onToast('朝向 ' + next + '°');
         this.render();
       });
-      actRow.appendChild(tiltBtn);
+      actRow.appendChild(yawBtn);
     }
     topCard.appendChild(actRow);
     body.appendChild(topCard);

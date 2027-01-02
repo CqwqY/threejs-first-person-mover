@@ -619,6 +619,8 @@ export class LabBuildTool {
       phenomena: Array.isArray(item.phenomena) ? item.phenomena.slice() : [],
       inverted: !!item.inverted,
       tiltDeg: item.tiltDeg || 0,
+      pose: item.pose ? { ...item.pose } : { pitch: item.tiltDeg || 0, yaw: item.rotY || 0 },
+      clampPivot: item._clampPivot ? { ...item._clampPivot } : null,
       origin: { x: item.x, z: item.z, rotY: item.rotY || 0 },
     };
     let ok = false;
@@ -687,11 +689,14 @@ export class LabBuildTool {
     if (tell) this.onNotify('已取消移动，仪器回到原位');
   }
 
-  /** 恢复倒置 / 倾斜姿态（移动仪器时随内容物一起保留） */
+  /** 恢复完整姿态（pitch / yaw / 夹点），移动仪器时随内容物一起保留，不触发倒置清空 */
   _restorePose(item, mv) {
     if (!item || !this.lab) return;
-    if (mv.inverted && typeof this.lab.setInverted === 'function') this.lab.setInverted(item, true);
-    if (mv.tiltDeg && typeof this.lab.setTilt === 'function') this.lab.setTilt(item, mv.tiltDeg);
+    const p = mv.pose || { pitch: mv.tiltDeg || 0, yaw: mv.rotY || 0 };
+    if (mv.clampPivot) item._clampPivot = { ...mv.clampPivot };
+    item.pose = { pitch: mv.inverted && !p.pitch ? 180 : (p.pitch || 0), yaw: p.yaw || 0 };
+    if (typeof this.lab._applyPose === 'function') this.lab._applyPose(item, { keepContents: true });
+    else if (item.pose.pitch && typeof this.lab.setTilt === 'function') this.lab.setTilt(item, item.pose.pitch);
   }
 
   /** 旋转预览（度）；tell=true 时弹个提示（触屏按按钮给反馈） */

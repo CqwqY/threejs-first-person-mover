@@ -16,7 +16,7 @@ const MIN_ZOOM = 0.55;
 const MAX_ZOOM = 2.2;
 
 export class LabFocus {
-  constructor({ camera, domElement, labScene, onToast, onEnter, onExit, onUse } = {}) {
+  constructor({ camera, domElement, labScene, onToast, onEnter, onExit, onUse, onInspect, onUseLabel } = {}) {
     this.camera = camera;
     this.dom = domElement;
     this.lab = labScene;
@@ -25,6 +25,8 @@ export class LabFocus {
     this.onExit = typeof onExit === 'function' ? onExit : null;
     // 专注视角下照样要能操作当前仪器（打开实验面板 / 往容器倒试剂）
     this.onUse = typeof onUse === 'function' ? onUse : null;
+    this.onInspect = typeof onInspect === 'function' ? onInspect : null;
+    this.onUseLabel = typeof onUseLabel === 'function' ? onUseLabel : null;
     this._active = false;
     this._item = null;
     this._center = new THREE.Vector3();
@@ -125,14 +127,25 @@ export class LabFocus {
     } else if (ev.code === 'KeyE' && !ev.repeat) {
       ev.preventDefault();
       this.use();
+    } else if (ev.code === 'KeyV' && !ev.repeat) {
+      ev.preventDefault();
+      this.inspect();
     }
   }
 
-  /** 对专注中的仪器执行「使用」（与准星模式 E 同一条分派） */
+  /** 对专注中的仪器执行「使用 / 倾倒」（与准星模式 E 同一条分派） */
   use() {
     if (!this._active || !this._item) return false;
     if (!this.onUse) return false;
     this.onUse(this._item);
+    return true;
+  }
+
+  /** 专注视角下的「查看」：只读，与「使用 / 倾倒」分开 */
+  inspect() {
+    if (!this._active || !this._item) return false;
+    if (!this.onInspect) return false;
+    this.onInspect(this._item);
     return true;
   }
 
@@ -235,12 +248,19 @@ export class LabFocus {
     const tip = document.createElement('span');
     tip.className = 'lab-focus-tip';
     tip.textContent = this._coarse ? '单指拖动环绕 · 双指缩放' : '拖动环绕 · 滚轮缩放';
+    const useLabel = this.onUseLabel ? this.onUseLabel() : '使用';
     const useBtn = document.createElement('button');
     useBtn.type = 'button';
     useBtn.className = 'lab-focus-use';
-    useBtn.textContent = this._coarse ? '使用' : '使用 (E)';
+    useBtn.textContent = this._coarse ? useLabel : useLabel + ' (E)';
     useBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
     useBtn.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); this.use(); });
+    const inspectBtn = document.createElement('button');
+    inspectBtn.type = 'button';
+    inspectBtn.className = 'lab-focus-use';
+    inspectBtn.textContent = this._coarse ? '查看' : '查看 (V)';
+    inspectBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    inspectBtn.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); this.inspect(); });
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'lab-focus-exit';
@@ -250,6 +270,7 @@ export class LabFocus {
     bar.appendChild(nameEl);
     bar.appendChild(tip);
     if (this.onUse) bar.appendChild(useBtn);
+    if (this.onInspect) bar.appendChild(inspectBtn);
     bar.appendChild(btn);
     bar.addEventListener('pointerdown', (ev) => ev.stopPropagation());
     document.body.appendChild(bar);

@@ -52,10 +52,9 @@ try {
   interact.setEnabled(true);
   const focus = new LabFocus({
     camera, domElement: renderer.domElement, labScene: lab, onToast: toast,
-    onUse: (it) => {
-      if (interact.heldBottle) { toast('先退出专注视角再倾倒'); return; }
-      interact.activateFor(it);
-    },
+    onUse: (it) => interact.activateFor(it),
+    onInspect: (it) => interact.inspectFor(it),
+    onUseLabel: () => (interact.heldBottle ? '倾倒' : '使用'),
   });
   const tool = new LabBuildTool({ labScene: lab, camera, domElement: renderer.domElement, onNotify: toast, onFocus: (it) => focus.focus(it) });
   tool.setHotbarVisible(true);

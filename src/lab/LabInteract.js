@@ -11,7 +11,7 @@
 import * as THREE from 'three';
 import { isEditableTarget } from '../core/Input.js';
 import { isCoarsePointer } from '../util/isCoarse.js';
-import { LAB_ITEMS, CONTAINERS } from './LabScene.js';
+import { LAB_ITEMS, CONTAINERS, POSEABLE } from './LabScene.js';
 import { reagentToolOf } from './LabPour.js';
 import { isCircuitItem } from './physics/circuitLab.js';
 
@@ -31,7 +31,7 @@ const TMP_P = new THREE.Vector3();
 const BURNERS = new Set(['alcohol_burner', 'bunsen_burner']);
 // F 操作的一行说明（加热器具与容器走各自分支，其余给静态说明）
 const INFO = {
-  iron_stand: '铁架台：夹持试管、烧瓶、冷凝管、温度计；按 E / G 或点「倾斜」可 0°→15°→30°→45° 倾斜，夹持仪器同步倾斜',
+  iron_stand: '铁架台：夹持试管/烧瓶/冷凝管/温度计；按 E 或点「调夹持」只调整夹持仪器的朝向（铁架台本体固定不动），夹点不动、仪器绕铁夹摆动',
   iron_ring: '铁圈（带座）：托住石棉网 / 漏斗 / 蒸发皿',
   iron_clamp: '铁夹：夹住试管、烧瓶或冷凝管，固定在铁架台上',
   tripod: '三脚架：垫上石棉网，给烧杯或烧瓶加热',
@@ -43,7 +43,7 @@ const INFO = {
   delivery_tube: '导气管：插在容器口，把产生的气体导到另一件仪器里',
   thermometer: '温度计：测量反应或蒸馏时的温度，夹在铁架台上',
   dropper: '胶头滴管：逐滴加入液体试剂',
-  gas_jar: '集气瓶：瓶口向上收集比空气重的气体（向上排空气法）；按 E 倒置后瓶口向下，收集比空气轻的气体（向下排空气法）',
+  gas_jar: '集气瓶：瓶口向上收集比空气重的气体（向上排空气法）；按 G 调倾角到 180° 倒置后瓶口向下，收集比空气轻的气体（向下排空气法）；Shift+G 调朝向',
   water_trough: '水槽：排水法收集气体时盛水用',
   evaporating_dish: '蒸发皿：蒸发浓缩溶液，放在铁圈或三脚架上加热',
   crucible: '坩埚：高温灼烧固体，放在铁圈或三脚架上',
@@ -139,11 +139,14 @@ export class LabInteract {
       this.onToast('手里拿着「' + (this.heldBottle.name || this.heldBottle.formula) + '」：对准容器按 E 倾倒，按 F 放桌上');
       return;
     }
-    if (item.name === 'iron_stand' && this.lab && typeof this.lab.cycleTilt === 'function') {
-      const deg = this.lab.cycleTilt(item);
-      const kids = (this.lab.placed || []).filter((p) => p.assembled && p.assembled.hostId === item.id).length;
-      this.onToast('铁架台倾斜 ' + deg + '°' + (kids ? '（' + kids + ' 件夹持仪器同步倾斜）' : '') +
-        (deg === 0 ? '：已复位' : '：再按 E / G 继续倾斜或复位'));
+    if (item.name === 'iron_stand' && this.lab && typeof this.lab.cycleClampPose === 'function') {
+      const deg = this.lab.cycleClampPose(item);
+      if (deg < 0) {
+        this.onToast('铁架台上还没有夹持仪器：把试管 / 烧瓶等放到铁架台附近按 F 组装，再按 E 调朝向');
+      } else {
+        this.onToast('夹持仪器朝向 ' + deg + '°（铁架台本体固定，夹点不动、仪器绕铁夹摆动）' +
+          (deg === 0 ? '：已复位' : '：再按 E 继续调整'));
+      }
       return;
     }
     if (item.name === 'gas_jar' && this.lab && typeof this.lab.setInverted === 'function') {
@@ -161,33 +164,69 @@ export class LabInteract {
     }
     if (BURNERS.has(item.name)) { this._setFlame(item, !item.lit); return; }
     if (CONTAINERS.has(item.name)) {
+      this.onToast('「' + label + '」空手时点「查看」/ 按 V 看内容物与反应；或去试剂架取试剂瓶，对准容器按 E 倾倒');
+      return;
+    }
+    this.onToast(INFO[item.name] || (label + '：暂时没有可执行的操作'));
+  }
+
+  /** V 键 / 触屏「查看」按钮：只查看，不触发任何仪器动作 */
+  inspectHover() {
+    if (!this.enabled || !this._hover) {
+      this.onToast('对准仪器再查看');
+      return;
+    }
+    const item = this._hover;
+    const label = this._label(item.name);
+    if (item.isBottle) {
+      const r = item.reagent || {};
+      this.onToast('试剂瓶 · ' + (r.name || r.formula || '') +
+        (r.formula ? '（' + r.formula + '）' : '') +
+        (r.state ? ' · ' + r.state : '') +
+        ' · 对准容器按 E 倾倒，按「取回」拿到手里');
+      return;
+    }
+    if (CONTAINERS.has(item.name)) {
       if (this.onOpenExp) {
         this.onOpenExp(item);
-        this.onToast('「' + label + '」：看内容物 / 加热 / 连导气管；加药请去试剂架取瓶后倾倒');
+        this.onToast('「' + label + '」：查看内容物 / 加热 / 倾角与朝向 / 空气密度；加药请去试剂架取瓶后倾倒');
       } else {
         this.onOpenChem();
         this.onToast('「' + label + '」：在「化学」面板输入反应式，做配平与可行性分析');
       }
       return;
     }
-    this.onToast(INFO[item.name] || (label + '：暂时没有可执行的操作'));
+    this.onToast(INFO[item.name] || (label + '：暂无说明'));
   }
 
-  /** 专注视角下的「使用」：把指定仪器当作当前目标执行同一条分派 */
+  /** 专注视角下的「使用 / 倾倒」：把指定仪器当作当前目标执行同一条分派 */
   activateFor(item) {
     if (!item) return;
     const prev = this._hover;
     const was = this.enabled;
     this._hover = item;
     this.enabled = true;
+    // 专注视角下 update() 不跑，先把手持模型贴到当前相机（可能已飞近仪器），倾倒起点才正确
+    if (this._heldView) this._updateHeldView(0);
     try { this.activate(); }
     finally { this.enabled = was; this._hover = prev; }
   }
 
-  /** G 键 / 触屏「倒置 / 倾斜」按钮：容器倒置，铁架台分档倾斜 */
+  /** 专注视角下的「查看」：只读，不触发动作 */
+  inspectFor(item) {
+    if (!item) return;
+    const prev = this._hover;
+    const was = this.enabled;
+    this._hover = item;
+    this.enabled = true;
+    try { this.inspectHover(); }
+    finally { this.enabled = was; this._hover = prev; }
+  }
+
+  /** G 键 / 触屏「倾角」：调铁架台夹持仪器朝向，或调瞄准仪器倾角（180° = 倒置） */
   invertHover() {
     if (!this.enabled || !this._hover || !this.lab) {
-      this.onToast('对准容器或铁架台再倒置 / 倾斜');
+      this.onToast('对准仪器或铁架台再调倾角');
       return;
     }
     const item = this._hover;
@@ -196,27 +235,48 @@ export class LabInteract {
       this.lab.toggleFumeFan();
       return;
     }
-    if (item.name === 'iron_stand' && typeof this.lab.cycleTilt === 'function') {
-      const deg = this.lab.cycleTilt(item);
-      const kids = (this.lab.placed || []).filter((p) => p.assembled && p.assembled.hostId === item.id).length;
-      this.onToast('铁架台倾斜 ' + deg + '°' + (kids ? '（' + kids + ' 件夹持仪器同步倾斜）' : '') +
-        (deg === 0 ? '：已复位' : '：再按 E / G 继续倾斜或复位'));
+    if (item.name === 'iron_stand' && typeof this.lab.cycleClampPose === 'function') {
+      const deg = this.lab.cycleClampPose(item);
+      this.onToast(deg < 0
+        ? '铁架台上还没有夹持仪器'
+        : '夹持仪器倾角 ' + deg + '°（铁架台本体固定，绕夹点摆动）');
       return;
     }
-    if (CONTAINERS.has(item.name) && typeof this.lab.setInverted === 'function') {
-      const next = this.lab.toggleInverted(item);
+    if (POSEABLE.has(item.name) && typeof this.lab.cyclePitch === 'function') {
+      const deg = this.lab.cyclePitch(item);
       const gases = (item.contents || []).filter((c) => c.kind === 'gas');
       const gasTxt = gases.length
         ? (' 已收集：' + gases.map((c) => (c.name || c.formula) +
           (c.density ? ' ' + c.density.toFixed(2) + ' g/L' : '')).join('、') +
           '；空气余量 ' + Math.round((item.air ? item.air.fraction : 1) * 100) + '%')
         : '';
-      this.onToast(next
-        ? label + '已倒置（瓶口向下）：用向下排空气法收集比空气轻的气体' + gasTxt
-        : label + '已正放（瓶口向上）：用向上排空气法收集比空气重的气体' + gasTxt);
+      this.onToast(label + '倾角 ' + deg + '°' +
+        (deg >= 165 ? '（倒置，瓶口向下，收集比空气轻的气体）' : deg === 0 ? '（正放）' : '（液面保持水平，超过临界角会溢出）') +
+        gasTxt);
       return;
     }
-    this.onToast('「' + label + '」不能倒置或倾斜；对准容器 / 铁架台再试');
+    this.onToast('「' + label + '」是固定装置，不能调倾角；对准试管 / 烧杯等仪器再试');
+  }
+
+  /** Shift+G / 触屏「朝向」：绕竖轴调整仪器方位（铁架台夹持仪器同步转向） */
+  yawHover() {
+    if (!this.enabled || !this._hover || !this.lab) {
+      this.onToast('对准仪器再调朝向');
+      return;
+    }
+    const item = this._hover;
+    const label = this._label(item.name);
+    if (item.name === 'iron_stand' && typeof this.lab.cycleClampPose === 'function') {
+      const deg = this.lab.cycleClampPose(item);
+      this.onToast(deg < 0 ? '铁架台上还没有夹持仪器' : '夹持仪器朝向已调整至 ' + deg + '°');
+      return;
+    }
+    if (POSEABLE.has(item.name) && typeof this.lab.cycleYaw === 'function') {
+      const deg = this.lab.cycleYaw(item);
+      this.onToast(label + '朝向 ' + deg + '°（倾角保持 ' + Math.round(item.pose ? item.pose.pitch : (item.tiltDeg || 0)) + '°）');
+      return;
+    }
+    this.onToast('「' + label + '」不能调朝向');
   }
 
   // ---------------------------------------------------------------------
@@ -254,42 +314,66 @@ export class LabInteract {
       const isShelf = item.name === 'reagent_shelf';
       const isHood = item.name === 'fume_hood';
       const isStand = item.name === 'iron_stand';
-      const isJar = item.name === 'gas_jar';
+      const asm = held && this.lab && typeof this.lab.findAssemblyForHeld === 'function'
+        ? this.lab.findAssemblyForHeld(held, item) : null;
+      const canPose = !held && !bottle && !item.isBottle && POSEABLE.has(item.name);
       const dropLabel = isShelf ? '放回架子' : '放桌上';
       const hood = isHood && this.lab ? this.lab._fumeHood : null;
+      // 「使用」只放真正执行动作的场景；「查看」独立成按钮，不再混用
       const primaryAct = item.isBottle ? '取回'
         : canPour ? '倾倒'
           : isHood ? (hood && hood.sashOpen ? '关视窗' : '开视窗')
-            : isStand ? ((item.tiltDeg || 0) ? '再倾斜' : '倾斜')
-              : isJar ? (item.inverted ? '正放' : '倒置') : '使用';
-      const primary = bottle && !canPour ? '' : (this._coarse
+            : isStand ? '调夹持'
+              : BURNERS.has(item.name) ? (item.lit ? '灭火' : '点火')
+                : isCircuitItem(item.name) ? '电路'
+                  : isShelf ? '取试剂' : '';
+      const primary = !primaryAct || (bottle && !canPour) ? '' : (this._coarse
         ? this._hintBtn('use', primaryAct, 'is-primary')
         : '<span class="lab-use-k"><kbd>E</kbd> ' + primaryAct + '</span>');
-      // 非集气瓶容器额外给「倒置 / 正放」入口（桌面 G 键，手机按钮）；铁架台 E 已是倾斜；通风橱给「排风」
-      const tiltBtn = isHood
+      // 独立「查看」按钮：容器内打开实验面板，其他仪器只读说明，不触发动作
+      const inspectBtn = held || bottle ? '' : (this._coarse
+        ? this._hintBtn('inspect', '查看', CONTAINERS.has(item.name) ? 'is-primary' : '')
+        : '<span class="lab-use-k"><kbd>V</kbd> 查看</span>');
+      // 姿态按钮：通风橱给排风；可调姿态仪器给「倾角 / 朝向」紧凑胶囊；铁架台 E 已是调夹持
+      const poseBtns = isHood
         ? (this._coarse
           ? this._hintBtn('invert', hood && hood.fanOn ? '停排风' : '排风')
           : '<span class="lab-use-k"><kbd>G</kbd> ' + (hood && hood.fanOn ? '停排风' : '排风') + '</span>')
-        : (item.isBottle || canPour || isShelf || isStand || isJar ? ''
-          : (this._coarse
-            ? this._hintBtn('invert', item.inverted ? '正放' : '倒置')
-            : '<span class="lab-use-k"><kbd>G</kbd> ' + (item.inverted ? '正放' : '倒置') + '</span>'));
-      this._showHint(
-        '<b>' + label + '</b>' +
-        primary +
-        tiltBtn +
-        (isShelf || isHood || item.isBottle ? '' : (this._coarse
-          ? this._hintBtn('focus', '专注')
-          : '<span class="lab-use-k"><kbd>T</kbd> 专注</span>')) +
-        (bottle
+        : canPose ? (() => {
+          const pitch = item.pose ? Math.round(item.pose.pitch) : (item.tiltDeg || 0);
+          const yaw = item.pose ? Math.round(item.pose.yaw) : (item.rotY || 0);
+          const t = '倾角 ' + pitch + '°', y = '朝向 ' + yaw + '°';
+          return this._coarse
+            ? this._hintBtn('invert', t) + this._hintBtn('yaw', y)
+            : '<span class="lab-use-k"><kbd>G</kbd> ' + t + '</span>' +
+              '<span class="lab-use-k"><kbd>⇧G</kbd> ' + y + '</span>';
+        })() : '';
+      // 手持仪器对准可组装目标时，明确显示「组装到 X」；否则按 F 放桌上
+      const assembleBtn = bottle
+        ? (this._coarse
+          ? this._hintBtn('assemble', dropLabel)
+          : '<span class="lab-use-k"><kbd>F</kbd> ' + dropLabel + '</span>')
+        : held ? (asm
           ? (this._coarse
-            ? this._hintBtn('assemble', dropLabel)
-            : '<span class="lab-use-k"><kbd>F</kbd> ' + dropLabel + '</span>')
-          : (held || isShelf || isHood || item.isBottle
+            ? this._hintBtn('assemble', '组装到 ' + label, 'is-primary')
+            : '<span class="lab-use-k"><kbd>F</kbd> 组装到 ' + label + '</span>')
+          : (this._coarse
+            ? this._hintBtn('assemble', dropLabel, 'is-primary')
+            : '<span class="lab-use-k"><kbd>F</kbd> ' + dropLabel + '</span>'))
+          : (isShelf || isHood || item.isBottle || isStand
             ? ''
             : (this._coarse
               ? this._hintBtn('pick', '取')
-              : '<span class="lab-use-k"><kbd>Q</kbd> 取</span>'))) +
+              : '<span class="lab-use-k"><kbd>Q</kbd> 取</span>'));
+      this._showHint(
+        '<b>' + label + '</b>' +
+        primary +
+        inspectBtn +
+        poseBtns +
+        (isShelf || isHood || item.isBottle ? '' : (this._coarse
+          ? this._hintBtn('focus', '专注')
+          : '<span class="lab-use-k"><kbd>T</kbd> 专注</span>')) +
+        assembleBtn +
         (held ? '<span class="lab-use-bag">手持 ' + this._esc(this._label(held.name)) + '</span>' : '') +
         (bottle ? '<span class="lab-use-bag">手持试剂瓶 ' + this._esc(bLabel) + '</span>' : '')
       );
@@ -467,15 +551,20 @@ export class LabInteract {
   // ---------------------------------------------------------------------
   _handleKey(ev) {
     if (!this.enabled) return;
-    if (ev.code !== 'KeyQ' && ev.code !== 'KeyE' && ev.code !== 'KeyT' && ev.code !== 'KeyG') return;
+    if (ev.code !== 'KeyQ' && ev.code !== 'KeyE' && ev.code !== 'KeyT' && ev.code !== 'KeyG' && ev.code !== 'KeyV') return;
     if (ev.repeat) return;
     if (isEditableTarget(ev.target)) return;
     ev.preventDefault();
+    if (ev.code === 'KeyV') { this.inspectHover(); return; }
     if (ev.code === 'KeyT') {
       if (this._hover && this.onFocus) this.onFocus(this._hover);
       return;
     }
-    if (ev.code === 'KeyG') { this.invertHover(); return; }
+    if (ev.code === 'KeyG') {
+      if (ev.shiftKey) this.yawHover();
+      else this.invertHover();
+      return;
+    }
     if (ev.code === 'KeyE') { this.activate(); return; }
     this.pickUp();
   }
@@ -552,7 +641,10 @@ export class LabInteract {
       this.onToast('准星对准桌面或兼容仪器，再按 F 组装 / 放下');
       return;
     }
-    const res = typeof this.lab.restoreCombo === 'function' ? this.lab.restoreCombo(combo, x, z, combo.rotY || 0) : null;
+    const asm = this._hover && typeof this.lab.findAssemblyForHeld === 'function'
+      ? this.lab.findAssemblyForHeld(combo, this._hover) : null;
+    const res = typeof this.lab.restoreCombo === 'function'
+      ? this.lab.restoreCombo(combo, x, z, combo.rotY || 0, asm ? { attachTo: asm } : null) : null;
     if (!res || !res.ok) {
       this.onToast('放不下：' + ((res && res.reason) || '这里太挤了'));
       return;
@@ -566,7 +658,9 @@ export class LabInteract {
     this._disposeHeldView();
     this.held = null;
     const n = combo.parts.length;
-    this.onToast((n > 1 ? '已组装放置：' : '已放置：') + this._label(combo.name) + (n > 1 ? '（' + n + ' 件）' : ''));
+    this.onToast(asm
+      ? ('已组装到 ' + this._label(asm.host.name) + '：' + this._label(combo.name))
+      : ((n > 1 ? '已组装放置：' : '已放置：') + this._label(combo.name) + (n > 1 ? '（' + n + ' 件）' : '')));
   }
 
   /** 从试剂架取一瓶试剂到手里（单手持：与组合仪器互斥） */
@@ -629,6 +723,12 @@ export class LabInteract {
   pourHeldBottle(item) {
     const reagent = this.heldBottle;
     if (!reagent || !item || !this.lab || typeof this.lab.pourReagent !== 'function') return;
+    // 真实倾倒：容器倒置 / 大倾角时瓶口朝下或侧倾，试剂会洒在外面而不是进容器
+    const pitch = item.pose ? item.pose.pitch : (item.tiltDeg || 0);
+    if (pitch >= 75) {
+      this.onToast('「' + this._label(item.name) + '」倾角 ' + Math.round(pitch) + '°，瓶口朝下/侧倾，倒不进去；按 G 调回正放再倾倒');
+      return;
+    }
     this._pouring = true;
     const tip = reagentToolOf(reagent, item.name);
     this.onToast('倾倒 ' + (reagent.name || reagent.formula) + '（' + tip.label + '）…');
@@ -783,6 +883,8 @@ export class LabInteract {
     const act = btn.dataset.labAct;
     if (act === 'use') this.activate();
     else if (act === 'invert') this.invertHover();
+    else if (act === 'yaw') this.yawHover();
+    else if (act === 'inspect') this.inspectHover();
     else if (act === 'focus') this.focusHover();
     else if (act === 'pick') this.pickUp();
     else if (act === 'assemble') this.assembleKey();
