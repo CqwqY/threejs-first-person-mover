@@ -2249,7 +2249,7 @@ export class LabScene {
       for (const p of this.placed) {
         if (p === child || p === host || p.assembled) continue;
         if (!TUBE_AIM_TARGETS.has(p.name)) continue;
-        const d = Math.hypot(p.x - host.x, p.z - host.z);
+        const d = Math.hypot(p.object.position.x - host.object.position.x, p.object.position.z - host.object.position.z);
         if (d < 0.02 || d >= bestD) continue;
         best = p; bestD = d;
       }
@@ -2480,7 +2480,7 @@ export class LabScene {
         for (const hname of rule.hosts) {
           for (const p of this.placed) {
             if (p === item || p.name !== hname) continue;
-            const d = Math.hypot(p.x - item.x, p.z - item.z);
+            const d = this._distBetween(p, item);
             if (d > ASSEMBLE_RANGE) continue;
             cands.push({ host: p, role: rule.role, d, ri });
           }
@@ -2496,7 +2496,7 @@ export class LabScene {
       for (const { child: cname, role } of kids) {
         for (const p of this.placed.slice()) {
           if (p === item || p.name !== cname || p.assembled) continue;
-          const d = Math.hypot(p.x - item.x, p.z - item.z);
+          const d = this._distBetween(p, item);
           if (d > ASSEMBLE_RANGE) continue;
           if (this._attachTo(item, p, role)) this.rebakeItem(p);
         }
@@ -4024,7 +4024,7 @@ export class LabScene {
     let powerW = 0;
     if (this._anyFlame) {
       for (const p of this._flames) {
-        const dx = p.x - item.x, dz = p.z - item.z;
+        const dx = p.object.position.x - item.object.position.x, dz = p.object.position.z - item.object.position.z;
         if (dx * dx + dz * dz <= 0.18 * 0.18) powerW += p.name === 'alcohol_burner' ? 42 : 140; // 酒精灯 120 W × 0.35 / 本生灯 350 W × 0.40
       }
     }
@@ -5681,7 +5681,7 @@ export class LabScene {
         let best = null, bestD = Infinity;
         for (const p of this.placed) {
           if (p === item || p.name !== hname) continue;
-          const d = Math.hypot(p.x - item.x, p.z - item.z);
+          const d = this._distBetween(p, item);
           if (d > ASSEMBLE_RANGE || d >= bestD) continue;
           best = p; bestD = d;
         }
@@ -6789,13 +6789,24 @@ export class LabScene {
     };
   }
 
+  /** 两件器材的水平距离（lab 局部坐标）。已装配到别的器材上的器件 item.x / item.z 可能还是放桌面时的旧值，
+   *  距离判断一律用这个，不要直接读 item.x / item.z（否则夹在铁架台上的试管、三脚架上的坩埚会「找不到」）。
+   *  只算水平距离：被铁架台抬高的器件不应因为高度差而被判为「太远」 */
+  _distBetween(a, b) {
+    if (!a || !b) return Infinity;
+    const pa = a.object ? a.object.position : a, pb = b.object ? b.object.position : b;
+    return Math.hypot(pa.x - pb.x, pa.z - pb.z);
+  }
+
   /** 容器下方有没有点着的酒精灯/本生灯（同轴近距离） */
   hasHeatUnder(item) {
-    if (!item) return false;
+    if (!item || !item.object) return false;
+    // 用真实摆放位置（object.position）：装到三脚架 / 铁圈 / 铁架台上的器件 item.x 可能还是放桌面时的旧值
+    const ix = item.object.position.x, iz = item.object.position.z;
     for (const p of this.placed) {
       if (p === item || !p.lit) continue;
       if (p.name !== 'alcohol_burner' && p.name !== 'bunsen_burner') continue;
-      const dx = p.x - item.x, dz = p.z - item.z;
+      const dx = p.object.position.x - ix, dz = p.object.position.z - iz;
       if (dx * dx + dz * dz <= 0.18 * 0.18) return true;
     }
     return false;
