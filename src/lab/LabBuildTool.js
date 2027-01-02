@@ -76,17 +76,17 @@ function injectCss() {
 .lab-pal-hint .is-good{color:#8fe3d8}
 /* 触屏（横屏）：分类行固定 + 物品行横滑，贴右下；左下留给摇杆，中央留给 3D 视野 */
 .lab-hotbar.is-touch{left:auto;right:max(8px,env(safe-area-inset-right,0px));transform:none;
-  bottom:calc(env(safe-area-inset-bottom,0px) + 8px);max-width:min(52vw,440px);padding:4px;gap:4px}
+  bottom:calc(env(safe-area-inset-bottom,0px) + 8px);max-width:min(58vw,460px);padding:4px;gap:4px}
 .lab-hotbar.is-touch .lab-hot-btn{height:40px;padding:0 13px;font-size:13.5px}
 .lab-hot-cats{position:fixed;right:max(8px,env(safe-area-inset-right,0px));
   bottom:calc(env(safe-area-inset-bottom,0px) + 56px);display:flex;gap:4px;z-index:9000;
-  width:min(52vw,440px);box-sizing:border-box}
+  width:min(58vw,460px);box-sizing:border-box}
 .lab-hot-cats .lab-hot-cat{height:32px;padding:0 12px;font-size:13px;flex:1 1 0;text-align:center}
 .lab-hot-actions.is-touch{left:auto;right:max(8px,env(safe-area-inset-right,0px));transform:none;
   bottom:calc(env(safe-area-inset-bottom,0px) + 96px);gap:6px}
 .lab-hot-actions.is-touch .lab-act-btn{min-width:58px;height:38px;padding:0 12px;font-size:13.5px}
 .lab-pal-hint.is-touch{left:auto;right:max(8px,env(safe-area-inset-right,0px));transform:none;
-  bottom:calc(env(safe-area-inset-bottom,0px) + 142px);max-width:min(52vw,440px);font-size:12.5px}
+  bottom:calc(env(safe-area-inset-bottom,0px) + 142px);max-width:min(58vw,460px);font-size:12.5px}
 @media (orientation: portrait) {
   .lab-hotbar.is-touch{right:max(8px,env(safe-area-inset-right,0px));bottom:calc(env(safe-area-inset-bottom,0px) + 126px);max-width:92vw}
   .lab-hot-cats{right:max(8px,env(safe-area-inset-right,0px));bottom:calc(env(safe-area-inset-bottom,0px) + 174px);width:calc(92vw - max(8px,env(safe-area-inset-right,0px)))}

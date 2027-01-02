@@ -4101,9 +4101,13 @@ export class Game {
     // 打开任何需要鼠标/键盘的面板时收起准星（这时候屏幕上有光标，画个准星是误导）
     const panel =
       (this.chat && typeof this.chat.isOpen === 'function' && this.chat.isOpen()) ||
-      (this.shop && typeof this.shop.isOpen === 'function' && this.shop.isOpen());
+      (this.shop && typeof this.shop.isOpen === 'function' && this.shop.isOpen()) ||
+      !!document.querySelector('.lab-panel.is-open');
+    // 实验室 PC 端：点右上按钮会释放指针锁，但准星交互(E/V/Q/F/T)始终需要看到瞄准点，
+    // 因此实验室不要求 input.locked，只要没开面板就常显准星。
+    const inLab = this._mapId === 'lab' && document.body.classList.contains('kui-classroom');
     const vis = !this._dead && !this._soul && !panel &&
-      (this._coarsePointer || !!(this.input && this.input.locked));
+      (this._coarsePointer || !!this.input?.locked || inLab);
     if (vis !== this._crosshairShown) {
       this._crosshairShown = vis;
       if (this._crosshair) this._crosshair.style.display = vis ? '' : 'none';

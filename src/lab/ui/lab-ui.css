@@ -595,21 +595,24 @@
   .lab-card-fold-body { padding: 0 8px 6px; }
   .lab-exp-inline-tip { font-size: 12px; padding: 5px 8px; }
 
-  /* 准星操作条：字号与热区放大，最多两行，不遮右下物品栏/动作条，也不占左下摇杆 */
+  /* 准星操作条：位置固定在准星正下方（不随面板开合跳动），做成薄而半透明的胶囊，
+     既不横贯中央挡住实验台，也保持原有的操作位置与肌肉记忆。 */
   .lab-use-hint {
-    top: 44%; bottom: auto;
+    top: 56%; bottom: auto;
     left: 50%; right: auto;
     transform: translateX(-50%);
-    width: max-content; max-width: min(90vw, 760px); white-space: normal; flex-wrap: wrap;
-    justify-content: center; gap: 6px; padding: 7px 10px; border-radius: 12px;
-    font-size: 13.5px;
+    width: max-content; max-width: min(78vw, 480px); white-space: normal; flex-wrap: wrap;
+    justify-content: center; gap: 4px; padding: 4px 7px; border-radius: 999px;
+    background: rgba(16, 20, 27, 0.72);
+    font-size: 12px;
   }
-  .lab-use-btn { min-width: 56px; height: 38px; padding: 0 12px; font-size: 13.5px; }
-  .lab-use-hint .lab-use-bag { font-size: 12px; }
-  .lab-use-hint kbd { font-size: 13px; padding: 3px 7px; }
-  /* 侧栏展开时操作条自动左移到侧栏左侧，避免右侧按钮被面板盖住点不到 */
+  .lab-use-btn { min-width: 46px; height: 30px; padding: 0 8px; font-size: 12px; }
+  .lab-use-hint .lab-use-bag { font-size: 11px; }
+  .lab-use-hint kbd { font-size: 12px; padding: 2px 6px; }
+  /* 侧栏展开时只水平左移到面板左侧，高度(56%)不变、不往上跳，按钮仍可点 */
   body:has(.lab-panel.is-open) .lab-use-hint {
     left: calc(env(safe-area-inset-left, 0px) + 8px);
+    right: auto;
     transform: none;
     max-width: calc(100vw - min(46vw, 390px) - 20px);
     justify-content: flex-start;
@@ -633,7 +636,7 @@
 @media (pointer: coarse) and (orientation: portrait) {
   .lab-panel { width: min(86vw, 400px); top: calc(env(safe-area-inset-top, 0px) + 8px + var(--kui-bar-h, 28px)); }
   .lab-shelf-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .lab-use-hint { top: 45%; max-width: 92vw; }
+  .lab-use-hint { top: 54%; max-width: 92vw; }
 }
 /* 极矮横屏（如 844×360）：保留字号可读性，仅收紧内边距，保住中央实验视野 */
 @media (pointer: coarse) and (orientation: landscape) and (max-height: 400px) {
@@ -641,7 +644,7 @@
   .lab-body { padding: 6px 8px 8px; }
   .lab-card { padding: 6px 8px; margin-bottom: 5px; }
   .lab-shelf-item { min-height: 38px; }
-  .lab-use-hint { top: 43%; }
+  .lab-use-hint { top: 52%; }
 }
 
 /* ---- 姿态连续滑条（阶段 D） ---- */
