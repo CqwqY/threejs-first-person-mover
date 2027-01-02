@@ -2574,6 +2574,14 @@ export class LabScene {
     return ok;
   }
 
+  /** 反应消耗气相反应物：从物理气腔抽取真实摩尔数并重新投影回 contents */
+  _consumeGasMol(item, formula, mol) {
+    if (!item || !formula || !(mol > 0)) return 0;
+    const got = this.gasNetwork.extract(item.id, formula, mol);
+    if (got > 0) this._projectGas(item);
+    return got;
+  }
+
   /** 兼容旧调用：按份注入一组气体 */
   _routeGas(source, gases) {
     if (!gases || !gases.length) return false;
@@ -3333,22 +3341,39 @@ export class LabScene {
   _projectGas(item) {
     const proj = this.gasNetwork.project(item.id);
     if (!proj) return false;
-    const airSet = new Set(AIR_COMPOSITION.map((a) => a.formula));
+    const airRatio = {};
+    for (const a of AIR_COMPOSITION) airRatio[a.formula] = a.ratio;
     const prev = (item.contents || []).filter((c) => c.kind === 'gas');
+    const n = proj.mol || {};
+    let totalMol = 0;
+    for (const k in n) totalMol += n[k] || 0;
+    // 空气自身成分（N2/O2/Ar/CO2）默认算背景空气；只有「明显富集」（用不参与反应的 Ar 做示踪扣掉
+    // 空气本底）才作为收集/生成的气体计入 contents —— 否则集气瓶里的 CO2、O2 永远不可见，
+    // 也没法和石灰水/氢氧化钠溶液反应。
+    const airMol = airRatio.Ar > 0 ? (n.Ar || 0) / airRatio.Ar : 0;
     let maxDiff = 0;
     const next = [];
     for (const [formula, mass] of Object.entries(proj.mass)) {
-      if (airSet.has(formula) || !(mass > 0.0004)) continue;
+      if (!(mass > 0.0004)) continue;
+      let molUse = n[formula] || 0;
+      if (Object.prototype.hasOwnProperty.call(airRatio, formula)) {
+        const excess = (n[formula] || 0) - airMol * airRatio[formula];
+        const frac = totalMol > 0 ? excess / totalMol : 0;
+        const need = formula === 'O2' ? 0.06 : formula === 'CO2' ? 0.02 : 0.5;
+        if (!(excess > 1e-4 && frac > need)) continue;
+        molUse = excess;
+      }
       const ga = gasAppearance(formula);
       const mw = formulaMw(formula) || 1;
+      const shownMass = molUse > 0 ? molUse * mw : mass;
       const cells = proj.cells.map((c) => ({
         zLo: c.zLo, zHi: c.zHi, mol: c.n[formula] || 0,
       }));
       const old = prev.find((c) => c.formula === formula);
-      maxDiff = Math.max(maxDiff, Math.abs(mass - (old ? old.mass : 0)));
+      maxDiff = Math.max(maxDiff, Math.abs(shownMass - (old ? old.mass : 0)));
       next.push({
         id: 'gas_' + formula, name: ga.known ? ga.name : formula, formula,
-        kind: 'gas', color: ga.color, mass, mw, mol: mass / mw,
+        kind: 'gas', color: ga.color, mass: shownMass, mw, mol: molUse,
         density: gasDensity(formula), ratio: densityRatio(formula), layer: gasLayer(formula),
         cells,
       });
@@ -4375,6 +4400,9 @@ export class LabScene {
       } else if (plan.gases && plan.gases.length) {
         this._routeGas(item, plan.gases);
       }
+      if (plan.gasReactants && plan.gasReactants.length) {
+        for (const g of plan.gasReactants) this._consumeGasMol(item, g.formula, g.coeff * plan.extent);
+      }
       this._applyFinal(item, plan, true);
       return { duration: 0, instant: true, progress: 1, extent: plan.extent };
     }
@@ -4390,6 +4418,7 @@ export class LabScene {
       gasCarry: 0, bubbleTimer: 0,
       baseRgb, prodRgb,
       extent: plan.extent, limiting: plan.limiting, totalMass: plan.totalMass, productMass: plan.productMass,
+      gasReact: plan.gasReactants || [], gasUsed: {},
       dH: hit && hit.result && hit.result.thermo ? hit.result.thermo.dH : NaN,
       solidAmount: precipAmountOf(plan.solidMass),
       boomAt: plan.fx.indexOf('boom') >= 0 ? 0.32 : -1,
@@ -4435,12 +4464,20 @@ export class LabScene {
     for (const row of stoich.reactants) {
       leftoverBy[row.formula] = { mol: row.leftover, mass: row.mw ? row.leftover * row.mw : 0, mw: row.mw, coeff: row.coeff, mol0: row.mol };
     }
+    // 气相反应物（contents 里的气体条目是气腔投影）：反应推进时要按 ξ 同步从气腔真实抽取
+    const comp = this.gasNetwork.get(item.id);
+    const gasSet = new Set(contents.filter((c) => c && c.kind === 'gas' && c.formula).map((c) => c.formula));
+    const gasReactants = (stoich.reactants || [])
+      .filter((r) => comp && gasSet.has(r.formula) && r.consumed > 0)
+      .map((r) => ({ formula: r.formula, coeff: r.coeff, mol0: r.mol }));
 
     // 2) 最终内容物：先放「剩余反应物 + 旁观者」（过量未反应的按剩余 mol × M 折算回质量）
     const finalContents = [];
     const seenLeft = new Set();
     for (const c of contents) {
       if (!c || !c.formula) continue;
+      // 气体由气腔唯一管理（剩余/旁观气体下一帧 _projectGas 会重新投影），不写进 contents 静态表
+      if (c.kind === 'gas' && comp) continue;
       if (!eqFormulas.has(c.formula)) { finalContents.push({ ...c }); continue; }
       const info = leftoverBy[c.formula];
       if (!info || !info.mw) { finalContents.push({ ...c }); continue; } // M 未知：原样保留
@@ -4483,7 +4520,7 @@ export class LabScene {
     return {
       finalContents, finalPhen: phen, gases, fx: ruleFx,
       dH: hit && hit.result && hit.result.thermo ? hit.result.thermo.dH : NaN,
-      stoich, extent: stoich.extent || 0, limiting: stoich.limiting,
+      stoich, gasReactants, extent: stoich.extent || 0, limiting: stoich.limiting,
       totalMass: stoich.totalMass, productMass: stoich.productMass, solidMass,
     };
   }
@@ -4501,6 +4538,17 @@ export class LabScene {
     // 气态产物按真实摩尔速率注入物理气腔（不按动画秒数匀速发牌）
     for (const f in step.gasDelta) {
       if (step.gasDelta[f] > 0) this._routeGasMol(item, f, step.gasDelta[f]);
+    }
+    // 气相反应物按已反应进度 ξ 同步从气腔抽取（气体被溶液吸收/反应掉）
+    if (r.gasReact && r.gasReact.length) {
+      for (const g of r.gasReact) {
+        const target = g.coeff * step.extent;
+        const used = r.gasUsed[g.formula] || 0;
+        if (target > used + 1e-12) {
+          this._consumeGasMol(item, g.formula, target - used);
+          r.gasUsed[g.formula] = target;
+        }
+      }
     }
     // 液体颜色沿进度渐变（不是瞬间跳色）
     const S = item._liqState;
@@ -4574,6 +4622,16 @@ export class LabScene {
           r.kin.extent = r.kin.extentMax;
           r.kin.done = true;
           r.progress = 1;
+          if (r.gasReact && r.gasReact.length) {
+            for (const g of r.gasReact) {
+              const target = g.coeff * r.kin.extentMax;
+              const used = r.gasUsed[g.formula] || 0;
+              if (target > used + 1e-12) {
+                this._consumeGasMol(item, g.formula, target - used);
+                r.gasUsed[g.formula] = target;
+              }
+            }
+          }
         }
       }
     } else if (r.gasLeft && r.gasLeft.length) {
@@ -4582,6 +4640,8 @@ export class LabScene {
     }
     item.reaction = null;
     this._applyFinal(item, r, !r.fxSpawned);
+    // 反应收尾后记下当前气体指纹，避免同一组成被气液扫描反复重开（新气体通入会改变指纹再触发）
+    item._gasDoneSig = this._gasSigOf(item);
   }
 
   _applyFinal(item, plan, spawnFx) {
@@ -4600,6 +4660,8 @@ export class LabScene {
     if (!plan.kin && Number.isFinite(plan.dH) && Number.isFinite(plan.extent)) {
       item._reactionHeatJ = (item._reactionHeatJ || 0) - plan.dH * 1000 * plan.extent;
     }
+    // 气腔里未反应完/旁观的气体重新投影回 contents（contents 里的气体只是投影副本）
+    this._projectGas(item);
     this._syncContents(item);
     if (item.phenomena.indexOf('gas') >= 0) this._startBubbles(item);
     if (spawnFx && item.phenomena.length) this._spawnPhenomenaFx(item, item.phenomena);
@@ -4631,6 +4693,32 @@ export class LabScene {
       if (!hit || !hit.result || !hit.result.ok) continue;
       const v = hit.result.verdict;
       if (v === 'feasible' || v === 'equilibrium') this.startReaction(item, hit);
+    }
+  }
+
+  /** 气液反应扫描的去重指纹：当前容器内各气体组分的摩尔数（四舍五入到 1e-4 mol） */
+  _gasSigOf(item) {
+    const cs = Array.isArray(item && item.contents) ? item.contents : [];
+    const parts = [];
+    for (const c of cs) {
+      if (c && c.formula && c.kind === 'gas') parts.push(c.formula + ':' + ((Number(c.mol) || 0).toFixed(4)));
+    }
+    parts.sort();
+    return parts.join('|');
+  }
+
+  /** 扫描「气液接触」：容器内有液体且气腔里有富集气体（如 CO2 通入石灰水/NaOH 溶液）时自动触发反应 */
+  _scanGasLiquidReactions() {
+    for (const item of this.placed) {
+      if (item.reaction) continue;
+      const cs = item.contents;
+      if (!Array.isArray(cs) || !cs.length) continue;
+      if (!cs.some((c) => c && c.kind === 'liquid') || !cs.some((c) => c && c.kind === 'gas')) continue;
+      const sig = this._gasSigOf(item);
+      if (!sig || item._gasDoneSig === sig) continue;
+      let rx = null;
+      try { rx = this.autoReact(item); } catch (e) { console.warn('[LabScene] 气液反应判定失败:', e); }
+      if (!rx) item._gasDoneSig = sig;
     }
   }
 
@@ -5048,6 +5136,7 @@ export class LabScene {
     if (this._heatScanT >= 0.4) {
       this._heatScanT = 0;
       this._scanHeatedReactions();
+      this._scanGasLiquidReactions();
       this._scanMatchIgnition();
       this._scanFlameTests();
     }
