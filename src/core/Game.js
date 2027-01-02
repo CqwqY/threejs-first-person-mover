@@ -2517,9 +2517,20 @@ export class Game {
       });
       document.body.appendChild(bar);
       this._classroomBar = bar;
+      // 手机端右上按钮带会随视口/文案换行，高度写入 CSS 变量供面板与切换条自动避让
+      if (typeof ResizeObserver !== 'undefined') {
+        this._classroomBarRO = new ResizeObserver(() => this._syncClassroomBarHeight());
+        this._classroomBarRO.observe(bar);
+      }
     }
     this._classroomBar.style.display = '';
     this._syncClassroomBar();
+  }
+  _syncClassroomBarHeight() {
+    if (!this._classroomBar) return;
+    const h = this._classroomBar.style.display === 'none'
+      ? 0 : this._classroomBar.getBoundingClientRect().height;
+    document.documentElement.style.setProperty('--kui-bar-h', Math.round(h) + 'px');
   }
 
   // 右上浮层按钮文案跟随当前地图（lab 地图进来时按钮叫「退出实验室」更对）
@@ -2542,6 +2553,7 @@ export class Game {
     if (this._labGuideBtn) {
       this._labGuideBtn.style.display = this._mapId === 'lab' ? '' : 'none';
     }
+    this._syncClassroomBarHeight();
   }
   /** 精细模式（上帝视角）：人固定在实验桌范围，相机在桌区自由平移/环绕/缩放 */
   _toggleLabPrecision() {

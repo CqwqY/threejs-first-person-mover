@@ -74,19 +74,31 @@ function injectCss() {
 .lab-pal-hint b{color:#e4e6eb;font-weight:600}
 .lab-pal-hint .is-bad{color:#ff8b80}
 .lab-pal-hint .is-good{color:#8fe3d8}
-/* 触屏（横屏）：物品栏贴右下、动作条在其上方；左下留给摇杆，中央留给 3D 视野 */
+/* 触屏（横屏）：分类行固定 + 物品行横滑，贴右下；左下留给摇杆，中央留给 3D 视野 */
 .lab-hotbar.is-touch{left:auto;right:max(8px,env(safe-area-inset-right,0px));transform:none;
-  bottom:calc(env(safe-area-inset-bottom,0px) + 8px);max-width:min(48vw,420px);padding:4px;gap:3px}
-.lab-hotbar.is-touch .lab-hot-btn{height:34px;padding:0 9px;font-size:12px}
-.lab-hotbar.is-touch .lab-hot-cat{height:34px;padding:0 8px;font-size:12px}
+  bottom:calc(env(safe-area-inset-bottom,0px) + 8px);max-width:min(52vw,440px);padding:4px;gap:4px}
+.lab-hotbar.is-touch .lab-hot-btn{height:40px;padding:0 13px;font-size:13.5px}
+.lab-hot-cats{position:fixed;right:max(8px,env(safe-area-inset-right,0px));
+  bottom:calc(env(safe-area-inset-bottom,0px) + 56px);display:flex;gap:4px;z-index:9000;
+  width:min(52vw,440px);box-sizing:border-box}
+.lab-hot-cats .lab-hot-cat{height:32px;padding:0 12px;font-size:13px;flex:1 1 0;text-align:center}
 .lab-hot-actions.is-touch{left:auto;right:max(8px,env(safe-area-inset-right,0px));transform:none;
-  bottom:calc(env(safe-area-inset-bottom,0px) + 50px);gap:5px}
-.lab-hot-actions.is-touch .lab-act-btn{min-width:50px;height:34px;padding:0 9px;font-size:12.5px}
+  bottom:calc(env(safe-area-inset-bottom,0px) + 96px);gap:6px}
+.lab-hot-actions.is-touch .lab-act-btn{min-width:58px;height:38px;padding:0 12px;font-size:13.5px}
 .lab-pal-hint.is-touch{left:auto;right:max(8px,env(safe-area-inset-right,0px));transform:none;
-  bottom:calc(env(safe-area-inset-bottom,0px) + 92px);max-width:min(48vw,420px)}
+  bottom:calc(env(safe-area-inset-bottom,0px) + 142px);max-width:min(52vw,440px);font-size:12.5px}
 @media (orientation: portrait) {
   .lab-hotbar.is-touch{right:max(8px,env(safe-area-inset-right,0px));bottom:calc(env(safe-area-inset-bottom,0px) + 126px);max-width:92vw}
-  .lab-hot-actions.is-touch{right:max(8px,env(safe-area-inset-right,0px));bottom:calc(env(safe-area-inset-bottom,0px) + 170px)}
+  .lab-hot-cats{right:max(8px,env(safe-area-inset-right,0px));bottom:calc(env(safe-area-inset-bottom,0px) + 174px);width:calc(92vw - max(8px,env(safe-area-inset-right,0px)))}
+  .lab-hot-actions.is-touch{right:max(8px,env(safe-area-inset-right,0px));bottom:calc(env(safe-area-inset-bottom,0px) + 214px)}
+  .lab-pal-hint.is-touch{right:max(8px,env(safe-area-inset-right,0px));bottom:calc(env(safe-area-inset-bottom,0px) + 260px)}
+}
+/* 手机端侧栏展开时视为模态：收起底部物品栏与其附属条，关掉侧栏即恢复，避免窄屏左右互压 */
+@media (pointer: coarse) {
+  body:has(.lab-panel.is-open) .lab-hotbar.is-touch,
+  body:has(.lab-panel.is-open) .lab-hot-cats,
+  body:has(.lab-panel.is-open) .lab-hot-actions.is-touch,
+  body:has(.lab-panel.is-open) .lab-pal-hint.is-touch { display: none; }
 }
 `;
   document.head.appendChild(style);
@@ -220,8 +232,12 @@ export class LabBuildTool {
     // 当前选中项不在清单里时退到第一项，避免「选了不存在的仪器放不出来」
     if (!items.some((i) => i.name === this._selected)) this._selected = items[0] ? items[0].name : null;
 
-    // 触屏：顶部加分类筛选（玻璃仪器 / 设备器具 / 电学元件），一次只显示一类，拇指更好找
+    // 触屏：分类筛选独立成一行（玻璃 / 设备 / 电学），固定不随物品横滑消失；
+    // 物品行单独横滑，拇指切换分类与选仪器互不打架。
     if (this._coarse) {
+      const cats = document.createElement('div');
+      cats.className = 'lab-hot-cats';
+      cats.setAttribute('role', 'tablist');
       for (const [cat, title] of CATS) {
         const cb = document.createElement('button');
         cb.type = 'button';
@@ -235,12 +251,11 @@ export class LabBuildTool {
           this._applyCatFilter();
           bar.scrollLeft = 0;
         });
-        bar.appendChild(cb);
+        cats.appendChild(cb);
         this._catBtns.set(cat, cb);
       }
-      const sep = document.createElement('div');
-      sep.className = 'lab-hot-sep';
-      bar.appendChild(sep);
+      document.body.appendChild(cats);
+      this._catBar = cats;
     }
 
     let firstGroup = true;
@@ -318,6 +333,7 @@ export class LabBuildTool {
 
   _destroyBar() {
     if (this._bar) { this._bar.remove(); this._bar = null; }
+    if (this._catBar) { this._catBar.remove(); this._catBar = null; }
     if (this._actions) { this._actions.remove(); this._actions = null; }
     this._barBtns.clear();
     this._catBtns.clear();
