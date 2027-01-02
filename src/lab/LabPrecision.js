@@ -71,6 +71,12 @@ export class LabPrecision {
         this.camera.fov = FOV;
         this.camera.updateProjectionMatrix();
       }
+      // 触屏上必须显式禁掉画布手势，否则浏览器在第一次 pointermove 后就发 pointercancel，
+      // 表现为「精细模式手指划不动」。不依赖宿主页面 CSS（touch-action 不继承）。
+      if (this.dom) {
+        this._prevTouchAction = this.dom.style.touchAction;
+        this.dom.style.touchAction = 'none';
+      }
       if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
       window.__LAB_PRECISION_ACTIVE__ = true;
       window.addEventListener('keydown', this._onKey);
@@ -106,6 +112,8 @@ export class LabPrecision {
     window.removeEventListener('pointercancel', this._onUp, true);
     window.removeEventListener('wheel', this._onWheel);
     window.removeEventListener('contextmenu', this._onContext);
+    if (this.dom && typeof this._prevTouchAction === 'string') this.dom.style.touchAction = this._prevTouchAction;
+    this._prevTouchAction = null;
     this._hideBar();
     this._pointers.clear();
     this._keys.clear();
@@ -135,7 +143,8 @@ export class LabPrecision {
     if (!this._active) return;
     if (ev.target !== this.dom) return;
     ev.preventDefault();
-    ev.stopPropagation();
+    // 不 stopPropagation：保留画布上 UI 的 click 交互（触屏取/放/倾倒）
+    try { if (this.dom.setPointerCapture) this.dom.setPointerCapture(ev.pointerId); } catch (e) { /* 捕获失败仍可走 window 监听 */ }
     this._pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY, button: ev.button, shift: !!ev.shiftKey });
     if (this._pointers.size === 2) {
       const pts = Array.from(this._pointers.values());
@@ -173,6 +182,7 @@ export class LabPrecision {
   _handleUp(ev) {
     if (!this._active) return;
     this._pointers.delete(ev.pointerId);
+    try { if (this.dom && this.dom.releasePointerCapture) this.dom.releasePointerCapture(ev.pointerId); } catch (e) { /* 已释放 */ }
     if (this._pointers.size < 2) { this._pinchDist = 0; this._pinchAngle = 0; }
   }
 
@@ -189,7 +199,7 @@ export class LabPrecision {
 
   /** 沿屏幕平面平移观察点（局部米） */
   _pan(dx, dy) {
-    const s = this._dist * 0.0022;
+    const s = this._dist * (this._coarse() ? 0.005 : 0.0032);
     const sy = Math.sin(this._yaw), cy = Math.cos(this._yaw);
     // 屏幕右方向 = (cy, 0, -sy)；屏幕上方向投影到桌面 = (-sy, 0, -cy)
     this._target.x += (-dx * cy - dy * sy) * s;

@@ -2405,7 +2405,7 @@ export class LabScene {
       bp[b0 + 12] = x1; bp[b0 + 13] = ys[i + 1]; bp[b0 + 14] = z1;
       bp[b0 + 15] = x0; bp[b0 + 16] = ys[i]; bp[b0 + 17] = z0;
       const s0 = i * 9;
-      sp[s0 + 0] = 0; sp[s0 + 1] = center; sp[s0 + 2] = 0;
+      sp[s0 + 0] = 0; sp[s0 + 1] = center + Math.sin(phase * 1.3) * amp * 0.35; sp[s0 + 2] = 0;
       sp[s0 + 3] = x1; sp[s0 + 4] = ys[i + 1]; sp[s0 + 5] = z1;
       sp[s0 + 6] = x0; sp[s0 + 7] = ys[i]; sp[s0 + 8] = z0;
     }
@@ -2415,26 +2415,12 @@ export class LabScene {
     L.surf.geometry.computeVertexNormals();
   }
 
-  /** 把 PBF 粒子坐标写入 InstancedMesh（1 次 draw call / 容器） */
-  _updateFluidInstances(item) {
-    const F = item._fluid, mesh = item._fluidMesh;
-    if (!F || !mesh) return;
-    const dummy = this._fluidDummy || (this._fluidDummy = new THREE.Object3D());
-    for (let i = 0; i < F.n; i++) {
-      dummy.position.set(F.pos[i * 3], F.pos[i * 3 + 1], F.pos[i * 3 + 2]);
-      dummy.updateMatrix();
-      mesh.setMatrixAt(i, dummy.matrix);
-    }
-    mesh.count = F.n;
-    mesh.instanceMatrix.needsUpdate = true;
-  }
-
-  /** 每帧液体模拟：PBF 粒子流体（重力/压力/黏性/表面张力/溢出），失败降级为解析斜切几何 */
+  /** 每帧液体模拟：PBF 粒子流体求解物理，粒子场拟合连续液面网格（不画颗粒球） */
   _updateLiquid(item, dt) {
     const S = item._liqState;
     if (!S) return;
     dt = Math.min(0.05, Math.max(0.0001, dt || 0));
-    if (item._fluid && item._fluidMesh) {
+    if (item._fluid && item._liquid) {
       const F = item._fluid;
       const ck = 1 - Math.exp(-dt * 2.4);
       for (let i = 0; i < 3; i++) S.rgb[i] += (S.rgbTarget[i] - S.rgb[i]) * ck;
@@ -2483,8 +2469,47 @@ export class LabScene {
         F.setVolume(volL * S.levelTarget, volL, massG);
       }
       this._spillToastT = (this._spillToastT || 0) - dt;
-      this._updateFluidInstances(item);
-      item._fluidMesh.material.color.setRGB(S.rgb[0], S.rgb[1], S.rgb[2]);
+      // 由 PBF 粒子场拟合连续液面：表层粒子定液面高度，粒子速度定波纹幅度。
+      // 视觉是一整块液体（侧壁 + 液面 + 弯月面），没有颗粒球。
+      const L = item._liquid;
+      const up = gLocal.clone().normalize().negate();
+      const ny = Math.max(0.08, up.y);
+      const wobble = new THREE.Vector3(up.x + S.tx * 0.35, ny, up.z + S.tz * 0.35).normalize();
+      const visible = up.y > 0.08 && S.level > 0.001 && (F.n >= 2 || S.level > 0.01);
+      L.body.visible = !!visible;
+      L.surf.visible = !!visible;
+      if (item._meniscus) item._meniscus.visible = !!visible;
+      if (visible) {
+        let hc = L.bottom + Math.max(0.0008, S.level * L.height);
+        let amp = item._bubbles ? 0.003 : 0.0006;
+        if (F.n >= 4) {
+          // 表层 35% 粒子的沿「世界向上」投影均值 = 液面平面常数 c
+          const proj = new Float32Array(F.n);
+          for (let i = 0; i < F.n; i++) {
+            const k = i * 3;
+            proj[i] = F.pos[k] * up.x + F.pos[k + 1] * up.y + F.pos[k + 2] * up.z;
+          }
+          const sorted = Array.from(proj).sort((a, b) => a - b);
+          const from = Math.floor(sorted.length * 0.65);
+          let sum = 0;
+          for (let i = from; i < sorted.length; i++) sum += sorted[i];
+          const c = sum / (sorted.length - from);
+          const fit = c / Math.max(0.08, up.y);
+          // 粒子场与体积目标平滑融合，避免低粒子数时液面抖动
+          const blend = Math.min(0.85, F.n / 60);
+          hc = hc * (1 - blend) + THREE.MathUtils.clamp(fit, L.bottom + 0.001, L.bottom + L.height * 0.98) * blend;
+          let vy2 = 0;
+          for (let i = 0; i < F.n; i++) vy2 += F.vel[i * 3 + 1] ** 2;
+          amp += Math.min(0.0035, Math.sqrt(vy2 / F.n) * 0.0025);
+        }
+        S.phase += dt * (item._bubbles ? 5.5 : 1.8);
+        this._writeLiquidGeometry(L, hc, wobble, S.phase, amp);
+        if (item._meniscus) {
+          item._meniscus.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), wobble);
+          item._meniscus.position.set(0, hc, 0);
+        }
+      }
+      L.mat.color.setRGB(S.rgb[0], S.rgb[1], S.rgb[2]);
       if (!item.reaction) {
         for (let i = 0; i < 3; i++) if (Math.abs(S.rgbTarget[i] - S.rgb[i]) < 0.002) S.rgb[i] = S.rgbTarget[i];
       }
@@ -2601,7 +2626,7 @@ export class LabScene {
       S.levelTarget = targetLevel;
       S.rgbTarget = tint ? tint.rgb : mixLiquidRgb(liquid);
       if (!S.has) { S.has = true; S.level = targetLevel; S.rgb = S.rgbTarget.slice(); }
-      const seg = 20;
+      const seg = 28;
       const pr = radius * 0.62;
       const mat = new THREE.MeshStandardMaterial({
         color: new THREE.Color(S.rgb[0], S.rgb[1], S.rgb[2]), transparent: true, opacity: precip ? 0.88 : 0.62,
@@ -2637,7 +2662,7 @@ export class LabScene {
       item._meniscus = men;
       item._liquid = { body, surf, mat, bottom, height, radius: pr, seg };
 
-      // PBF 求解器（每容器只建一次，_syncContents 重绘时保留粒子状态）
+      // PBF 求解器只算物理（重力/压力/黏性/溢出），视觉由粒子场拟合连续液面网格，不渲染颗粒球
       const volL = this._containerVolumeL(Math.max(0.004, radius), Math.max(0.004, height));
       const massG = liquid.reduce((sum, c) => sum + (Number(c.mass) > 0 ? Number(c.mass) : 0), 0);
       try {
@@ -2651,23 +2676,10 @@ export class LabScene {
         const F = item._fluid;
         F.setBounds({ radius: pr * 0.95, bottom: bottom + 0.001, top: bottom + height * 0.98 });
         F.setVolume(volL * targetLevel, Math.max(0.001, volL), massG);
-        const pmat = new THREE.MeshStandardMaterial({
-          color: new THREE.Color(S.rgb[0], S.rgb[1], S.rgb[2]),
-          transparent: true, opacity: precip ? 0.9 : 0.72,
-          roughness: 0.12, metalness: 0, depthWrite: false,
-        });
-        const pmesh = new THREE.InstancedMesh(
-          new THREE.IcosahedronGeometry(F.rp * 1.15, 1), pmat, F.maxParticles,
-        );
-        pmesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        pmesh.renderOrder = 12;
-        pmesh.castShadow = false;
-        pmesh.receiveShadow = false;
-        pmesh.name = 'lab-fluid-particles';
-        pmesh.count = F.n;
-        g.add(pmesh);
-        item._fluidMesh = pmesh;
-        this._updateFluidInstances(item);
+        item._fluidMesh = null;
+        body.visible = true;
+        surf.visible = true;
+        men.visible = true;
         this._updateLiquid(item, 0);
       } catch (e) {
         item._fluid = null;
@@ -4159,16 +4171,24 @@ export class LabScene {
     this._bursts.push({ kind: 'smoke', group: grp, t: 0, life: 1.8, smokeMat: mat, puffs });
   }
 
+  /** 放热：温度升高引起的微弱热对流（无光；只有燃烧/爆炸/强光/火星才发光） */
   _spawnHeat(item) {
     const p = this._containerFxAnchor(item);
     const grp = new THREE.Group();
     grp.name = 'lab-fx-heat';
     grp.position.copy(p);
-    const light = new THREE.PointLight(0xff9a4d, 2.2, 1.8, 2);
-    light.position.set(0, 0.04, 0);
-    grp.add(light);
+    const geo = new THREE.SphereGeometry(0.012, 8, 6);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xdfe7ee, transparent: true, opacity: 0.22, depthWrite: false });
+    const puffs = [];
+    for (let i = 0; i < 5; i++) {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set((Math.random() - 0.5) * 0.03, 0.005 + i * 0.01, (Math.random() - 0.5) * 0.03);
+      m.userData.v = new THREE.Vector3((Math.random() - 0.5) * 0.05, 0.12 + Math.random() * 0.1, (Math.random() - 0.5) * 0.05);
+      grp.add(m);
+      puffs.push(m);
+    }
     this.root.add(grp);
-    this._bursts.push({ kind: 'heat', group: grp, t: 0, life: 1.6, light, light0: 2.2 });
+    this._bursts.push({ kind: 'heat', group: grp, t: 0, life: 1.4, mat, puffs });
   }
 
   /** 火星四射：铁丝在氧气中燃烧 / 钠钾遇水等 */
@@ -4226,15 +4246,12 @@ export class LabScene {
     this._bursts.push({ kind: 'foam', group: grp, t: 0, life: 4.2, mat, puffs });
   }
 
-  /** 剧烈放热沸腾：白蒸汽上涌 + 橙红热光 */
+  /** 剧烈放热沸腾：白蒸汽上涌 + 沸腾气泡（沸腾是汽化，不发光） */
   _spawnBoil(item) {
     const p = this._containerFxAnchor(item);
     const grp = new THREE.Group();
     grp.name = 'lab-fx-boil';
     grp.position.copy(p);
-    const light = new THREE.PointLight(0xff7a3c, 2.6, 2.2, 2);
-    light.position.set(0, 0.05, 0);
-    grp.add(light);
     const geo = new THREE.SphereGeometry(0.022, 8, 6);
     const mat = new THREE.MeshBasicMaterial({ color: 0xf2f4f6, transparent: true, opacity: 0.55, depthWrite: false });
     const puffs = [];
@@ -4246,7 +4263,7 @@ export class LabScene {
       puffs.push(m);
     }
     this.root.add(grp);
-    this._bursts.push({ kind: 'boil', group: grp, t: 0, life: 2.6, mat, puffs, light, light0: 2.6 });
+    this._bursts.push({ kind: 'boil', group: grp, t: 0, life: 2.6, mat, puffs });
   }
 
   _spawnPhenomenaFx(item, phen) {
@@ -4289,7 +4306,11 @@ export class LabScene {
           m.scale.setScalar(1 + k * 1.6);
         }
       } else if (b.kind === 'heat') {
-        b.light.intensity = Math.max(0, b.light0 * Math.sin(Math.PI * k));
+        b.mat.opacity = Math.max(0, 0.22 * Math.sin(Math.PI * k));
+        for (const m of b.puffs) {
+          m.position.addScaledVector(m.userData.v, dt);
+          m.scale.setScalar(1 + k * 1.2);
+        }
       } else if (b.kind === 'sparks') {
         b.mat.opacity = Math.max(0, 1 - k * k);
         for (const m of b.sparks) {
@@ -4308,7 +4329,6 @@ export class LabScene {
           else m.position.y += (m.userData.rise || 0) * dt;
         }
       } else if (b.kind === 'boil') {
-        b.light.intensity = Math.max(0, b.light0 * (1 - k));
         b.mat.opacity = Math.max(0, 0.55 * (1 - k));
         for (const m of b.puffs) {
           m.position.addScaledVector(m.userData.v, dt);
