@@ -10,7 +10,8 @@ import { gasAppearance, describeAppearance } from '../chem/appearance.js';
 import { predictReaction, FX_LABEL } from '../chem/predict.js';
 import { REAGENTS, REAGENT_CATEGORIES, reagentFromFormula, previewFormula } from '../chem/reagents.js';
 import { formulaMw, doseMassOf } from '../chem/stoich.js';
-import { AIR_MW, AIR_DENSITY, airCompositionText, gasDensity, densityRatio, gasLayer, collectMethod } from '../chem/atmosphere.js';
+import { AIR_COMPOSITION, AIR_MW, AIR_DENSITY, airCompositionText, gasDensity, densityRatio, gasLayer, collectMethod } from '../chem/atmosphere.js';
+import { heatCapacity, transitionsOf, phaseName } from '../chem/phase.js';
 import { reagentToolOf } from '../LabPour.js';
 import { LAB_ITEMS } from '../LabScene.js';
 import { el, fmtNum, fmtSigned, verdictBadge, panelShell, highlightCoefs } from './common.js';
@@ -43,6 +44,7 @@ export class LabExpPanel {
     this._cat = REAGENT_CATEGORIES[0] ? REAGENT_CATEGORIES[0][0] : 'acid'; // 当前展开的药品分类
     this._formulaText = '';     // 手输框内容（重画面板后保留，避免已输入的式子被清掉）
     this._raf = 0;              // 反应进度跟踪（rAF 句柄）
+    this._flowTimer = 0;        // 气路/流动历史实时刷新（interval 句柄）
   }
 
   mount() {
@@ -82,6 +84,7 @@ export class LabExpPanel {
 
   _stopTrack() {
     if (this._raf) { cancelAnimationFrame(this._raf); this._raf = 0; }
+    if (this._flowTimer) { clearInterval(this._flowTimer); this._flowTimer = 0; }
   }
 
   /** 面板开着时用 rAF 跟踪反应进度条；反应结束自动重画一次面板 */
@@ -394,8 +397,10 @@ export class LabExpPanel {
     if (item.name === 'gas_bag') {
       const card = el('div', 'lab-card');
       card.appendChild(el('div', 'lab-exp-sub', { text: '气囊 · 储气 2 L' }));
-      const bag = item.bagGas || {};
-      const entries = Object.entries(bag).filter(([, m]) => Number(m) > 0);
+      const comp = this.lab.gasNetwork && this.lab.gasNetwork.get(item.id);
+      const bag = comp ? comp.massByFormula() : (item.bagGas || {});
+      const airSet = new Set(AIR_COMPOSITION.map((a) => a.formula));
+      const entries = Object.entries(bag).filter(([f, m]) => Number(m) > 0 && !airSet.has(f));
       if (!entries.length) {
         card.appendChild(el('div', 'lab-muted', { text: '尚未收集气体：用导气管把产气容器连到气囊即可收集（任意密度气体均可）。' }));
       } else {
@@ -456,57 +461,80 @@ export class LabExpPanel {
   }
 
   /** 仪器互联卡片：已连接列表 + 附近可连接容器 */
+  /**
+   * 只读气路拓扑 + 热力学状态 + 物质流动历史。
+   * 气路不再有「连到 X」按钮：实物把带孔胶塞塞进容器、导气管捅进塞孔、橡胶软管套住两根导管，
+   * 端口几何重合即由 GasNetwork 自动建边。这里只展示真实物理状态与流动记录。
+   */
   _renderLinks(item) {
-    const card = el('div', 'lab-card');
-    card.appendChild(el('div', 'lab-exp-sub', { text: '仪器互联 · 导气管' }));
-    const links = typeof this.lab.linksOf === 'function' ? this.lab.linksOf(item) : [];
+    const card = el('div', 'lab-card lab-gas-card');
+    card.appendChild(el('div', 'lab-exp-sub', { text: '气路 · 热力学 · 物质流动' }));
     const nameOf = (id) => {
       const p = (this.lab.placed || []).find((x) => x.id === id);
-      return p ? (LABELS.get(p.name) || p.name) : '已移除';
+      return p ? (LABELS.get(p.name) || p.name) : (id === 'air' ? '外界空气' : '已移除');
     };
+    const proj = this.lab.gasNetwork && this.lab.gasNetwork.project(item.id);
+    const T = item.temperatureK != null ? item.temperatureK : 298.15;
+    const C = heatCapacity(item.contents || []);
+    const lines = [
+      '温度 ' + T.toFixed(1) + ' K（' + (T - 273.15).toFixed(1) + ' °C） · 体系热容 ' + C.toFixed(1) + ' J/K',
+    ];
+    if (proj) {
+      lines.push('气腔 ' + proj.volumeL.toFixed(3) + ' L · 压强 ' + proj.pressureKPa.toFixed(1) + ' kPa'
+        + ' · ' + (proj.sealed ? '胶塞密封' : '敞口（' + (proj.mouthDir === 'down' ? '瓶口向下' : proj.mouthDir === 'side' ? '侧倾' : '瓶口向上') + '）'));
+    }
+    const trans = transitionsOf(item.contents || [], T);
+    if (trans.length) {
+      lines.push('相变点：' + trans.slice(0, 4).map((t) =>
+        (describeAppearance(t.formula).name || t.formula) + ' ' + phaseName(t.formula, t.from) +
+        '→' + phaseName(t.formula, t.to) + ' @' + t.T.toFixed(1) + ' K').join('；'));
+    }
+    for (const s of lines) card.appendChild(el('div', 'lab-muted', { text: s }));
+
+    const links = typeof this.lab.linksOf === 'function' ? this.lab.linksOf(item) : [];
+    card.appendChild(el('div', 'lab-exp-sub', { style: { marginTop: '8px' }, text: '物理连通（端口重合，' + links.length + ' 条）' }));
     if (links.length) {
       for (const l of links) {
         const outgoing = l.aId === item.id;
         const other = outgoing ? l.bId : l.aId;
-        const row = el('div', 'lab-exp-link-row');
-        row.appendChild(el('span', 'lab-exp-link-txt', {
-          text: (outgoing ? '气体 → ' : '气体 ← ') + nameOf(other),
+        card.appendChild(el('div', 'lab-muted', {
+          text: (outgoing ? '→ ' : '← ') + nameOf(other) + ' · ' + (l.mechanism || '物理端口连通')
+            + (outgoing ? '（拆开须取下对应橡胶管 / 导管）' : ''),
         }));
-        const cut = el('button', 'lab-btn lab-btn--sm', { type: 'button', text: '断开' });
-        cut.addEventListener('click', () => {
-          this.lab.unlink(l.id);
-          this.onToast('已断开连接');
-          this.render();
-        });
-        row.appendChild(cut);
-        card.appendChild(row);
       }
     } else {
-      card.appendChild(el('div', 'lab-muted', { text: '还没有连接。连上后，这里产生的气体（H2 / CO2 / O2…）会沿导气管送进接收容器。' }));
+      card.appendChild(el('div', 'lab-muted', { text: '未接入气路：手持带孔胶塞塞入容器口，再把导气管捅进塞孔。' }));
     }
-    const cands = typeof this.lab.linkCandidates === 'function'
-      ? this.lab.linkCandidates(item).filter((c) => !c.linked)
-      : [];
-    if (cands.length) {
-      const row = el('div', 'lab-exp-link-cands');
-      for (const c of cands.slice(0, 6)) {
-        const res = this.lab.canLink(item, c.item);
-        const b = el('button', 'lab-btn lab-btn--sm' + (res.ok ? '' : ' is-disabled'), {
-          type: 'button',
-          text: '连到 ' + (LABELS.get(c.item.name) || c.item.name) + '（' + c.dist.toFixed(2) + 'm）',
-        });
-        b.title = res.ok ? '用导气管连接' : res.reason;
-        b.addEventListener('click', () => {
-          const r = this.lab.linkItems(item, c.item);
-          this.onToast(r.ok ? ('已连接：' + (LABELS.get(item.name) || item.name) + ' → ' + (LABELS.get(c.item.name) || c.item.name)) : ('不能连接：' + (r.reason || '未知')));
-          this.render();
-        });
-        row.appendChild(b);
+
+    // 物质流动历史：由 GasNetwork.flowLog 记录真实输运机制，每 1.2 s 增量刷新
+    card.appendChild(el('div', 'lab-exp-sub', { style: { marginTop: '8px' }, text: '物质流动历史（对准此容器）' }));
+    const list = el('div', 'lab-flow-list');
+    const fillFlow = () => {
+      list.textContent = '';
+      const flows = this.lab.gasNetwork && typeof this.lab.gasNetwork.flowsOf === 'function'
+        ? this.lab.gasNetwork.flowsOf(item.id, 12) : [];
+      if (!flows.length) {
+        list.appendChild(el('div', 'lab-muted', { text: '暂无流动；产气或倾倒后将记录压强输运 / 浮力分层 / 瓶口逸出。' }));
+        return;
       }
-      card.appendChild(row);
-    } else {
-      card.appendChild(el('div', 'lab-muted', { text: '附近没有可连接的容器（接收容器：集气瓶 / 试管 / 烧杯 / 锥形瓶 / 圆底烧瓶 / 容量瓶 / 量筒 / 水槽，距离 ≤ 1.1 m）。' }));
-    }
+      for (const f of flows) {
+        const from = f.from === 'air' ? '空气' : (f.from === 'external' ? '生成' : nameOf(f.from));
+        const to = f.to === 'air' ? '空气' : nameOf(f.to);
+        const mol = f.mol < 0.001 ? (f.mol * 1000).toFixed(2) + ' mmol' : f.mol.toFixed(4) + ' mol';
+        list.appendChild(el('div', 'lab-flow-row', {
+          text: f.formula + ' · ' + mol + ' · ' + from + ' → ' + to + ' · ' + f.mechanism,
+        }));
+      }
+    };
+    fillFlow();
+    card.appendChild(list);
+    this._flowTimer = setInterval(() => {
+      if (!this.isOpen() || this._item !== item || !list.isConnected) {
+        clearInterval(this._flowTimer); this._flowTimer = 0;
+        return;
+      }
+      fillFlow();
+    }, 1200);
     return card;
   }
 

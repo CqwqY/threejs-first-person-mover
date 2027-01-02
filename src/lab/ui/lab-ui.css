@@ -701,3 +701,35 @@ body.kui-classroom .kui-classroom-bar .kui-cb { padding: 6px 9px; font-size: 12p
   body.kui-classroom .kui-classroom-bar { top: calc(env(safe-area-inset-top, 0px) + 4px); right: calc(env(safe-area-inset-right, 0px) + 6px); }
   body.kui-classroom .kui-classroom-bar .kui-cb { padding: 4px 7px; font-size: 11px; }
 }
+
+/* ---- 气路拓扑 / 热力学 / 物质流动历史 ---- */
+.lab-gas-card .lab-muted { font-size: 11.5px; line-height: 1.5; }
+.lab-flow-list {
+  margin-top: 4px; max-height: 132px; overflow-y: auto;
+  border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 6px;
+  background: rgba(8, 18, 26, 0.45); padding: 3px 6px;
+}
+.lab-flow-row {
+  font-size: 11px; line-height: 1.5; color: #b9d8e2; padding: 2px 0;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+}
+.lab-flow-row:last-child { border-bottom: none; }
+
+/* ---- 情境感知操作条（不作为按钮堆叠，一次只给最可能的 1-2 个动作） ---- */
+.lab-context-bar {
+  position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
+  transform: translateX(-50%); z-index: 24;
+  display: flex; align-items: center; gap: 6px; max-width: min(92vw, 560px);
+  padding: 5px 8px; border-radius: 10px;
+  background: rgba(10, 22, 30, 0.82); border: 1px solid rgba(79, 209, 197, 0.32);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35); backdrop-filter: blur(8px);
+}
+.lab-context-hint {
+  color: #d7edf2; font-size: 12px; line-height: 1.3; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; max-width: 48vw;
+}
+.lab-context-bar .lab-btn--xs { flex: 0 0 auto; }
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 400px) {
+  .lab-context-bar { bottom: calc(env(safe-area-inset-bottom, 0px) + 6px); padding: 3px 6px; }
+  .lab-context-hint { font-size: 11px; max-width: 38vw; }
+}

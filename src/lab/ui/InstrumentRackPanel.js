@@ -7,13 +7,14 @@ import { el, panelShell } from './common.js';
 
 const CATS = [
   ['glassware', '玻璃仪器'],
-  ['equipment', '加热/夹持'],
+  ['equipment', '夹持/工具'],
+  ['heat', '加热/点火'],
   ['gas', '气路器件'],
   ['circuit', '电学元件'],
 ];
 const PRESET_KIT = [
   'iron_stand', 'alcohol_burner', 'test_tube', 'rubber_stopper_hole',
-  'delivery_tube', 'gas_jar', 'gas_valve', 'gas_bag',
+  'delivery_tube', 'rubber_hose', 'gas_jar', 'gas_valve', 'gas_bag', 'matchbox',
 ];
 
 export class InstrumentRackPanel {
@@ -107,6 +108,7 @@ export class InstrumentRackPanel {
     const spots = [
       [-0.9, -0.25], [-0.45, -0.25], [-0.9, 0.25], [-0.45, 0.25],
       [0.05, 0.25], [0.55, 0.25], [0.85, -0.1], [1.05, -0.25],
+      [0.15, -0.25], [1.15, 0.25],
     ];
     let n = 0;
     for (let i = 0; i < PRESET_KIT.length; i++) {
