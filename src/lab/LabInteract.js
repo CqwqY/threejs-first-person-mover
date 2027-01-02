@@ -66,7 +66,8 @@ const INFO = {
   spatula: '药匙：取用固体粉末药品',
   tweezers: '镊子：夹取块状 / 颗粒固体药品（锌粒、铁钉、铜片……）',
   wash_bottle: '洗瓶：盛蒸馏水，冲洗内壁或定容时加水',
-  volumetric_flask: '容量瓶：配制一定物质的量浓度的溶液',
+  graduated_cylinder: '量筒：量取液体体积，顶部显示读数；按 V 可报出体积。不能加热、不能配溶液',
+  volumetric_flask: '容量瓶：配制一定物质的量浓度的溶液（定容），顶部显示体积读数；按 V 报读数',
   rubber_stopper: '橡胶塞：塞紧试管 / 烧瓶 / 集气瓶口，密封气体；与带孔塞、导气管、阀门组成气路',
   rubber_stopper_hole: '带孔橡胶塞：塞在发生装置瓶口，导气管或活塞阀可穿过小孔，把气体导往收集装置',
   gas_valve: '玻璃活塞阀：串在气路中控制气流，按 E / 点「开阀·关阀」切换；实验面板可调开度 0~100%',
@@ -352,6 +353,19 @@ export class LabInteract {
         this.onToast(txt);
         if (this.lab._floatText && typeof this.lab._floatText.flash === 'function') {
           this.lab._floatText.flash(item, r.celsius.toFixed(1) + ' ℃', '温度计示数', this.lab);
+        }
+        return;
+      }
+    }
+    if (typeof this.lab.volumeReadingOf === 'function' && ['graduated_cylinder', 'volumetric_flask', 'pipette', 'burette'].indexOf(item.name) >= 0) {
+      // 量器：查看 = 读体积
+      const mL = this.lab.volumeReadingOf(item);
+      if (mL != null) {
+        const cap = { graduated_cylinder: 100, volumetric_flask: 250, pipette: 25, burette: 50 }[item.name];
+        const txt = this._label(item.name) + '读数 ' + mL.toFixed(1) + ' mL' + (mL > cap ? '（超出量程 ' + cap + ' mL）' : '') + (mL <= 0.2 ? ' · 空的' : '');
+        this.onToast(txt);
+        if (this.lab._floatText && mL > 0.2 && typeof this.lab._floatText.flash === 'function') {
+          this.lab._floatText.flash(item, mL.toFixed(1) + ' mL', '量器读数', this.lab);
         }
         return;
       }

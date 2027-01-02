@@ -194,6 +194,8 @@ export const CONTAINERS = new Set([
 const LIQUID_DISPENSERS = new Set(['separatory_funnel', 'burette', 'pipette']);
 // 分液时判断上下层用的密度（g/cm³）：重相在下、先从活塞放出。未列出的按水处理
 const LIQUID_DENSITY = Object.freeze({ CCl4: 1.59, CHCl3: 1.48, CH2Cl2: 1.33, CS2: 1.26, C6H6: 0.88, C6H5CH3: 0.87, CH3CH2OH: 0.79, C4H10O: 0.71, C2H5OC2H5: 0.71 });
+// 带体积读数的量器与量程（mL）：超出量程时读数标红
+const VOLUME_LABEL = Object.freeze({ graduated_cylinder: { max: 100 }, volumetric_flask: { max: 250 }, pipette: { max: 25 }, burette: { max: 50 } });
 function liquidDensity(c) {
   const f = c && c.formula;
   if (f && LIQUID_DENSITY[f]) return LIQUID_DENSITY[f];
@@ -642,6 +644,7 @@ const ASSEMBLY = {
   test_tube: [
     { role: 'rack', hosts: ['test_tube rack'] },
     { role: 'clamp', hosts: ['iron_stand'] },
+    { role: 'inHolder', hosts: ['test_tube_holder'] },
     { role: 'above_flame', hosts: ['alcohol_burner', 'bunsen_burner'] },
     { role: 'inside', hosts: ['beaker_250', 'beaker_500', 'beaker_100', 'gas_jar', 'flask_conical', 'flask_round'] },
   ],
@@ -2192,6 +2195,14 @@ export class LabScene {
       }
       return { x: tip.x, y: tip.y, z: tip.z, role };
     }
+    if (role === 'inHolder') {
+      // 试管夹夹住试管上端（距管口约 1/4 处）：试管悬在夹口下方、管底朝下略倾斜 —— 手持在火焰上加热的姿势。
+      // 模型原点在试管底端，所以试管原点 = 夹口（夹子顶面中心）向下 3/4 管长
+      const cb = (child && this._restBox(child)) || (child && this._itemBox(child.object));
+      const tubeH = cb ? (cb.max.y - cb.min.y) : 0.15;
+      const off = new THREE.Vector3(0, (hb.max.y - hp.y) - tubeH * 0.75, 0).applyQuaternion(qh);
+      return { x: hp.x + off.x, y: hp.y + off.y, z: hp.z + off.z, role };
+    }
     if (role === 'inTrough') {
       // 倒置集气瓶扣在水槽里：瓶口朝下，离槽底留 1.2 cm 让导气管伸进瓶口，瓶身没入水中
       const cb = child && this._itemBox(child.object);
@@ -2293,6 +2304,13 @@ export class LabScene {
       child._keepBase = true;
       if (!child.pose) child.pose = { pitch: 0, yaw: 0 };
       child.pose.pitch = 0;
+    } else if (role === 'inHolder' && child.name === 'test_tube') {
+      // 被试管夹夹住：试管倾斜约 15°（管口略高），位置由夹口决定，不做桌面支撑补偿
+      child._mountRoll = 0;
+      child._keepBase = true;
+      if (!child.pose) child.pose = { pitch: 0, yaw: 0 };
+      child.pose.pitch = 15;
+      child.pose.roll = 0;
     }
     const pose = this._attachPose(host, child.name, role, child);
     if (!pose) { child._mountRoll = 0; child._keepBase = false; return false; }
@@ -4159,6 +4177,64 @@ export class LabScene {
       const next = cur + (target - cur) * k;
       item.temperatureK = next;
       this._syncThermometerVisual(item, next);
+    }
+  }
+
+  /**
+   * 量器读数：量筒 / 容量瓶 / 移液管 / 滴定管里液体的体积（mL）。
+   * 按内容物质量 ÷ 密度估算（水溶液 ≈ 1 g/mL，乙醇 0.79、CCl₄ 1.59 等按 LIQUID_DENSITY）。
+   */
+  volumeReadingOf(item) {
+    if (!item || !Array.isArray(item.contents)) return null;
+    let mL = 0;
+    for (const c of item.contents) {
+      if (!c || c.kind !== 'liquid' || !(Number(c.mass) > 0)) continue;
+      mL += Number(c.mass) / (LIQUID_DENSITY[c.formula] || 1);
+    }
+    return mL;
+  }
+
+  /** 量筒 / 容量瓶顶部读数标签：体积变化 ≥ 0.5 mL 才重绘 canvas（性能） */
+  _syncVolumeLabels() {
+    for (const item of this.placed) {
+      const cap = VOLUME_LABEL[item.name];
+      if (!cap) continue;
+      const mL = this.volumeReadingOf(item);
+      if (mL == null) continue;
+      let tag = item._volTag;
+      if (!tag) {
+        const cv = document.createElement('canvas');
+        cv.width = 160; cv.height = 60;
+        const tex = new THREE.CanvasTexture(cv);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false });
+        const sp = new THREE.Sprite(mat);
+        sp.scale.set(0.07, 0.026, 1);
+        sp.renderOrder = 60;
+        item.object.add(sp);
+        tag = item._volTag = { cv, ctx: cv.getContext('2d'), tex, sp, last: null };
+      }
+      const shown = Math.round(mL * 2) / 2;
+      const box = this._itemBox(item.object);
+      if (box) {
+        const top = item.object.worldToLocal(new THREE.Vector3((box.min.x + box.max.x) * 0.5, box.max.y, (box.min.z + box.max.z) * 0.5));
+        tag.sp.position.set(top.x, top.y + 0.018, top.z);
+      }
+      tag.sp.visible = mL > 0.2;
+      if (shown === tag.last) continue;
+      tag.last = shown;
+      const ctx = tag.ctx, W = tag.cv.width, H = tag.cv.height;
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = 'rgba(16, 22, 28, 0.86)';
+      ctx.beginPath(); ctx.roundRect(4, 4, W - 8, H - 8, 14); ctx.fill();
+      ctx.lineWidth = 3; ctx.strokeStyle = '#4fd1c5'; ctx.stroke();
+      ctx.fillStyle = '#eaf6f4';
+      ctx.font = 'bold 30px system-ui, -apple-system, "Segoe UI", sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const over = cap.max && mL > cap.max;
+      ctx.fillStyle = over ? '#ff9d7a' : '#eaf6f4';
+      ctx.fillText(shown.toFixed(1) + ' mL' + (over ? ' ⚠超出量程' : ''), W / 2, H / 2 + 1);
+      tag.tex.needsUpdate = true;
     }
   }
 
@@ -7201,6 +7277,7 @@ export class LabScene {
       this._scanElectrolysis();
       this._scanDissolution();
       this._scanCondensers();
+      this._syncVolumeLabels();
     }
       this._updateDisplacement();
       for (const item of this.placed) {
