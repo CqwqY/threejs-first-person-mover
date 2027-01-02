@@ -35,7 +35,9 @@ import { analyzeCombustion, combustionProducts } from './chem/combustion.js';
 import { analyze } from './chem/index.js';
 import {
   T_AMBIENT, specificHeat, heatCapacity, phaseName, stepThermal, coolingPower, contentPhase,
+  stepDissolution,
 } from './chem/phase.js';
+import { REAGENTS } from './chem/reagents.js';
 import { initKinetics, stepKinetics, estimateDuration } from './chem/kinetics.js';
 import { CIRCUIT_META, isCircuitItem, solveLabCircuit } from './physics/circuitLab.js';
 import { FluidSolver, LIQUID_VISCOSITY } from './physics/fluid.js';
@@ -671,6 +673,10 @@ const ASSEMBLY = {
   ],
   iron_clamp: [{ role: 'clamp', hosts: ['iron_stand'] }],
   test_tube_holder: [{ role: 'clamp', hosts: ['iron_stand'] }],
+  // 玻璃棒：斜插进盛液容器（搅拌 / 溶解时加快溶解；过滤时引流由漏斗附近的棒判定）
+  glass_rod: [
+    { role: 'inside', hosts: ['beaker_250', 'beaker_500', 'beaker_100', 'flask_conical', 'flask_round', 'test_tube', 'evaporating_dish'] },
+  ],
   cobalt_glass: [{ role: 'onTop', hosts: ['iron_ring', 'iron_stand'] }],
   // 橡胶塞：塞入容器口，带孔塞可再穿导气管 / 装阀门
   rubber_stopper: [{ role: 'stopper', hosts: STOPPER_HOSTS }],
@@ -780,13 +786,25 @@ function isColorlessLiquidContent(c) {
   try { return describeAppearance(c.formula).colorless === true; } catch (e) { return false; }
 }
 
+// 有色溶质的「染色力」：颜色权重不低于 溶剂质量 × 该值。真实稀溶液只要少量就有明显颜色，
+// 高锰酸钾 / 重铬酸钾这类强色度盐给大值；颜色浅的（硫酸亚铁浅绿）给小值。
+const DYE_POWER = Object.freeze({
+  KMnO4: 3.0, K2Cr2O7: 1.2, K2CrO4: 0.8, CuSO4: 0.5, 'CuSO4·5H2O': 0.5, CuCl2: 0.5, 'Cu(NO3)2': 0.5,
+  FeCl3: 0.4, 'Fe2(SO4)3': 0.4, NiSO4: 0.5, CoCl2: 0.6,
+  I2: 0.8, Br2: 0.8, litmus: 1.5, phenolphthalein: 1.5, methylOrange: 1.5, starch: 0.05,
+});
 // 液体颜色混合：多份液体按 RGB 取平均（有色 + 无色 → 被稀释变浅），不再只挑最深的那瓶
 function mixLiquidRgb(liquids) {
   if (!liquids || !liquids.length) return COLORLESS_RGB.slice();
+  const solventG = liquids.reduce((s, c) => s + (isColorlessLiquidContent(c) && Number(c.mass) > 0 ? Number(c.mass) : 0), 0);
   let r = 0, g = 0, b = 0, w = 0;
   for (const c of liquids) {
-    // 按质量加权（相对分子质量换算出来的物质的量 / 质量越多，颜色越占主导）
-    const wt = Number(c.mass) > 0 ? Math.max(0.05, Number(c.mass)) : 10;
+    // 按质量加权（相对分子质量换算出来的物质的量 / 质量越多，颜色越占主导）。
+    // 有色条目另有「染色力」下限（染色力表 / 默认 30% 溶剂质量）：1 g 高锰酸钾就能把一杯水染成紫红，
+    // 按质量平均会被 20 g 水冲到几乎无色
+    let wt;
+    if (isColorlessLiquidContent(c)) wt = Number(c.mass) > 0 ? Math.max(0.05, Number(c.mass)) : 10;
+    else wt = Math.max(Number(c.mass) > 0 ? Number(c.mass) : 10, solventG * (DYE_POWER[c.formula] != null ? DYE_POWER[c.formula] : 0.3));
     let col;
     if (isColorlessLiquidContent(c)) {
       col = { r: COLORLESS_RGB[0], g: COLORLESS_RGB[1], b: COLORLESS_RGB[2] };
@@ -2177,6 +2195,12 @@ export class LabScene {
       const frac = name === 'thermometer' ? 0.10 : 0.35;
       local.set(0, rest ? (rest.min.y + (rest.max.y - rest.min.y) * frac)
         : ((hb.min.y - hp.y) + (hb.max.y - hb.min.y) * frac), 0).applyQuaternion(qh);
+      // 玻璃棒：斜插在容器里，下端抵瓶底、偏离中心（像真的搭在烧杯里），上端靠在瓶口边
+      if (name === 'glass_rod') {
+        const w = rest ? (rest.max.x - rest.min.x) : 0.03;
+        local.set(-w * 0.18, rest ? 0.004 : ((hb.min.y - hp.y) + 0.004), w * 0.1).applyQuaternion(qh).add(hp);
+        return { x: local.x, y: local.y, z: local.z, role };
+      }
       // 两根碳棒电极插在同一容器时左右分开（各偏 2.2 cm），不重叠
       if (name === 'electrode_carbon') {
         let n = 0;
@@ -2254,6 +2278,12 @@ export class LabScene {
       if (!child.pose) child.pose = { pitch: 0, yaw: 0 };
       child.pose.pitch = 0;
       child.pose.yaw = ((Number(host.pose && host.pose.yaw) || 0) % 360 + 360) % 360;
+    } else if (role === 'inside' && child.name === 'glass_rod') {
+      // 玻璃棒模型横放（沿局部 X）：绕 Z 抬 70° 斜立在容器里
+      child._mountRoll = 70 * DEG;
+      child._keepBase = true;
+      if (!child.pose) child.pose = { pitch: 0, yaw: 0 };
+      child.pose.pitch = 0;
     }
     const pose = this._attachPose(host, child.name, role, child);
     if (!pose) { child._mountRoll = 0; child._keepBase = false; return false; }
@@ -3965,15 +3995,14 @@ export class LabScene {
       return;
     }
     if (!CONTAINERS.has(item.name)) return;
+    // 性能：没火源、已是室温、没有待释放的反应热 → 这一帧什么都不用算（桌上大多数容器属于这种）
+    const atAmbient = Math.abs((Number(item.temperatureK) || T_AMBIENT) - T_AMBIENT) < 0.05;
+    if (atAmbient && !item.panelHeat && !item._reactionHeatJ && !this._anyFlame) return;
     let powerW = 0;
-    for (const p of this.placed) {
-      if (!p.lit) continue;
-      if (p.name === 'alcohol_burner') {
+    if (this._anyFlame) {
+      for (const p of this._flames) {
         const dx = p.x - item.x, dz = p.z - item.z;
-        if (dx * dx + dz * dz <= 0.18 * 0.18) powerW += 42; // 120 W × 0.35 传热效率
-      } else if (p.name === 'bunsen_burner') {
-        const dx = p.x - item.x, dz = p.z - item.z;
-        if (dx * dx + dz * dz <= 0.18 * 0.18) powerW += 140; // 350 W × 0.40
+        if (dx * dx + dz * dz <= 0.18 * 0.18) powerW += p.name === 'alcohol_burner' ? 42 : 140; // 酒精灯 120 W × 0.35 / 本生灯 350 W × 0.40
       }
     }
     if (item.panelHeat) powerW += 42;
@@ -4077,19 +4106,19 @@ export class LabScene {
     const liq = (item.contents || []).filter((c) => c.kind === 'liquid' && Number(c.mass) > 1e-6);
     if (!liq.length || !(massG > 0)) return 0;
     const total = liq.reduce((s, c) => s + Number(c.mass), 0);
-    let took = 0;
+    let took = 0, mol = 0, box = null;
     for (const c of liq) {
       const d = Math.min(Number(c.mass), massG * Number(c.mass) / total);
       if (!(d > 0)) continue;
       c.mass -= d; c.mol = c.mw ? c.mass / c.mw : null;
       took += d;
-      const box = this._containerBox(item);
-      const z = box ? box.max.y - 0.005 : item.y;
-      this.gasNetwork.inject(item.id, c.formula, c.mw ? d / c.mw : 0, z);
+      mol += c.mw ? d / c.mw : 0;
     }
     if (took > 0) {
       item.contents = item.contents.filter((c) => c.kind !== 'liquid' || c.mass > 1e-6);
-      this._syncContents(item);
+      // 性能：整份蒸气只注入一次（按水计），而不是每个液体条目各注入一次
+      box = this._containerBox(item);
+      this.gasNetwork.inject(item.id, 'H2O', mol, box ? box.max.y - 0.005 : item.y);
     }
     return took;
   }
@@ -4477,6 +4506,44 @@ export class LabScene {
   }
 
   /**
+   * 固体溶解（每 0.4 s 一次）：容器里有水 + 可溶固体 → 按溶解度逐渐进入溶液（带颜色），
+   * 伴随溶解热（NaOH 放热、NH₄NO₃ 吸热）。不溶固体（金属 / 氧化物 / 沉淀 / SiO₂…）留在容器底。
+   * 玻璃棒插在容器里时溶解速度 ×4（搅拌）。核心算法在 chem/phase.stepDissolution（纯函数）。
+   */
+  _scanDissolution() {
+    for (const item of this.placed) {
+      if (!CONTAINERS.has(item.name) || !Array.isArray(item.contents)) continue;
+      if (!item.contents.some((c) => c && c.kind === 'solid' && Number(c.mass) > 1e-6)) continue;
+      if (item.reaction) continue; // 反应进行中由反应引擎接管内容物
+      const stirred = this.placed.some((p) => p.name === 'glass_rod' && p.assembled && p.assembled.hostId === item.id);
+      let last = item._dissolveT || 0;
+      const dt = 0.4;
+      const r = stepDissolution(item.contents, stirred ? dt * 4 : dt, {
+        T: Number(item.temperatureK) || T_AMBIENT,
+        colorOf: (f) => { try { const a = describeAppearance(f); return a.color || '#cfe8ff'; } catch (e) { return '#cfe8ff'; } },
+        mwOf: (f) => { try { return formulaMw(f) || 100; } catch (e) { return 100; } },
+      });
+      if (r.dissolvedG > 0) {
+        if (r.heatJ) item._reactionHeatJ = (item._reactionHeatJ || 0) + r.heatJ;
+        item._dissolveT = (item._dissolveT || 0) + 0.4;
+        // 性能：溶解过程中只改液面颜色（_syncContents 会重建液体网格，不能每 0.4 s 做一次）；
+        // 全部溶完 / 饱和停住时才重建一次网格
+        const S = item._liqState;
+        if (S && S.has) S.rgbTarget = mixLiquidRgb(item.contents.filter((c) => c && c.kind === 'liquid'));
+        const stillSolid = item.contents.some((c) => c && c.kind === 'solid' && Number(c.mass) > 1e-6);
+        const done = !stillSolid || (r.sat.length && r.dissolvedG < 1e-6);
+        if (item._dissolveT >= 2 || done) {
+          item._dissolveT = 0;
+          const left = item.contents.filter((c) => c && c.kind === 'solid' && Number(c.mass) > 1e-6).map((c) => c.formula);
+          if (r.sat.length) this.onToast && this.onToast('溶液已饱和：' + r.sat.map((f) => { const rg = REAGENTS.find((x) => x.formula === f); return rg ? rg.name : f; }).join('、') + ' 不再溶解' + (left.length ? '（' + left.length + ' 种固体留在瓶底）' : ''));
+          else if (done) this.onToast && this.onToast('已完全溶解' + (stirred ? '（玻璃棒搅拌）' : ''));
+        }
+        if (done) { this._syncContents(item); if (this.onContentsChanged) this.onContentsChanged(item); }
+      }
+    }
+  }
+
+  /**
    * 燃烧匙 / 铂丝伸进盛气体的容器：把「匙内固体 + 瓶内气体」合在一起判定反应（铁丝 / 木炭 / 红磷在氧气中燃烧）。
    * 可燃固体需要先引燃：燃烧匙在酒精灯火苗上方被加热过（above_flame 且被加热）视为已引燃，离开火焰后 30 s 内有效。
    * 反应现象与产物落在容器上（气体、火星、白烟都在瓶内出现）。
@@ -4519,6 +4586,11 @@ export class LabScene {
   _updateGas(dt) {
     if (!(dt > 0)) return;
     this._simT += dt;
+    // 热学用的火源短列表：每帧只扫一遍全部器材，避免每个容器各自再遍历一次（容器数 × 器材数）
+    if (!this._flames) this._flames = [];
+    this._flames.length = 0;
+    for (const p of this.placed) if (p.lit && (p.name === 'alcohol_burner' || p.name === 'bunsen_burner')) this._flames.push(p);
+    this._anyFlame = this._flames.length > 0;
     this._capSpillToastT = Math.max(0, (this._capSpillToastT || 0) - dt);
     this._gasEscapeToastT = Math.max(0, this._gasEscapeToastT - dt);
     this._valveToastT = Math.max(0, this._valveToastT - dt);
@@ -6959,6 +7031,7 @@ export class LabScene {
       this._scanSpoonInGas();
       this._scanFlameTests();
       this._scanElectrolysis();
+      this._scanDissolution();
     }
       this._updateDisplacement();
       for (const item of this.placed) {

@@ -14,7 +14,16 @@
 //
 // 单位：V L，n mol，P atm，T K，R = 0.082057 L·atm/(mol·K)，ρ g/L，长度 m。
 // ---------------------------------------------------------------------------
-import { formulaMw } from '../chem/stoich.js';
+import { formulaMw as _formulaMwUncached } from '../chem/stoich.js';
+// 分子量缓存：气体网络每帧对每个气腔的每种气体反复查分子量（解析化学式字符串），
+// 种类只有几十个，缓存后这一项开销归零。结果与 formulaMw 完全一致。
+const _mwCache = new Map();
+function formulaMw(f) {
+  if (typeof f !== 'string') return _formulaMwUncached(f);
+  let v = _mwCache.get(f);
+  if (v === undefined) { v = _formulaMwUncached(f); _mwCache.set(f, v); }
+  return v;
+}
 import { AIR_COMPOSITION } from '../chem/atmosphere.js';
 import { T_AMBIENT, R_LATM } from '../chem/phase.js';
 
@@ -399,7 +408,13 @@ export class GasNetwork {
       // 0) 声速级压强平衡（整体）：同温等体积各层总压强应立即拉平（真实时标 ~ms）。
       //    原来只在相邻两层间各搬「差值的一半」、每子步扫一遍，底层几倍大气压要十几个子步才摊开 ——
       //    敞口容器下层长期超压、导管里的气体进不来，上层却已是 1 atm 在往里吸气
-      for (let pass = 0; pass < 12; pass++) {
+      // 性能：静置的容器里各层早已等压，先用一遍只读扫描判断是否平衡，平衡就跳过整个 12 轮循环
+      let settled = true;
+      for (let i = 0; i < comp.cells.length - 1 && settled; i++) {
+        const Plo = comp.cells[i].pressure(), Phi = comp.cells[i + 1].pressure();
+        if (Math.abs(Plo - Phi) >= 1e-4 * Math.max(Plo, Phi)) settled = false;
+      }
+      for (let pass = 0; pass < 12 && !settled; pass++) {
         let worst = 0;
         for (let i = 0; i < comp.cells.length - 1; i++) {
           const lo = comp.cells[i], hi = comp.cells[i + 1];
@@ -416,18 +431,19 @@ export class GasNetwork {
           if (moveMol <= 1e-12) continue;
           // 排开的是最轻的组分（空气被顶到上层 / 瓶口），重气留在下层 —— 这才是「重气把空气挤出去」的置换。
           // 按比例搬运动会把刚沉到底的 CO₂ 也一起搬到瓶口排掉，集气瓶永远收不满。
-          // 只在组分间摩尔质量差足够大（≥ 8，如 CO₂/H₂ 对空气）时才分层置换：N₂ 与 O₂ 只差 4，
-          // 真实气体里靠分子扩散完全混溶，若也按轻重分开，制氧气时 O₂ 会被压在瓶底出不来
-          let mwMin = Infinity, mwMax = -Infinity;
+          // 只在「有组分与空气平均摩尔质量（28.97）相差 ≥ 8」时才分层置换（CO₂ 44、H₂ 2、NH₃ 17、Cl₂ 71…）。
+          // ⚠ 不能比较组分彼此之间的摩尔质量差：空气里本来就有 Ar（40），O₂ 32 与 Ar 40 正好差 8、N₂ 28 与 Ar 差 12，
+          //   以前会把 N₂ 当「轻气」不断泵到瓶口排掉 —— 静置的空集气瓶放着放着 O₂ 就从 21% 涨到 50% 以上。
+          let foreign = false;
           for (const k in src.n) {
             if (!((src.n[k] || 0) > 1e-12)) continue;
-            const m = formulaMw(k) || 0;
-            if (m < mwMin) mwMin = m;
-            if (m > mwMax) mwMax = m;
+            if (Math.abs((formulaMw(k) || 0) - 28.97) >= 8) { foreign = true; break; }
           }
-          if (!comp.mixing && mwMax - mwMin >= 8) {
+          if (!comp.mixing && foreign) {
             let need = moveMol;
-            const order = Object.keys(src.n).sort((a, b) => (formulaMw(a) || 1) - (formulaMw(b) || 1));
+            // 搬运顺序：比空气轻的气体最先，空气组分（N₂ / O₂ / Ar / CO₂，视为一体）其次，重气最后
+            const key = (f) => { const m = formulaMw(f) || 1; const d = m - 28.97; return d <= -8 ? m : (d >= 8 ? m + 1000 : 29); };
+            const order = Object.keys(src.n).sort((a, b) => key(a) - key(b));
             for (const k of order) {
               if (need <= 1e-15) break;
               const take = Math.min(src.n[k] || 0, need);
@@ -523,6 +539,11 @@ export class GasNetwork {
         for (const k of keys) {
           const mw = formulaMw(k);
           if (!mw) continue;
+          // ⚠ 空气组分（N₂ 28 / O₂ 32 / Ar 40 / CO₂ 44 与空气均值 28.97 相差 < 8）不做浮力漂移：
+          //   它们在真实空气里靠分子扩散完全混匀，以前连 N₂、O₂、Ar 也按「比层平均轻 / 重」各自漂移，
+          //   而漂移速度取的是重力流量级 —— 静置的空集气瓶几秒内 Ar 沉底、N₂ 上浮，O₂ 从 21% 涨到 50%。
+          //   只有与空气摩尔质量相差 ≥ 8 的气体（H₂、NH₃、CO₂、Cl₂、SO₂…）才按轻重分层
+          if (Math.abs(mw - 28.97) < 8) continue;
           const dM = mw - mAvg;
           if (Math.abs(dM) < 0.05) continue;
           const driftRho = Math.abs(dM) * pAvg / (R_LATM * lo.T);

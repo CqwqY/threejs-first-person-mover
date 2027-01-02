@@ -247,6 +247,85 @@ function prune(contents) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 溶解（固体 → 溶液）
+// ---------------------------------------------------------------------------
+// 室温溶解度（g / 100 g 水）。未列出的可溶固体按 20 处理；不溶固体不在此表也不默认可溶。
+// 数据来源：人教版初中化学 / 高中化学教材附表，25 ℃。
+export const SOLUBILITY_G_PER_100G = Object.freeze({
+  NaCl: 36, KCl: 34.7, KNO3: 31.6, NH4Cl: 38, NH4NO3: 192, NaNO3: 92, K2SO4: 11.1,
+  Na2SO4: 28, MgSO4: 35, ZnSO4: 54, CuSO4: 20, 'CuSO4·5H2O': 20, FeSO4: 26, FeCl2: 62, FeCl3: 91,
+  Na2CO3: 30, K2CO3: 111, NaHCO3: 9.6, CaCl2: 74, BaCl2: 36, MgCl2: 54, AgNO3: 170, KI: 144,
+  KBr: 68, KMnO4: 6.4, Na2SO3: 26, Na2S: 19, NH4HCO3: 21, 'C12H22O11': 200, KSCN: 177,
+  NaOH: 109, KOH: 110, 'H2C2O4': 9.5, CH3COONa: 46, Na2S2O3: 70, K2Cr2O7: 13, K2CrO4: 63,
+});
+// 明确不溶于水的固体（金属、氧化物、沉淀、非金属单质等）
+export const INSOLUBLE_SOLIDS = Object.freeze(new Set([
+  'AgCl', 'BaSO4', 'CaSO4', 'CaCO3', 'BaCO3', 'Cu(OH)2', 'Fe(OH)3', 'Fe(OH)2', 'Mg(OH)2', 'Al(OH)3',
+  'CuO', 'Fe2O3', 'Fe3O4', 'ZnO', 'MgO', 'CaO', 'Na2O', 'Al2O3', 'SiO2', 'MnO2', 'P2O5', 'CuS', 'FeS', 'PbS',
+  'Cu', 'Ag', 'Fe', 'Zn', 'Mg', 'Na', 'K', 'Al', 'Ca', 'CuCO3', 'Cu2(OH)2CO3', 'Ca3(PO4)2', 'AgBr', 'AgI', 'PbI2',
+  'C', 'S', 'P', 'I2', 'Br2', 'CuO·H2O', 'FeOOH', 'Ca(OH)2', 'MgCO3', 'CaSO3', 'BaSO3', 'Fe(OH)2',
+]));
+// 溶解热（kJ / mol，正值放热）。未列出的按 0 处理（多数盐溶解热较小）。
+export const HEAT_OF_SOLUTION_KJ_MOL = Object.freeze({
+  NaOH: -44.5, KOH: -57.6, CaO: -63.7, 'H2SO4': -95, Na: -1,
+  NH4NO3: 25.7, NH4Cl: 14.8, KNO3: 34.9, NH4HCO3: 27,
+  'C12H22O11': 6, KCl: 17.2, NaCl: 3.9, NaNO3: 20.4,
+});
+
+/**
+ * 推进一步固体溶解。
+ * @param {Array} contents 容器内容物（会被原地修改）
+ * @param {number} dt 秒
+ * @param {object} opts { T: K, colorOf: (formula) => css 颜色, mwOf: (formula) => g/mol }
+ * @returns {{ dissolvedG: number, heatJ: number, sat: string[] }} 本次溶解的克数、放热量（J，负为吸热）、达到饱和的物质
+ */
+export function stepDissolution(contents, dt, opts = {}) {
+  const res = { dissolvedG: 0, heatJ: 0, sat: [] };
+  if (!Array.isArray(contents) || !(dt > 0)) return res;
+  const water = contents.filter((c) => c && c.kind === 'liquid' && (c.formula === 'H2O' || c.solvent === true));
+  const waterG = water.reduce((s, c) => s + (Number(c.mass) || 0), 0);
+  if (waterG <= 1e-6) return res;
+  const T = Number(opts.T) || T_AMBIENT;
+  const colorOf = typeof opts.colorOf === 'function' ? opts.colorOf : () => '#cfe8ff';
+  const mwOf = typeof opts.mwOf === 'function' ? opts.mwOf : () => 100;
+  // 搅拌 / 加快：温度越高溶解越快（Arrhenius 简化）
+  const rate = 0.06 * (1 + Math.max(0, T - T_AMBIENT) / 40); // 每秒最多溶解 "水质量 × rate" 克
+  for (const c of contents) {
+    if (!c || c.kind !== 'solid' || !(Number(c.mass) > 1e-6)) continue;
+    const f = String(c.formula || '');
+    if (INSOLUBLE_SOLIDS.has(f)) continue;
+    const sol = SOLUBILITY_G_PER_100G[f];
+    if (sol == null) continue; // 未收录溶解度：不溶解（保守，避免把不该溶的固体溶掉）
+    // 已溶解的同种溶质
+    const dis = contents.find((x) => x !== c && x.kind === 'liquid' && x.formula === f && x.dissolved === true);
+    const disG = dis ? Number(dis.mass) || 0 : 0;
+    const capG = sol * waterG / 100;
+    const room = capG - disG;
+    if (room <= 1e-6) { if (res.sat.indexOf(f) < 0) res.sat.push(f); continue; }
+    const want = Math.min(Number(c.mass), room, waterG * rate * dt);
+    if (!(want > 1e-7)) continue;
+    c.mass -= want;
+    if (c.mass <= 1e-6) { c.mass = 0; }
+    if (dis) dis.mass = disG + want;
+    else {
+      const mw = mwOf(f);
+      contents.push({ formula: f, kind: 'liquid', phase: 'liquid', mass: want, mol: mw > 0 ? want / mw : null, mw, color: colorOf(f), dissolved: true, name: f });
+    }
+    res.dissolvedG += want;
+    const dh = HEAT_OF_SOLUTION_KJ_MOL[f];
+    if (dh) {
+      const mw = mwOf(f);
+      // dh 单位 kJ/mol × 物质的量 = kJ，换成 J 要 × 1000；负 ΔH（放热）→ 体系得正热
+      if (mw > 0) res.heatJ += -dh * (want / mw) * 1000;
+    }
+  }
+  for (let i = contents.length - 1; i >= 0; i--) {
+    if (contents[i] && contents[i].kind === 'solid' && !(Number(contents[i].mass) > 1e-6)) contents.splice(i, 1);
+  }
+  return res;
+}
+
 /**
  * 给容器体系输入热量 Q（J），推进温度与相变。
  * 直接修改 item.temperatureK 与 item.contents；返回 { T, events, changed, Qused }。
@@ -354,4 +433,5 @@ export default {
   T_AMBIENT, R_LATM, PHASE_KIND, THERMO_PROPS,
   phaseProps, contentPhase, specificHeat, heatCapacity, phaseName,
   transitionName, transitionsOf, stepThermal, coolingPower,
+  SOLUBILITY_G_PER_100G, INSOLUBLE_SOLIDS, HEAT_OF_SOLUTION_KJ_MOL, stepDissolution,
 };
