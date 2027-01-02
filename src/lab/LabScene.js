@@ -22,7 +22,7 @@ import {
 } from './labTextures.js';
 import { bakeTriMesh } from '../world/collision/trimesh.js';
 import { SPECIES_DATA, SPECIES_DATA_AQ } from './chem/data.js';
-import { describeAppearance } from './chem/appearance.js';
+import { describeAppearance, gasAppearance, isColoredGas } from './chem/appearance.js';
 import { computeStoich, formulaMw, kindDoseMass } from './chem/stoich.js';
 import {
   AIR_COMPOSITION, AIR_MW, AIR_DENSITY, MOLAR_VOLUME_L, T_K, P_KPA,
@@ -116,10 +116,20 @@ export const LAB_ITEMS = [
   { name: 'resistor_10', label: '定值电阻 10Ω', category: 'circuit', glb: 'physics' },
 ];
 
+// 整个实验室（房间 + 桌面 + 仪器 + 试剂瓶）统一放大倍率。
+// 所有 LabScene 内部坐标、碰撞烘焙前的局部坐标仍按「真实仪器尺寸」书写，
+// 只在 root 上做一次缩放；对外 API（出生点 / 边界 / 包围盒）负责与玩家世界坐标换算。
+// 这样学生相对实验室与仪器明显变小，仪器在画面里放大，而不必逐处改房间和模型尺寸。
+export const LAB_WORLD_SCALE = 1.8;
 const ROOM = { w: 12, d: 9, h: 3.2 };
 const TABLE_H = 0.85;      // 沿墙实验桌高度
 const ISLAND_H = 0.90;     // 中央岛台高度
 const ISLAND = { w: 3.0, d: 1.2 };
+const FUME_HOOD = { x: -4.2, z: -ROOM.d / 2 + 0.34, w: 1.5, d: 0.62, h: 0.85 }; // 通风橱（南墙左段）
+// 排风能抽走的有毒 / 刺激性气体（橱内做这类实验应开排风）
+const FUME_EXHAUST = new Set([
+  'Cl2', 'F2', 'NO2', 'Br2', 'I2', 'O3', 'H2S', 'SO2', 'HF', 'HCl', 'CO', 'NH3', 'PH3', 'AsH3',
+]);
 
 // 桌面定义：{ x, z, w, d, h, rotY }。放置仪器时按点到矩形的最短距离选最近桌面。
 const TABLES = [
@@ -128,6 +138,7 @@ const TABLES = [
   { x: -ROOM.w / 2 + 0.5, z: -2.6, w: 0.8, d: 2.4, h: TABLE_H, rotY: 0 },
   { x: -ROOM.w / 2 + 0.5, z: 1.4, w: 0.8, d: 2.4, h: TABLE_H, rotY: 0 },
   { x: ROOM.w / 2 - 0.5, z: 0, w: 0.8, d: 2.4, h: TABLE_H, rotY: 0 },
+  { x: FUME_HOOD.x, z: FUME_HOOD.z, w: FUME_HOOD.w, d: FUME_HOOD.d, h: FUME_HOOD.h, rotY: 0, fume: true },
 ];
 
 function std(color, opts = {}) {
@@ -308,10 +319,14 @@ function gasUnitsOf(mol) {
   return Math.max(1, Math.min(6, Math.round((Number(mol) || 0) / GAS_UNIT_MOL)));
 }
 
+// 铁架台 / 仪器倾斜档位（度）：按 E 或「倾斜」按钮逐档循环
+const TILT_STEPS = [0, 15, 30, 45];
+
 
 export class LabScene {
   constructor({ scene, assetBaseUrl = '/modes/', colliders = null, onCollidersChanged = null, onToast = null } = {}) {
     this.scene = scene;
+    this.scale = LAB_WORLD_SCALE; // 房间/仪器统一放大倍率（root.scale）
     this.onToast = typeof onToast === 'function' ? onToast : null;
     this.assetBaseUrl = assetBaseUrl;
     this.root = null;              // 本场景所有物件的父节点（dispose 时整棵摘掉）
@@ -350,6 +365,9 @@ export class LabScene {
       text: airCompositionText(),
     };
     this._gasEscapeToastT = 0;     // 轻气体逸出提示节流（避免导气管逐份报送刷屏）
+    this._exhaustT = 0;            // 通风橱排风节流计时
+    this._fumeToastT = 0;          // 通风橱排风提示节流
+    this._fumeHood = null;         // 通风橱固定装置（build 时填）
   }
 
   /** build() 幂等入口：重复调用不会重复建房间 */
@@ -367,6 +385,7 @@ export class LabScene {
     if (this.root) return this; // 防御：已建过
     this.root = new THREE.Group();
     this.root.name = 'lab-root';
+    this.root.scale.setScalar(this.scale);
     this.scene.add(this.root);
     this._buildRoom();
     this._buildLights();
@@ -614,27 +633,45 @@ export class LabScene {
     addPoster(posterTexture(), 0.78, 1.0, 0.6, 1.78, hd - 0.012, Math.PI);
     addPoster(scheduleTexture(), 0.9, 0.675, -4.45, 1.78, hd - 0.012, Math.PI);
 
-    // ---------- 通风橱（南墙左段） ----------
-    const fhX = -4.2, fhZ = -hd + 0.34;
-    R.add(box(1.5, 0.8, 0.62, woodLightMat, fhX, 0.4, fhZ));                  // 下柜
-    R.add(box(0.42, 0.03, 0.02, steelMat, fhX - 0.36, 0.66, fhZ + 0.32));     // 柜门拉手
-    R.add(box(0.42, 0.03, 0.02, steelMat, fhX + 0.36, 0.66, fhZ + 0.32));
-    R.add(box(1.58, 0.05, 0.68, darkMat, fhX, 0.825, fhZ));                   // 台面
-    R.add(box(1.42, 1.18, 0.02, std(0x1d2328, { roughness: 0.8 }), fhX, 1.44, -hd + 0.12)); // 内胆背板
-    R.add(box(0.05, 1.26, 0.62, whitePanelMat, fhX - 0.725, 1.48, fhZ));      // 侧板
-    R.add(box(0.05, 1.26, 0.62, whitePanelMat, fhX + 0.725, 1.48, fhZ));
-    R.add(box(1.5, 0.14, 0.68, whitePanelMat, fhX, 2.18, fhZ));               // 顶罩
-    const sash = box(1.42, 0.74, 0.015, glassSashMat, fhX, 1.62, fhZ + 0.3);  // 玻璃视窗
+    // ---------- 通风橱（南墙左段）：可推拉视窗 / 开关排风 / 橱内摆放仪器 ----------
+    const fhX = FUME_HOOD.x, fhZ = FUME_HOOD.z;
+    const hood = new THREE.Group();
+    hood.name = 'fume_hood';
+    hood.userData.labId = 'fume_hood';
+    R.add(hood);
+    hood.add(box(1.5, 0.8, 0.62, woodLightMat, fhX, 0.4, fhZ));                  // 下柜
+    hood.add(box(0.42, 0.03, 0.02, steelMat, fhX - 0.36, 0.66, fhZ + 0.32));     // 柜门拉手
+    hood.add(box(0.42, 0.03, 0.02, steelMat, fhX + 0.36, 0.66, fhZ + 0.32));
+    const fumeTop = box(1.58, 0.05, 0.68, darkMat, fhX, 0.825, fhZ);             // 台面
+    hood.add(fumeTop);
+    this._fumeTop = fumeTop;
+    hood.add(box(1.42, 1.18, 0.02, std(0x1d2328, { roughness: 0.8 }), fhX, 1.44, -hd + 0.12)); // 内胆背板
+    hood.add(box(0.05, 1.26, 0.62, whitePanelMat, fhX - 0.725, 1.48, fhZ));      // 侧板
+    hood.add(box(0.05, 1.26, 0.62, whitePanelMat, fhX + 0.725, 1.48, fhZ));
+    hood.add(box(1.5, 0.14, 0.68, whitePanelMat, fhX, 2.18, fhZ));               // 顶罩
+    const sash = box(1.42, 0.74, 0.015, glassSashMat, fhX, 1.62, fhZ + 0.3);     // 玻璃视窗
     sash.castShadow = false;
-    R.add(sash);
-    R.add(box(1.42, 0.04, 0.03, steelMat, fhX, 1.25, fhZ + 0.3));             // 视窗拉手
+    hood.add(sash);
+    const sashHandle = box(1.42, 0.04, 0.03, steelMat, fhX, 1.25, fhZ + 0.3);    // 视窗拉手
+    hood.add(sashHandle);
+    const fanLamp = new THREE.Mesh(
+      new THREE.SphereGeometry(0.03, 10, 8),
+      new THREE.MeshBasicMaterial({ color: 0x663333 }),
+    );
+    fanLamp.position.set(fhX + 0.62, 2.12, fhZ + 0.32);
+    hood.add(fanLamp);
     const duct = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.92, 20), whitePanelMat);
     duct.position.set(fhX, 2.71, fhZ - 0.06);
     duct.castShadow = true;
-    R.add(duct);
-    const flange = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.05, 20), steelMat);
-    flange.position.set(fhX, 2.33, fhZ - 0.06);
-    R.add(flange);
+    hood.add(duct);
+    hood.add(new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.05, 20), steelMat)
+      .translateX(fhX).translateY(2.33).translateZ(fhZ - 0.06));
+    this._fumeHood = {
+      id: 'fume_hood', name: 'fume_hood', object: hood,
+      sash, sashHandle, fanLamp, x: fhX, y: FUME_HOOD.h, z: fhZ,
+      sashOpen: false, fanOn: false,
+    };
+    this.fixtures.push(this._fumeHood);
 
     // ---------- 水槽柜（西墙两张桌子之间） ----------
     const skX = -hw + 0.3, skZ = -0.6;
@@ -694,10 +731,10 @@ export class LabScene {
     shelfHit.userData.noHighlight = true;
     shelfProxy.add(shelfHit);
     R.add(shelfProxy);
-    this.fixtures = [{
+    this.fixtures.push({
       id: 'lab-shelf', name: 'reagent_shelf', label: '试剂架', fixed: true,
       object: shelfProxy, x: shelfX - 0.02, y: 1.72, z: shelfZc, rotY: 0, contents: [],
-    }];
+    });
 
     // ---------- 实验凳（岛台两侧各三张，合并成 1 个 mesh） ----------
     const stoolParts = [];
@@ -738,6 +775,13 @@ export class LabScene {
     // ---------- 实验桌（岛台 / 讲台演示桌 / 沿墙桌） ----------
     this._surfaces.length = 0;
     for (const t of TABLES) {
+      if (t.fume) {
+        if (this._fumeTop) {
+          this._fumeTop.userData.labSurfaceY = t.h;
+          this._surfaces.push(this._fumeTop);
+        }
+        continue; // 通风橱自带下柜和台面，不另加桌腿
+      }
       const top = box(t.w, 0.06, t.d, woodLightMat, t.x, t.h - 0.03, t.z);
       top.name = t.island ? 'lab-island-top' : 'lab-table-top';
       top.userData.labSurfaceY = t.h;
@@ -773,19 +817,21 @@ export class LabScene {
     sun.position.set(4, 6, 3);
     sun.castShadow = true;
     sun.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP);
-    sun.shadow.camera.left = -8;
-    sun.shadow.camera.right = 8;
-    sun.shadow.camera.top = 8;
-    sun.shadow.camera.bottom = -8;
-    sun.shadow.camera.near = 0.5;
-    sun.shadow.camera.far = 20;
+    // shadow.camera 不继承父节点缩放，按实验室倍率同步放大视锥与距离，否则放大后阴影被裁掉
+    const S = this.scale;
+    sun.shadow.camera.left = -8 * S;
+    sun.shadow.camera.right = 8 * S;
+    sun.shadow.camera.top = 8 * S;
+    sun.shadow.camera.bottom = -8 * S;
+    sun.shadow.camera.near = 0.5 * S;
+    sun.shadow.camera.far = 20 * S;
     sun.shadow.bias = -0.0008;
     sun.name = 'lab-sun';
     R.add(sun);
 
     // 两盏天花板点光：补足房间两侧，不投影
     for (const x of [-3, 3]) {
-      const p = new THREE.PointLight(0xffffff, 0.35, 14, 2);
+      const p = new THREE.PointLight(0xffffff, 0.35, 14 * S, 2);
       p.position.set(x, ROOM.h - 0.4, 0);
       p.name = 'lab-point';
       R.add(p);
@@ -922,15 +968,21 @@ export class LabScene {
     return hit ? hit.y : ISLAND_H;
   }
 
-  /** 玩家出生点：门内一步（北墙门洞在 x=3.2），y 是眼睛高度（PLAYER_HEIGHT） */
+  /** 玩家出生点（世界坐标）：门内一步（北墙门洞在局部 x=3.2），y 是玩家顶部/眼位高度 */
   getSpawnPoint() {
-    // y =  eye 高度（脚底 0 + 实验室体型 0.46 × 1.7m）
-    return { x: 3.2, y: 0.782, z: 3.4 };
+    // x/z 随实验室一起放大；y 交给 Game 按实验室体型设置的眼位（落地后物理会再对齐）
+    return { x: 3.2 * this.scale, y: 0.714, z: 3.4 * this.scale };
   }
 
-  /** 可活动边界（空气墙），房间内缩 0.4m。Game 把它交给 _applyBoundary 即可。 */
+  /** 可活动边界（空气墙，世界坐标），房间内缩 0.4m。Game 把它交给 _applyBoundary 即可。 */
   getBounds() {
-    return { minX: -ROOM.w / 2 + 0.4, maxX: ROOM.w / 2 - 0.4, minZ: -ROOM.d / 2 + 0.4, maxZ: ROOM.d / 2 - 0.4 };
+    const pad = 0.4 * this.scale;
+    return {
+      minX: -ROOM.w / 2 * this.scale + pad,
+      maxX: ROOM.w / 2 * this.scale - pad,
+      minZ: -ROOM.d / 2 * this.scale + pad,
+      maxZ: ROOM.d / 2 * this.scale - pad,
+    };
   }
 
   /** 可放置仪器的桌面网格（搭建工具做射线用，避免每帧遍历整棵树） */
@@ -968,7 +1020,8 @@ export class LabScene {
       assembled: null,   // 组装关系：{ hostId, role: 'onTop' | 'under' | 'clamp' }
       heated: false,
       closed: false,     // 电学开关：闭合 true / 断开 false（其他元件不用）
-      inverted: false,   // 集气瓶倒置（瓶口向下，用向下排空气法收集比空气轻的气体）
+      inverted: false,   // 容器倒置（瓶口向下，用向下排空气法收集比空气轻的气体）
+      tiltDeg: 0,        // 铁架台/仪器倾斜角（度，0~45；铁架台倾斜带动夹持仪器）
       air: null,         // 敞口容器内的环境空气（成分/体积/被气体排出的比例）
     };
     object.userData.labId = item.id;
@@ -1302,10 +1355,20 @@ export class LabScene {
   // =========================================================================
   // 仪器占位 / 组装（三脚架 / 铁圈 / 石棉网 / 容器 / 酒精灯 / 铁架台 之间的吸附）
   // =========================================================================
+  /** 把 Box3.setFromObject 得到的世界包围盒换回实验室局部坐标（root 有统一缩放） */
+  _toLocalBox(box) {
+    if (!box || box.isEmpty()) return box;
+    if (this.scale !== 1) {
+      box.min.divideScalar(this.scale);
+      box.max.divideScalar(this.scale);
+    }
+    return box;
+  }
+
   _itemBox(obj) {
     if (!obj || !this.root) return null;
     this.root.updateMatrixWorld(true);
-    const b = new THREE.Box3().setFromObject(obj);
+    const b = this._toLocalBox(new THREE.Box3().setFromObject(obj));
     return b.isEmpty() ? null : b;
   }
 
@@ -1700,7 +1763,7 @@ export class LabScene {
         if (same >= LINK_MAX_GAS) continue;
         this.contentsAdd(to, {
           id: 'gas_' + f, name: app.known ? app.name : f, formula: f,
-          kind: 'gas', color: app.color || '#eef4ff',
+          kind: 'gas', color: gasAppearance(f).color,
         });
         added = true;
       }
@@ -1733,7 +1796,7 @@ export class LabScene {
       }
     }
     if (!any) box.setFromObject(obj);
-    return box.isEmpty() ? null : box;
+    return box.isEmpty() ? null : this._toLocalBox(box);
   }
 
   _ensureFx(item) {
@@ -1995,25 +2058,52 @@ export class LabScene {
         const v = gasVolumeL(c.formula, c.mass);
         const share = totalGasV > 0 ? used * (v / totalGasV) : 0;
         const gh = Math.max(0.006, height * share);
+        const ga = gasAppearance(c.formula);
+        // 真实观察：无色气体（O2/H2/CO2/NH3…）几乎不可见，只有极淡的折射雾；
+        // 有色气体（Cl2 黄绿 / NO2 红棕 / F2 淡黄绿 / I2 紫蒸气…）按真实颜色与浓度显色。
+        const op = ga.colored
+          ? (0.34 + Math.min(0.42, share * 0.7))
+          : (0.03 + Math.min(0.04, share * 0.05));
+        const color = ga.colored ? ga.color : (c.color || ga.color);
         const mat = new THREE.MeshBasicMaterial({
-          color: c.color || '#eef4ff', transparent: true,
-          opacity: 0.2 + Math.min(0.18, share * 0.2), depthWrite: false,
+          color, transparent: true, opacity: op, depthWrite: false, side: THREE.DoubleSide,
         });
         const m = new THREE.Mesh(
           new THREE.CylinderGeometry(radius * 0.92, radius * 0.92, gh, 16, 1, true), mat,
         );
         // 重气体沉底（向上排空气法把空气从上口顶出）；轻气体浮在上部（倒置集气瓶时用向下排空气法留住）
-        m.position.set(0, layer === 'light'
+        const gy = layer === 'light'
           ? bottom + height - cursor - gh / 2
-          : bottom + cursor + gh / 2 + 0.002, 0);
+          : bottom + cursor + gh / 2 + 0.002;
+        m.position.set(0, gy, 0);
         cursor += gh;
         m.renderOrder = 12;
         m.castShadow = false;
         m.receiveShadow = false;
         m.name = 'lab-gas';
-        m.userData = { formula: c.formula, layer, ratio, density: rho, share, airFraction };
+        m.userData = {
+          formula: c.formula, layer, ratio, density: rho, share, airFraction,
+          colored: ga.colored, color, label: ga.label, opacity: op,
+        };
         g.add(m);
+        // 有色气体加一层端面雾：俯视/仰视也能看清黄绿、红棕色，而非只剩一圈薄边
+        if (ga.colored) {
+          const cap = new THREE.Mesh(new THREE.CircleGeometry(radius * 0.92, 16), mat);
+          cap.rotation.x = -Math.PI / 2;
+          cap.position.set(0, layer === 'light' ? gy - gh / 2 : gy + gh / 2, 0);
+          cap.renderOrder = 12;
+          cap.castShadow = false;
+          cap.name = 'lab-gas-cap';
+          cap.userData = m.userData;
+          g.add(cap);
+        }
       }
+    }
+    // 容器倾斜时液面仍保持世界水平（相对容器反向转回倾斜角）
+    if (item.tiltDeg && item._liquid) {
+      const td = item.tiltDeg * DEG;
+      if (item._liquid.surf) item._liquid.surf.rotation.x = -Math.PI / 2 - td;
+      if (item._meniscus) item._meniscus.rotation.x = Math.PI / 2 - td;
     }
   }
 
@@ -2060,18 +2150,48 @@ export class LabScene {
       const gases = (item.contents || []).filter((c) => c.kind === 'gas' && Number(c.mass) > 0);
       if (!gases.length) continue;
       let removed = false, changed = false;
+      // NO 无色，遇容器内空气里的 O2 迅速氧化为红棕色 NO2（2NO + O2 → 2NO2）。
+      // 先汇总本帧转化量再落到 contents，避免遍历中增删导致刚生成的 NO2 当帧被清掉。
+      let no2Mass = 0;
+      for (const c of gases) {
+        if (c.formula === 'NO' && item.air && item.air.fraction > 0.05) {
+          const conv = c.mass * Math.min(1, dt * 1.2);
+          if (conv > 0.00001) {
+            c.mass -= conv;
+            no2Mass += conv * ((formulaMw('NO2') || 46) / (formulaMw('NO') || 30));
+            changed = true;
+          }
+        }
+      }
+      if (no2Mass > 0) {
+        const no2 = gases.find((x) => x.formula === 'NO2');
+        if (no2) no2.mass += no2Mass;
+        else {
+          const ga = gasAppearance('NO2');
+          const entry = {
+            id: 'gas_NO2', name: ga.name, formula: 'NO2', kind: 'gas', color: ga.color,
+            mass: no2Mass, mw: formulaMw('NO2'), mol: no2Mass / (formulaMw('NO2') || 46),
+            density: gasDensity('NO2'), ratio: densityRatio('NO2'), layer: gasLayer('NO2'),
+          };
+          item.contents.push(entry);
+          gases.push(entry);
+        }
+      }
       for (const c of gases) {
         const ratio = c.ratio != null ? c.ratio : (densityRatio(c.formula) || 1);
         const light = c.layer === 'light' || ratio < 0.95;
         let rate = 0;
         if (light && !item.inverted) {
           rate = 0.35 + Math.min(1.8, (1 - ratio) * 3.4);
+        } else if (item.inverted && !light) {
+          rate = 0.35; // 倒置后瓶口向下，比空气重的气体从下方瓶口沉出
         } else if (item.name !== 'gas_jar') {
           rate = 0.02; // 敞口烧杯/试管里即使重气体也会慢慢扩散回空气
         }
         if (rate <= 0) continue;
         c.mass *= Math.exp(-rate * dt);
-        if (c.mass < 0.02) { item.contents.splice(item.contents.indexOf(c), 1); removed = true; }
+        // 阈值按「微量」判定，不用 0.02 g：轻气体（如 H2）0.02 g 已有约 0.24 L，会过早消失
+        if (c.mass < 0.0005) { item.contents.splice(item.contents.indexOf(c), 1); removed = true; }
         else changed = true;
       }
       // 质量每帧衰减，但 FX 重建节流到 0.25s（_syncContents 会重建液体/颗粒网格，不能每帧跑）
@@ -2083,9 +2203,18 @@ export class LabScene {
     }
   }
 
-  /** 集气瓶正放 / 倒置：倒置后瓶口向下，比空气轻的气体可用向下排空气法收集 */
+  /** 集气瓶正放 / 倒置（兼容旧接口）：倒置后瓶口向下，用向下排空气法收集比空气轻的气体 */
   setJarInverted(item, on) {
-    if (!item || item.name !== 'gas_jar' || !item.object) return false;
+    if (!item || item.name !== 'gas_jar') return false;
+    return this.setInverted(item, on);
+  }
+
+  /**
+   * 装置正放 / 倒置：试管、烧杯、烧瓶、集气瓶等容器都支持。
+   * 翻转可见 LOD 模型并补偿高度；倒置后敞口容器里的液体/固体洒出，气体按密度重新判定留存。
+   */
+  setInverted(item, on) {
+    if (!item || !item.object || !CONTAINERS.has(item.name)) return false;
     const next = !!on;
     if (!!item.inverted === next) return next;
     const box = this._containerBox(item);
@@ -2100,8 +2229,133 @@ export class LabScene {
       v.position.y = o.y + (next ? height : 0);
     }
     item.inverted = next;
+    if (next && Array.isArray(item.contents)) {
+      // 敞口容器倒置：液体与固体洒出，气体留下按密度判定（轻气体留在倒置瓶内，重气体沉出）
+      const liquid = item.contents.filter((c) => c.kind === 'liquid');
+      const solid = item.contents.filter((c) => c.kind === 'solid');
+      if (liquid.length || solid.length) {
+        item.contents = item.contents.filter((c) => c.kind === 'gas');
+        if (this.onToast) {
+          this.onToast('容器倒置：' + (liquid.length ? '液体' : '') +
+            (liquid.length && solid.length ? '与' : '') + (solid.length ? '固体' : '') + '洒出，气体按密度留存');
+        }
+      }
+    }
     this._syncContents(item);
+    this.rebakeItem(item);
+    if (this.links.length) this._refreshLinks();
     return next;
+  }
+
+  /** 切换容器倒置状态，返回新状态 */
+  toggleInverted(item) {
+    return this.setInverted(item, !item.inverted);
+  }
+
+  /**
+   * 铁架台 / 仪器倾斜到指定角度（0~45°）。
+   * 铁架台倾斜时，夹在它上面的仪器按底座轴心同步旋转与位移，液面仍保持水平。
+   */
+  setTilt(item, deg) {
+    if (!item || !item.object) return 0;
+    const v = Number(deg);
+    const next = Number.isFinite(v) ? Math.max(0, Math.min(45, v)) : 0;
+    if ((item.tiltDeg || 0) === next) return next;
+    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), next * DEG);
+    const kids = this.placed.filter((p) => p.assembled && p.assembled.hostId === item.id);
+    for (const c of kids) {
+      if (!c._tiltOrigin) c._tiltOrigin = { x: c.x, y: c.y, z: c.z };
+      const o = c._tiltOrigin;
+      const rel = new THREE.Vector3(o.x - item.x, o.y - item.y, o.z - item.z).applyQuaternion(q);
+      c.x = item.x + rel.x;
+      c.y = item.y + rel.y;
+      c.z = item.z + rel.z;
+      c.object.position.set(c.x, c.y, c.z);
+      c.object.rotation.x = next * DEG;
+      c.tiltDeg = next;
+      this.rebakeItem(c);
+      if (c._liquid) {
+        if (c._liquid.surf) c._liquid.surf.rotation.x = -Math.PI / 2 - next * DEG;
+        if (c._meniscus) c._meniscus.rotation.x = Math.PI / 2 - next * DEG;
+      }
+    }
+    item.tiltDeg = next;
+    item.object.rotation.x = next * DEG;
+    this.rebakeItem(item);
+    if (item._liquid) {
+      if (item._liquid.surf) item._liquid.surf.rotation.x = -Math.PI / 2 - next * DEG;
+      if (item._meniscus) item._meniscus.rotation.x = Math.PI / 2 - next * DEG;
+    }
+    if (this.links.length) this._refreshLinks();
+    return next;
+  }
+
+  /** 倾斜档位循环（0 → 15 → 30 → 45 → 0），返回新角度 */
+  cycleTilt(item) {
+    if (!item) return 0;
+    const cur = item.tiltDeg || 0;
+    const i = TILT_STEPS.findIndex((s) => Math.abs(s - cur) < 1);
+    return this.setTilt(item, TILT_STEPS[(i + 1) % TILT_STEPS.length]);
+  }
+
+  /** 通风橱：推拉玻璃视窗（打开时自动启排风，关窗时停排风） */
+  toggleFumeSash() {
+    const h = this._fumeHood;
+    if (!h) return false;
+    h.sashOpen = !h.sashOpen;
+    h.fanOn = h.sashOpen;
+    this._syncFume();
+    if (this.onToast) {
+      this.onToast(h.sashOpen
+        ? '通风橱视窗已打开，排风启动：橱内做产有毒气体实验时请把仪器放在橱内台面'
+        : '通风橱视窗已关闭，排风停止');
+    }
+    return h.sashOpen;
+  }
+
+  /** 通风橱：单独开关排风（视窗关闭时也可先预抽风） */
+  toggleFumeFan() {
+    const h = this._fumeHood;
+    if (!h) return false;
+    h.fanOn = !h.fanOn;
+    this._syncFume();
+    if (this.onToast) this.onToast(h.fanOn ? '通风橱排风已开启' : '通风橱排风已关闭');
+    return h.fanOn;
+  }
+
+  _syncFume() {
+    const h = this._fumeHood;
+    if (!h) return;
+    const lift = h.sashOpen ? 0.52 : 0;
+    h.sash.position.y = 1.62 + lift;
+    h.sashHandle.position.y = 1.25 + lift;
+    h.fanLamp.material.color.setHex(h.fanOn ? 0x4fd1c5 : 0x663333);
+  }
+
+  /** 排风开启时，抽走橱内敞口容器中的有毒 / 刺激性气体 */
+  _exhaustFumes(dt) {
+    const h = this._fumeHood;
+    if (!h || !h.fanOn || !Array.isArray(this.placed)) return;
+    this._fumeToastT = Math.max(0, (this._fumeToastT || 0) - (Number(dt) || 0));
+    this._exhaustT += (Number(dt) || 0);
+    if (this._exhaustT < 0.25) return;
+    const step = this._exhaustT;
+    this._exhaustT = 0;
+    let removed = 0;
+    for (const item of this.placed) {
+      if (!Array.isArray(item.contents) || !item.contents.length) continue;
+      if (Math.abs(item.x - h.x) > FUME_HOOD.w / 2 || Math.abs(item.z - h.z) > FUME_HOOD.d / 2) continue;
+      const gas = item.contents.filter((c) => c.kind === 'gas' && FUME_EXHAUST.has(c.formula));
+      if (!gas.length) continue;
+      item.contents = item.contents.filter((c) => !(c.kind === 'gas' && FUME_EXHAUST.has(c.formula)));
+      removed += gas.length;
+      this._syncContents(item);
+      if (this.onContentsChanged) this.onContentsChanged(item);
+    }
+    if (removed && this.onToast && (this._fumeToastT || 0) <= 0) {
+      this.onToast('通风橱排风已抽走 ' + removed + ' 种有毒气体');
+      this._fumeToastT = 2.5;
+    }
   }
 
   /**
@@ -2135,6 +2389,7 @@ export class LabScene {
     if (!g) return null;
     const holder = new THREE.Group();
     holder.name = 'lab-held-holder';
+    holder.scale.setScalar(this.scale); // 手持试剂瓶与放大后的实验室同比例
     const s = 1.55; // 手持近景放大一点，瓶身与标签看得清
     g.scale.setScalar(s);
     holder.add(g);
@@ -2189,7 +2444,7 @@ export class LabScene {
       name: reagent.name || reagent.formula || reagent.id,
       formula: reagent.formula,
       kind,
-      color: reagent.color || '#cfe8ff',
+      color: kind === 'gas' ? gasAppearance(reagent.formula).color : (reagent.color || '#cfe8ff'),
       mass: m,                       // 质量（克）
       mw: mw || null,                // 相对分子质量（g/mol）
       mol: mw ? m / mw : null,       // 物质的量（mol）= m / M
@@ -2265,7 +2520,7 @@ export class LabScene {
     addKids(root);
     const parts = members.map((p, idx) => ({
       id: p.id, name: p.name, rotY: p.rotY,
-      lit: !!p.lit, inverted: !!p.inverted,
+      lit: !!p.lit, inverted: !!p.inverted, tiltDeg: p.tiltDeg || 0,
       contents: Array.isArray(p.contents) ? p.contents.map((c) => ({ ...c })) : [],
       dx: p.x - root.x,
       dy: p.object.position.y - root.object.position.y,
@@ -2284,7 +2539,8 @@ export class LabScene {
     if (!item || !part) return;
     if (part.contents && part.contents.length) this.restoreContents(item, part.contents);
     if (part.lit) item.lit = true;
-    if (part.inverted && typeof this.setJarInverted === 'function') this.setJarInverted(item, true);
+    if (part.inverted && typeof this.setInverted === 'function') this.setInverted(item, true);
+    if (part.tiltDeg && typeof this.setTilt === 'function') this.setTilt(item, part.tiltDeg);
   }
 
   /** 只尝试把 root 自己装到附近兼容的 host 上（不把周围散件也吸过来） */
@@ -2354,6 +2610,7 @@ export class LabScene {
       const obj = this._instantiate(part.name);
       obj.position.set(part.dx || 0, part.dy || 0, part.dz || 0);
       obj.rotation.y = (Number(part.rotY) || 0) * DEG;
+      obj.rotation.x = (Number(part.tiltDeg) || 0) * DEG;
       g.add(obj);
     }
     g.updateMatrixWorld(true);
@@ -2363,6 +2620,7 @@ export class LabScene {
     const scale = box.isEmpty() ? 1 : Math.min(1, 0.24 / maxDim);
     const holder = new THREE.Group();
     holder.name = 'lab-held-holder';
+    holder.scale.setScalar(this.scale); // 手持仪器与放大后的实验室仪器同比例
     g.scale.setScalar(scale);
     if (!box.isEmpty()) {
       const c = box.getCenter(new THREE.Vector3());
@@ -2673,6 +2931,26 @@ export class LabScene {
       if (liq.length) {
         S.levelTarget = liquidLevelOf(liq);
         S.rgbTarget = mixLiquidRgb(liq);
+      }
+    }
+    // 反应产气不能凭空消失：无导气管时按真实密度暂留在反应容器（重气沉底、轻气从正放口逸出）；
+    // 有导气管送走时也在容器内留少量残留。有色气体（Cl2 黄绿 / NO2 红棕）因此能真实看见。
+    if (plan.gases && plan.gases.length) {
+      const linked = this.links.some((l) => l.aId === item.id);
+      const counts = new Map();
+      const maxPer = linked ? 1 : 3;
+      for (const f of plan.gases) {
+        const layer = gasLayer(f);
+        if (layer === 'light' && !item.inverted && !linked) continue; // 正放容器留不住比空气轻的气体
+        const n = counts.get(f) || 0;
+        if (n >= maxPer) continue;
+        const rho = gasDensity(f);
+        if (!rho) continue;
+        counts.set(f, n + 1);
+        const ga = gasAppearance(f);
+        this.contentsAdd(item, {
+          id: 'gas_' + f, name: ga.name, formula: f, kind: 'gas', color: ga.color,
+        }, 0.03 * rho); // 单份约 0.03 L，质量按真实气体密度换算
       }
     }
     this._syncContents(item);
@@ -3080,6 +3358,7 @@ export class LabScene {
       }
     }
     this._updateGas(dt);
+    this._exhaustFumes(dt);
     this._updateBursts(dt);
     if (this._floatText) this._floatText.update(dt, this.placed, false, this);
   }

@@ -61,8 +61,10 @@ export class LabFocus {
     if (!item || !item.object || !this.lab || !this.lab.root) return false;
     const box = this.lab.itemBounds ? this.lab.itemBounds(item) : null;
     if (!box || box.isEmpty()) return false;
-    box.getCenter(this._center);
-    const size = box.getSize(new THREE.Vector3());
+    // itemBounds 返回实验室局部坐标，相机在玩家世界坐标 → 按实验室倍率换算
+    const S = this.lab.scale || 1;
+    box.getCenter(this._center).multiplyScalar(S);
+    const size = box.getSize(new THREE.Vector3()).multiplyScalar(S);
     const radius = Math.max(0.05, size.length() * 0.5);
     this._radius = radius;
     // 初始方位：从当前相机看向仪器的方向（保持玩家原本的视角方位，转身不突兀）
@@ -191,8 +193,9 @@ export class LabFocus {
       this._center.y + sp * dist,
       this._center.z + cy * cp * dist,
     );
-    // 相机不能钻到桌面以下
-    if (this._toPos.y < 0.95) this._toPos.y = 0.95;
+    // 相机不能钻到桌面以下（随实验室倍率一起抬高）
+    const minCamY = 0.95 * (this.lab.scale || 1);
+    if (this._toPos.y < minCamY) this._toPos.y = minCamY;
     this._tmp.copy(this._toPos);
     this._m4.lookAt(this._tmp, this._center, this._up);
     this._toQuat.setFromRotationMatrix(this._m4);

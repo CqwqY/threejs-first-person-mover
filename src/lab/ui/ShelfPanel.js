@@ -89,11 +89,11 @@ export class LabShelfPanel {
     });
     const makeBtn = el('button', 'lab-btn lab-btn--primary lab-btn--sm', { type: 'button', text: '配制' });
     makeBtn.addEventListener('click', make);
-    body.appendChild(el('div', 'lab-card', null,
-      el('div', 'lab-exp-sub', { text: '输入化学式配制试剂瓶' }),
+    body.appendChild(el('div', 'lab-card lab-shelf-make', null,
+      el('div', 'lab-exp-sub lab-shelf-caption', { text: '输入化学式配制试剂瓶' }),
       el('div', 'lab-exp-formula-row', null, input, makeBtn),
       preview,
-      el('div', 'lab-muted', { text: '下标可直接写数字（H₂SO₄ 也行）。外观按真实颜色 / 物态推算；数据表中未收录的物种也能配出来。' })));
+      el('div', 'lab-muted lab-shelf-note', { text: '下标可直接写数字（H₂SO₄ 也行）。外观按真实颜色 / 物态推算；数据表中未收录的物种也能配出来。' })));
     upd();
     if (this._focusFormula) {
       this._focusFormula = false;
@@ -120,7 +120,7 @@ export class LabShelfPanel {
       }
       if (row.childNodes.length) {
         body.appendChild(el('div', 'lab-card', null,
-          el('div', 'lab-exp-sub', { text: '桌上现有试剂瓶（点取回）' }), row));
+          el('div', 'lab-exp-sub lab-shelf-caption', { text: '桌上现有试剂瓶（点取回）' }), row));
       }
     }
 
@@ -171,8 +171,8 @@ export class LabShelfPanel {
       }
       grid.appendChild(b);
     }
-    body.appendChild(el('div', 'lab-card', null,
-      el('div', 'lab-exp-sub', { text: '架上试剂瓶（点选拿到手里；同化学式可按形态切换）' }),
+    body.appendChild(el('div', 'lab-card lab-shelf-list', null,
+      el('div', 'lab-exp-sub lab-shelf-caption', { text: '架上试剂瓶（点选拿到手里；同化学式可按形态切换）' }),
       catRow, grid));
   }
 

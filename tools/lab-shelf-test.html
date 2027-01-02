@@ -2,6 +2,7 @@
 <html>
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>lab shelf / focus / mobile test</title>
 <style>html,body{margin:0;height:100%;background:#05080c;overflow:hidden}canvas{display:block}</style>
 </head>
@@ -73,7 +74,7 @@ try {
     return interact._hover ? interact._hover.name + '#' + interact._hover.id : null;
   };
   window.__aimShelf = () => {
-    const s = lab.fixtures[0];
+    const s = lab.fixtures.find((f) => f.name === 'reagent_shelf') || lab.fixtures[0];
     camera.position.set(s.x - 0.75, 1.55, s.z);
     camera.lookAt(s.x, 1.72, s.z);
     camera.updateMatrixWorld(true);

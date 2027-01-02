@@ -11,6 +11,7 @@
 // 同一容器多次加药按队列串行（不出现两个瓶子同时往一个烧杯里倒）；同一试剂复用同一个试剂瓶。
 // 所有模型/材质按需创建并缓存，dispose() 统一释放。
 import * as THREE from 'three';
+import { gasAppearance } from './chem/appearance.js';
 
 const DEG = Math.PI / 180;
 const UP = new THREE.Vector3(0, 1, 0);
@@ -148,7 +149,8 @@ export class ReagentPourSystem {
     const R = wide ? 0.032 : 0.030;
     const H = wide ? 0.088 : 0.112;
     const neck = wide ? 0.017 : 0.0105;
-    const color = reagent.color || '#cfe8ff';
+    const ga = kind === 'gas' ? gasAppearance(reagent.formula) : null;
+    const color = ga ? ga.color : (reagent.color || '#cfe8ff');
     const group = new THREE.Group();
     group.name = 'lab-reagent-bottle';
     const body = new THREE.Mesh(this._geo(wide ? 'bottle-wide' : 'bottle-narrow', () => this._bottleProfile(wide)), this._glassMat(amber));
@@ -169,7 +171,8 @@ export class ReagentPourSystem {
       inner.position.y = 0.004 + h / 2;
     } else {
       const h = H * 0.70;
-      inner = new THREE.Mesh(this._geo('bottle-gas', () => new THREE.CylinderGeometry(1, 1, 1, 14)), this._flatMat(color, { rough: 0.2, opacity: 0.26 }));
+      inner = new THREE.Mesh(this._geo('bottle-gas', () => new THREE.CylinderGeometry(1, 1, 1, 14)),
+        this._flatMat(color, { rough: 0.2, opacity: ga.colored ? 0.56 : 0.08 }));
       inner.scale.set(R * 0.84, h, R * 0.84);
       inner.position.y = 0.004 + h / 2;
       inner.renderOrder = 12;
@@ -197,6 +200,7 @@ export class ReagentPourSystem {
     group.position.set(spot.x, spot.y, spot.z);
     group.rotation.y = Math.atan2(-spot.x, -spot.z) + (Math.random() - 0.5) * 0.4;
     group.userData = {
+      labId: 'bottle', // 让 LabInteract 的射线能追溯到这瓶桌上试剂（可直接取回）
       key: (reagent.formula || reagent.name) + '|' + kind,
       reagent,
       busy: false, uses: 0, stopper, inner, kind, wide,
@@ -619,11 +623,14 @@ export class ReagentPourSystem {
     const hoverP = hoverMouth.clone().sub(new THREE.Vector3(0, H, 0));
     const D = { lift: 0.22, tilt: 0.32, hold: 0.10, untilt: 0.24, back: 0.24 };
     const tApply = D.lift + D.tilt * 0.86;
+    const ga = reagent.kind === 'gas' ? gasAppearance(reagent.formula) : null;
     const stream = new THREE.Mesh(
       this._geo('stream', () => new THREE.CylinderGeometry(1, 0.72, 1, 8, 1, true)),
       new THREE.MeshBasicMaterial({
-        color: new THREE.Color(reagent.color || '#cfe8ff'),
-        transparent: true, opacity: reagent.kind === 'gas' ? 0.22 : 0.72, depthWrite: false,
+        color: new THREE.Color(ga ? ga.color : (reagent.color || '#cfe8ff')),
+        transparent: true,
+        opacity: ga ? (ga.colored ? 0.52 : 0.10) : 0.72,
+        depthWrite: false,
       }),
     );
     stream.visible = false;

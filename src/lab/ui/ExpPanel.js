@@ -6,6 +6,7 @@
 // 另外提供「仪器互联」：用导气管把本容器连到附近的接收容器，气体产物沿连接送过去。
 // 不常驻：只有 F 打开它，关掉就没了。
 import { describePhenomena } from '../chem/index.js';
+import { gasAppearance } from '../chem/appearance.js';
 import { predictReaction, FX_LABEL } from '../chem/predict.js';
 import { REAGENTS, REAGENT_CATEGORIES, reagentFromFormula, previewFormula } from '../chem/reagents.js';
 import { formulaMw, doseMassOf } from '../chem/stoich.js';
@@ -137,27 +138,80 @@ export class LabExpPanel {
         chipRow.appendChild(chip);
       }
     }
-    const clearBtn = el('button', 'lab-btn lab-btn--sm', { type: 'button', text: '清空容器' });
+    // ---- 顶部紧凑操作条：内容物 + 清空 / 加热 / 倒置 / 倾斜 一屏可见，不堆大按钮 ----
+    const topCard = el('div', 'lab-card lab-exp-toolbar');
+    const topHead = el('div', 'lab-card-head');
+    topHead.appendChild(el('div', 'lab-exp-sub', { text: '容器内' }));
+    const clearBtn = el('button', 'lab-btn lab-btn--xs', { type: 'button', text: '清空', title: '清空容器' });
     clearBtn.addEventListener('click', () => {
       this.lab.contentsClear(item);
       this.onToast('已清空容器');
       this.render();
     });
-    body.appendChild(el('div', 'lab-card', null,
-      el('div', 'lab-exp-sub', { text: '容器内' }),
-      chipRow,
-      el('div', 'lab-exp-actions', null, clearBtn)));
+    topHead.appendChild(clearBtn);
+    topCard.appendChild(topHead);
+    topCard.appendChild(chipRow);
 
-    // ---- 环境空气与气体密度（气体不是无视重力的雾，按密度分层 / 排空气）----
+    const actRow = el('div', 'lab-exp-actions lab-exp-actions--compact');
+    const heated = this._heat();
+    const heatAuto = this.lab.hasHeatUnder(item);
+    const heatBtn = el('button', 'lab-btn lab-btn--xs' + (item.heated ? ' lab-btn--primary' : ''), {
+      type: 'button', text: item.heated ? '停热' : '加热',
+      title: heated
+        ? ('加热中' + (heatAuto ? '（下方酒精灯火焰）' : '（面板加热 Δ）') + '，按 373 K 计算；点此停止')
+        : '未加热（298 K）—— 用酒精灯放在容器下方，或点此加热',
+    });
+    heatBtn.addEventListener('click', () => {
+      item.heated = !item.heated;
+      // 加热也是直接开始：点加热后符合条件的受热分解 / 高温反应立即启动
+      if (item.heated) this._autoStart();
+      this.render();
+    });
+    actRow.appendChild(heatBtn);
+    if (typeof this.lab.setInverted === 'function') {
+      const invBtn = el('button', 'lab-btn lab-btn--xs' + (item.inverted ? ' lab-btn--primary' : ''), {
+        type: 'button', text: item.inverted ? '正放' : '倒置',
+        title: '倒置后液体/固体洒出、气体按密度留存；倒置瓶口向下可收集轻气体（向下排空气法）',
+      });
+      invBtn.addEventListener('click', () => {
+        const next = this.lab.toggleInverted(item);
+        this.onToast(next ? '已倒置：瓶口向下，用向下排空气法收集比空气轻的气体' : '已正放：瓶口向上，用向上排空气法收集比空气重的气体');
+        this.render();
+      });
+      actRow.appendChild(invBtn);
+    }
+    if (typeof this.lab.cycleTilt === 'function') {
+      const deg = item.tiltDeg || 0;
+      const tiltBtn = el('button', 'lab-btn lab-btn--xs' + (deg ? ' lab-btn--primary' : ''), {
+        type: 'button', text: deg ? '倾斜 ' + deg + '°' : '倾斜',
+        title: '倾斜装置 0°→15°→30°→45°→0°，液面保持水平；铁架台倾斜带动夹持仪器同步倾斜',
+      });
+      tiltBtn.addEventListener('click', () => {
+        const next = this.lab.cycleTilt(item);
+        this.onToast('装置倾斜 ' + next + '°' + (next === 0 ? '（已复位）' : '，液面保持水平'));
+        this.render();
+      });
+      actRow.appendChild(tiltBtn);
+    }
+    topCard.appendChild(actRow);
+    body.appendChild(topCard);
+
+    // ---- 环境空气与气体密度（折叠信息，默认一行摘要，有气体时自动展开）----
     const air = item.air;
     const gasCards = (item.contents || []).filter((c) => c.kind === 'gas');
-    const airCard = el('div', 'lab-card', null,
-      el('div', 'lab-exp-sub', { text: '环境空气与气体密度' }),
-      el('div', 'lab-muted', {
-        text: '环境空气：' + airCompositionText() + ' · M=' + AIR_MW.toFixed(2) +
-          ' g/mol · ρ=' + AIR_DENSITY.toFixed(3) + ' g/L（25°C / 1 atm）' +
-          (air ? '；本容器 ' + air.volumeL.toFixed(2) + ' L，空气余量 ' + Math.round(air.fraction * 100) + '%' : ''),
-      }));
+    const airCard = el('details', 'lab-card lab-card-fold', {
+      open: gasCards.length > 0,
+    });
+    airCard.appendChild(el('summary', 'lab-exp-sub', {
+      text: '环境空气与气体密度 · ρ=' + AIR_DENSITY.toFixed(3) + ' g/L'
+        + (gasCards.length ? ' · ' + gasCards.length + ' 种气体' : ''),
+    }));
+    const airDetail = el('div', 'lab-card-fold-body');
+    airDetail.appendChild(el('div', 'lab-muted', {
+      text: '环境空气：' + airCompositionText() + ' · M=' + AIR_MW.toFixed(2) +
+        ' g/mol · ρ=' + AIR_DENSITY.toFixed(3) + ' g/L（25°C / 1 atm）' +
+        (air ? '；本容器 ' + air.volumeL.toFixed(2) + ' L，空气余量 ' + Math.round(air.fraction * 100) + '%' : ''),
+    }));
     for (const c of gasCards) {
       const rho = c.density != null ? c.density : gasDensity(c.formula);
       const ratio = c.ratio != null ? c.ratio : densityRatio(c.formula);
@@ -166,39 +220,26 @@ export class LabExpPanel {
       const methodTxt = method === 'upward' ? '向上排空气法（瓶口向上）'
         : method === 'downward' ? '向下排空气法（瓶口向下）'
           : '正放留不住，需倒置集气瓶';
-      airCard.appendChild(el('div', 'lab-muted', {
-        style: { marginTop: '4px' },
-        text: (c.name || c.formula) + '：ρ=' + (rho ? rho.toFixed(3) : '?') +
-          ' g/L（空气的 ' + (ratio ? ratio.toFixed(2) : '?') + ' 倍）· ' +
-          (layer === 'heavy' ? '比空气重，沉在底部' : layer === 'light' ? '比空气轻，浮在上方' : '密度接近空气') +
-          ' · ' + methodTxt,
-      }));
+      const ga = gasAppearance(c.formula);
+      const swatch = el('span', 'lab-exp-dot', {
+        style: { background: ga.color, borderColor: ga.colored ? ga.color : '#6b7280' },
+      });
+      airDetail.appendChild(el('div', 'lab-muted', {
+        style: { marginTop: '4px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' },
+      }, swatch, document.createTextNode(
+        (c.name || c.formula) + '（' + ga.label + '）：ρ=' + (rho ? rho.toFixed(3) : '?') +
+        ' g/L（空气的 ' + (ratio ? ratio.toFixed(2) : '?') + ' 倍）· ' +
+        (layer === 'heavy' ? '比空气重，沉在底部' : layer === 'light' ? '比空气轻，浮在上方' : '密度接近空气') +
+        ' · ' + methodTxt,
+      )));
     }
+    airCard.appendChild(airDetail);
     body.appendChild(airCard);
 
-    // ---- 加热状态 ----
-    const heated = this._heat();
-    const heatAuto = this.lab.hasHeatUnder(item);
-    const heatBtn = el('button', 'lab-btn lab-btn--sm' + (item.heated ? ' lab-btn--primary' : ''),
-      { type: 'button', text: item.heated ? '停止加热' : '加热' });
-    heatBtn.addEventListener('click', () => {
-      item.heated = !item.heated;
-      // 加热也是直接开始：点加热后符合条件的受热分解 / 高温反应立即启动
-      if (item.heated) this._autoStart();
-      this.render();
-    });
-    body.appendChild(el('div', 'lab-card', null,
-      el('div', 'lab-muted', {
-        text: heated
-          ? ('加热中' + (heatAuto ? '（下方酒精灯火焰）' : '（面板加热 Δ）') + '，按 373 K 计算')
-          : '未加热（298 K）—— 用酒精灯放在容器下方，或点这里加热',
-      }),
-      el('div', 'lab-exp-actions', null, heatBtn)));
-
-    // ---- 加药入口提示（真实流程：试剂架取瓶 → 手持倾倒，不在面板里凭空加药）----
-    body.appendChild(el('div', 'lab-card lab-exp-guide', null,
-      el('div', 'lab-exp-sub', { text: '加药品' }),
-      el('div', 'lab-muted', { text: '去东墙试剂架：选已有试剂瓶或输入化学式配制，拿到手里后再对准本容器按 E 倾倒；反应会自动开始。' })));
+    // ---- 加药入口：一行提示，不占一整张卡 ----
+    body.appendChild(el('div', 'lab-exp-guide lab-exp-inline-tip', {
+      text: '加药：东墙试剂架取瓶 → 手持对准本容器 E 倾倒（自动开始反应）',
+    }));
 
     // ---- 仪器互联（导气管连接附近容器，气体产物沿连接送过去）----
     body.appendChild(this._renderLinks(item));

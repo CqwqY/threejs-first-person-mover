@@ -27,6 +27,7 @@ export const REAGENTS = [
   R('h3po4', '磷酸', 'H3PO4', 'acid', 'liquid', '#f0f4f8', '无色溶液'),
   R('ch3cooh', '醋酸', 'CH3COOH', 'acid', 'liquid', '#f2f5f8', '无色有刺激性酸味的液体'),
   R('h2s', '氢硫酸', 'H2S', 'acid', 'liquid', '#eef4f4', '无色溶液，有臭鸡蛋气味'),
+  R('h2s_g', '硫化氢气体', 'H2S', 'acid', 'gas', '#eef4f4', '无色有臭鸡蛋气味的有毒气体，密度大于空气', 'g'),
 
   // ===================== 碱 =====================
   R('naoh', '氢氧化钠溶液', 'NaOH', 'base', 'liquid', '#eef7ff', '无色强碱溶液，有滑腻感'),
@@ -34,6 +35,7 @@ export const REAGENTS = [
   R('caoh2', '澄清石灰水', 'Ca(OH)2', 'base', 'liquid', '#f2f7f7', '无色透明溶液（饱和石灰水）'),
   R('baoh2', '氢氧化钡溶液', 'Ba(OH)2', 'base', 'liquid', '#f2f7f7', '无色强碱溶液'),
   R('nh3h2o', '氨水', 'NH3·H2O', 'base', 'liquid', '#eef6f6', '无色有刺激性气味的弱碱溶液'),
+  R('nh3', '氨气', 'NH3', 'base', 'gas', '#eef4f4', '无色有刺激性气味的气体，密度小于空气（倒置集气瓶收集）', 'g'),
   R('mgoh2', '氢氧化镁', 'Mg(OH)2', 'base', 'solid', '#eef2f4', '白色难溶固体'),
   R('cuoh2', '氢氧化铜', 'Cu(OH)2', 'base', 'solid', '#2f86d1', '蓝色絮状沉淀'),
   R('feoh3', '氢氧化铁', 'Fe(OH)3', 'base', 'solid', '#8a4b1f', '红褐色沉淀'),
@@ -116,6 +118,10 @@ export const REAGENTS = [
   R('ag', '银片', 'Ag', 'element', 'solid', '#d9dde2', '银白色金属'),
   R('o2', '氧气', 'O2', 'element', 'gas', '#e6f3ff', '无色无味气体，助燃（铁丝在其中火星四射）', 'g'),
   R('h2', '氢气', 'H2', 'element', 'gas', '#eef6ff', '无色可燃气体，点燃爆鸣', 'g'),
+  R('n2', '氮气', 'N2', 'element', 'gas', '#eef4ff', '无色无味气体，空气主要成分（78.08%）', 'g'),
+  R('cl2', '氯气', 'Cl2', 'element', 'gas', '#a8d538', '黄绿色有刺激性气味的有毒气体，密度大于空气', 'g'),
+  R('f2', '氟气', 'F2', 'element', 'gas', '#e2eda0', '淡黄绿色、极活泼的剧毒气体', 'g'),
+  R('o3', '臭氧', 'O3', 'element', 'gas', '#9ed8f0', '淡蓝色、有鱼腥味的气体', 'g'),
 
   // ===================== 氧化物 =====================
   R('h2o', '水', 'H2O', 'oxide', 'liquid', '#cfe8ff', '无色透明液体', 'l'),
@@ -131,12 +137,17 @@ export const REAGENTS = [
   R('mno2', '二氧化锰', 'MnO2', 'oxide', 'solid', '#202020', '黑色粉末，常用催化剂'),
   R('sio2', '二氧化硅', 'SiO2', 'oxide', 'solid', '#e9eef2', '白色粉末/石英砂'),
   R('p2o5', '五氧化二磷', 'P4O10', 'oxide', 'solid', '#f5f5f0', '白色粉末，强吸水性'),
+  R('co2', '二氧化碳', 'CO2', 'oxide', 'gas', '#eef4f8', '无色无味气体，密度大于空气，能使澄清石灰水变浑浊', 'g'),
+  R('co', '一氧化碳', 'CO', 'oxide', 'gas', '#eef2f6', '无色无味剧毒气体', 'g'),
+  R('so2', '二氧化硫', 'SO2', 'oxide', 'gas', '#eef0dc', '无色有刺激性气味的气体，密度大于空气', 'g'),
+  R('no2', '二氧化氮', 'NO2', 'oxide', 'gas', '#b8421a', '红棕色有刺激性气味的气体，密度大于空气', 'g'),
 
   // ===================== 有机物 =====================
   R('ethanol', '乙醇', 'CH3CH2OH', 'organic', 'liquid', '#eef4f8', '无色有特殊香味的液体（酒精）', 'l'),
   R('methanol', '甲醇', 'CH3OH', 'organic', 'liquid', '#eef4f8', '无色易挥发的剧毒液体', 'l'),
   R('glucose', '葡萄糖', 'C6H12O6', 'organic', 'solid', '#f4f2ea', '白色晶体，易溶于水'),
   R('sucrose', '蔗糖', 'C12H22O11', 'organic', 'solid', '#f6f3ea', '白色晶体，易溶于水'),
+  R('ch4', '甲烷', 'CH4', 'organic', 'gas', '#eef4f4', '无色无味可燃气体（天然气主要成分），密度小于空气', 'g'),
   R('ccl4', '四氯化碳', 'CCl4', 'organic', 'liquid', '#eef2f4', '无色不溶于水的液体', 'l'),
   R('benzene', '苯', 'C6H6', 'organic', 'liquid', '#eef2f6', '无色有特殊气味的液体，有毒', 'l'),
 ];

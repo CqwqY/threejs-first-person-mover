@@ -2492,8 +2492,8 @@ export class Game {
           help.className = 'kui-classroom-help';
           help.textContent = this._mapId === 'lab'
             ? (this._coarsePointer
-              ? '左摇杆 移动 / 右半屏 转视角 · 东墙试剂架取瓶，对准容器点「使用」倾倒，点「放桌上」放下；集气瓶点「倒置」收轻气体；右上「空气」「暂停反应」'
-              : 'WASD 移动 / 鼠标 转视角 · 试剂架取瓶 / 手输化学式 / 对准容器 E 倾倒 / F 放桌上 / Q 取仪器 / T 专注 / 集气瓶 E 倒置 / P 暂停反应 / 右上「空气」查环境成分')
+              ? '左摇杆 移动 / 右半屏 转视角 · 东墙试剂架取瓶，对准容器点「使用」倾倒，点「放桌上」放下；点「倒置」收轻气体，对准铁架台点「倾斜」调角度；右上「空气」「暂停反应」'
+              : 'WASD 移动 / 鼠标 转视角 · 试剂架取瓶 / 手输化学式 / 对准容器 E 倾倒 / F 放桌上 / Q 取仪器 / T 专注 / G 倒置或倾斜铁架台 / P 暂停反应 / 右上「空气」查环境成分')
             : (this._coarsePointer
               ? '左摇杆 移动 / 右半屏 转视角 / 跳跃键 跳 · 底部物品栏横滑选仪器'
               : 'WASD 移动 / 空格 跳跃 / 鼠标 转视角 / Esc 释放鼠标 · 底部物品栏选仪器（滚轮可滚）');
@@ -2637,11 +2637,11 @@ export class Game {
     });
     await this._lab.build();
     const spawn = this._lab.getSpawnPoint();
-    // 实验室仪器尺寸接近真实（试管 15cm、烧杯 7cm），1.7m 学生显得过大 →
-    // 学生缩到 0.46，同时相机眼位抬到桌面之上 0.12m、FOV 收窄到 55°（仪器在画面中放大约 1.4 倍）。
-    // 眼位抬升只改相机、不改物理碰撞高度，离开时全部恢复。
-    const LAB_STUDENT_SCALE = 0.46;
-    const LAB_EYE_Y = 1.02;
+    // 实验室整体放大 LAB_WORLD_SCALE（房间/桌面/仪器/试剂瓶统一 ×1.8），
+    // 学生保持小体型 0.42（身高约 0.71m），眼位抬到放大桌面（1.62m）之上 0.10m。
+    // 相对比例：学生只有实验桌高的 44%，仪器在画面里明显放大；眼位抬升只改相机，离场全部恢复。
+    const LAB_STUDENT_SCALE = 0.42;
+    const LAB_EYE_Y = 1.72;
     setStudentSceneScale(LAB_STUDENT_SCALE);
     if (this.localPlayer && this.localPlayer.physics) {
       this.localPlayer.physics.sizeScale = LAB_STUDENT_SCALE;

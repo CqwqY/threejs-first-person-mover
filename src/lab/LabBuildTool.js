@@ -529,8 +529,10 @@ export class LabBuildTool {
     // 隔开旧位置半径 0.0001 的 instrument 命中：最多 16 个面
     const hits = this._ray.intersectObjects(tops, false);
     if (!hits.length) return null;
+    // raycast 命中的是玩家世界坐标，resolvePlacement / placeItem 用的是实验室局部坐标
     const p = hits[0].point;
-    return { x: p.x, z: p.z, rawY: p.y };
+    const S = this.lab.scale || 1;
+    return { x: p.x / S, z: p.z / S, rawY: p.y / S };
   }
 
   _collectSurfacesByName() {
@@ -615,6 +617,8 @@ export class LabBuildTool {
       rotY: item.rotY || 0,
       contents: Array.isArray(item.contents) ? item.contents.map((c) => ({ ...c })) : [],
       phenomena: Array.isArray(item.phenomena) ? item.phenomena.slice() : [],
+      inverted: !!item.inverted,
+      tiltDeg: item.tiltDeg || 0,
       origin: { x: item.x, z: item.z, rotY: item.rotY || 0 },
     };
     let ok = false;
@@ -648,6 +652,7 @@ export class LabBuildTool {
         item.phenomena = mv.phenomena.slice();
         if (mv.contents.length) this.lab._syncContents(item); // 恢复沉淀/气体外观
       }
+      this._restorePose(item, mv);
       this._moving = null;
       this._syncBarActive();
       if (!this._coarse) this._setHint(this._hintDefault());
@@ -671,6 +676,7 @@ export class LabBuildTool {
           item.phenomena = mv.phenomena.slice();
           if (mv.contents.length) this.lab._syncContents(item);
         }
+        this._restorePose(item, mv);
       }
     } catch (e) {
       console.warn('[LabBuildTool] 取消移动回位失败:', e && e.message ? e.message : e);
@@ -679,6 +685,13 @@ export class LabBuildTool {
     this._syncBarActive();
     if (!this._coarse) this._setHint(this._hintDefault());
     if (tell) this.onNotify('已取消移动，仪器回到原位');
+  }
+
+  /** 恢复倒置 / 倾斜姿态（移动仪器时随内容物一起保留） */
+  _restorePose(item, mv) {
+    if (!item || !this.lab) return;
+    if (mv.inverted && typeof this.lab.setInverted === 'function') this.lab.setInverted(item, true);
+    if (mv.tiltDeg && typeof this.lab.setTilt === 'function') this.lab.setTilt(item, mv.tiltDeg);
   }
 
   /** 旋转预览（度）；tell=true 时弹个提示（触屏按按钮给反馈） */

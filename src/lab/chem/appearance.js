@@ -15,8 +15,8 @@ const TABLE = {
   H2: ['氢气', 'g', '#eef4ff', null, '无色无味气体，密度最小'],
   O2: ['氧气', 'g', '#e6f2ff', null, '无色无味气体，助燃'],
   N2: ['氮气', 'g', '#eaf0fa', null, '无色无味气体，化学性质稳定'],
-  Cl2: ['氯气', 'g', '#c9e26a', null, '黄绿色、有刺激性气味的有毒气体'],
-  F2: ['氟气', 'g', '#eef3c4', null, '淡黄绿色、极活泼的剧毒气体'],
+  Cl2: ['氯气', 'g', '#a8d538', null, '黄绿色、有刺激性气味的有毒气体'],
+  F2: ['氟气', 'g', '#e2eda0', null, '淡黄绿色、极活泼的剧毒气体'],
   Br2: ['溴', 'l', '#8c2f1c', null, '深红棕色发烟液体，易挥发'],
   I2: ['碘', 's', '#3a2a4f', false, '紫黑色有金属光泽的固体，受热升华成紫色蒸气'],
   S: ['硫', 's', '#e8d44d', false, '淡黄色脆性固体'],
@@ -51,8 +51,9 @@ const TABLE = {
   SO2: ['二氧化硫', 'g', '#eef0dc', null, '无色有刺激性气味的气体'],
   SO3: ['三氧化硫', 'l', '#f0f0ea', null, '无色易挥发的液体/针状晶体，遇水放热生成硫酸'],
   NO: ['一氧化氮', 'g', '#eef2f6', null, '无色气体，遇空气变红棕色'],
-  NO2: ['二氧化氮', 'g', '#b5582a', null, '红棕色有刺激性气味的气体'],
+  NO2: ['二氧化氮', 'g', '#b8421a', null, '红棕色有刺激性气味的气体'],
   N2O: ['一氧化二氮', 'g', '#eef2f6', null, '无色气体（笑气）'],
+  O3: ['臭氧', 'g', '#9ed8f0', null, '淡蓝色、有鱼腥味的气体'],
   CuO: ['氧化铜', 's', '#1e1e22', false, '黑色粉末'],
   Cu2O: ['氧化亚铜', 's', '#a33a2a', false, '砖红色固体'],
   Fe2O3: ['氧化铁', 's', '#8e3b1e', false, '红棕色粉末（铁锈主要成分）'],
@@ -206,8 +207,8 @@ const ANION_HINTS = [
 ];
 
 const GAS_FORMULAS = new Set([
-  'H2', 'O2', 'N2', 'Cl2', 'F2', 'He', 'Ne', 'Ar', 'CO', 'CO2', 'SO2', 'NO', 'NO2', 'N2O',
-  'H2S', 'NH3', 'CH4', 'C2H6', 'C2H4', 'C2H2', 'HCHO',
+  'H2', 'O2', 'N2', 'Cl2', 'F2', 'He', 'Ne', 'Ar', 'CO', 'CO2', 'SO2', 'NO', 'NO2', 'N2O', 'O3',
+  'H2S', 'NH3', 'CH4', 'C2H6', 'C2H4', 'C2H2', 'HCHO', 'HCl',
 ]);
 const LIQUID_FORMULAS = new Set(['H2O', 'Br2', 'Hg', 'SO3', 'SO3', 'CH3CH2OH', 'C2H5OH', 'CH3OH', 'C6H6', 'CCl4', 'CHCl3', 'CH3CHO', 'CH3COOC2H5', 'C8H18', 'CH3COOH']);
 const INSOLUBLE_HINTS = [
@@ -296,4 +297,40 @@ export function hasAppearance(formula) {
   return !!(lookup(String(formula || '').trim()));
 }
 
-export default { describeAppearance, hasAppearance };
+// 室温常压下的「有色气体」。不在表里的气体一律按无色处理（视觉上只有极淡的折射雾，
+// 不能把 O2/H2/CO2/NH3 画成蓝白雾，否则和真实观察相反）。
+// 颜色取真实气相外观：Cl2 黄绿、NO2 红棕、F2 淡黄绿、Br2/I2 蒸气、O3 淡蓝。
+export const COLORED_GASES = Object.freeze({
+  F2:  Object.freeze({ color: '#e2eda0', label: '淡黄绿色', note: '淡黄绿色、极活泼的剧毒气体' }),
+  Cl2: Object.freeze({ color: '#a8d538', label: '黄绿色', note: '黄绿色、有刺激性气味的有毒气体' }),
+  NO2: Object.freeze({ color: '#b8421a', label: '红棕色', note: '红棕色有刺激性气味的气体' }),
+  Br2: Object.freeze({ color: '#8f2d18', label: '红棕色', note: '红棕色蒸气（液溴挥发）' }),
+  I2:  Object.freeze({ color: '#7d3fa8', label: '紫色', note: '紫色蒸气（碘受热升华）' }),
+  O3:  Object.freeze({ color: '#9ed8f0', label: '淡蓝色', note: '淡蓝色、有鱼腥味的气体' }),
+});
+
+/** 某化学式是否为有色气体 */
+export function isColoredGas(formula) {
+  return Object.prototype.hasOwnProperty.call(COLORED_GASES, String(formula || '').trim());
+}
+
+/**
+ * 气体外观：无色气体 opacity 极低、有色气体按真实颜色明显可见。
+ * @returns {{ formula:string, name:string, colored:boolean, color:string, label:string, opacity:number, note:string }}
+ */
+export function gasAppearance(formula) {
+  const f = String(formula == null ? '' : formula).trim();
+  const app = describeAppearance(f);
+  const c = Object.prototype.hasOwnProperty.call(COLORED_GASES, f) ? COLORED_GASES[f] : null;
+  return {
+    formula: f,
+    name: app.name || f,
+    colored: !!c,
+    color: c ? c.color : '#eef4ff',
+    label: c ? c.label : '无色',
+    opacity: c ? 0.45 : 0.05,
+    note: c ? c.note : (app.note || '无色气体'),
+  };
+}
+
+export default { describeAppearance, hasAppearance, COLORED_GASES, isColoredGas, gasAppearance };
