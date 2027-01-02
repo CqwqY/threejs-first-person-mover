@@ -54,7 +54,7 @@ const INFO = {
   condenser: '直形冷凝管：蒸馏时通冷水冷凝蒸气，夹在铁架台上',
   delivery_tube: '导气管：手持对准带孔胶塞按 F 捅进塞孔；橡胶软管套住两根导气管后，气体按真实压差/浮力自行流动',
   rubber_hose: '橡胶软管：手持对准导气管自由端按 F 套住，另一端再套第二根导气管，连接两件仪器构成物理气路',
-  thermometer: '温度计：测量反应或蒸馏时的温度，夹在铁架台上',
+  thermometer: '温度计：竖直放置，玻璃泡浸入液体（放进烧杯/锥形瓶/试管，或夹在铁架台上）；按 V / 点「查看」读当前示数（℃ / K）',
   dropper: '胶头滴管：逐滴加入液体试剂',
   gas_jar: '集气瓶：瓶口向上收集比空气重的气体（向上排空气法）；按 G 调倾角到 180° 倒置后瓶口向下，收集比空气轻的气体（向下排空气法）；Shift+G 调朝向',
   water_trough: '水槽：排水法收集气体时盛水用',
@@ -275,6 +275,18 @@ export class LabInteract {
         this.onToast('「' + label + '」：在「化学」面板输入反应式，做配平与可行性分析');
       }
       return;
+    }
+    if (item.name === 'thermometer') {
+      // 查看 = 读示数：液柱高度与顶部读数标签同源，这里同时报出换算成 K 的值与测量对象
+      const r = this.lab && typeof this.lab.readThermometer === 'function' ? this.lab.readThermometer(item) : null;
+      if (r) {
+        const txt = '温度计示数 ' + r.celsius.toFixed(1) + ' ℃（' + r.kelvin.toFixed(1) + ' K）· ' + r.source;
+        this.onToast(txt);
+        if (this.lab._floatText && typeof this.lab._floatText.flash === 'function') {
+          this.lab._floatText.flash(item, r.celsius.toFixed(1) + ' ℃', '温度计示数', this.lab);
+        }
+        return;
+      }
     }
     this.onToast(INFO[item.name] || (label + '：暂无说明'));
   }

@@ -27,7 +27,14 @@ const PREVIEW_SHIFT = 0x7bd88f; // 自动让位后：绿
 const PREVIEW_BAD = 0xe05252; // 放不下：红
 const PREVIEW_OPACITY = 0.42;
 const SURFACE_NAMES = new Set(['lab-island-top', 'lab-table-top']);
-const CATS = [['glassware', '玻璃仪器'], ['equipment', '设备器具'], ['circuit', '电学元件']];
+// 底部物品栏一级分类：玻璃仪器 / 设备器具 / 气体器材（胶塞·导气管·气囊·活塞阀·软管）/ 点火用品（火柴盒·火柴）/ 电学元件
+const CATS = [
+  ['glassware', '玻璃仪器', '玻璃'],
+  ['equipment', '设备器具', '设备'],
+  ['gas', '气体器材', '气体'],
+  ['heat', '点火用品', '点火'],
+  ['circuit', '电学元件', '电学'],
+];
 const LABELS = new Map(LAB_ITEMS.map((i) => [i.name, i.label]));
 
 /** 注入样式（只注入一次）。桌面紧凑底栏；触屏 = 横屏贴底 / 竖屏让开摇杆。 */
@@ -67,7 +74,12 @@ function injectCss() {
 .lab-act-btn:active{transform:translateY(1px)}
 .lab-act-btn.is-primary{background:#1f6f66;border-color:#4fd1c5;color:#fff}
 .lab-act-btn.is-danger{background:#5a2b2b;border-color:#c0392b;color:#ffd9d4}
-.lab-pal-hint{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 46px);transform:translateX(-50%);
+/* 分类行：桌面端居中贴在物品栏正上方（键鼠点分类切页），触屏走右对齐（见下） */
+.lab-hot-cats{position:fixed;left:50%;transform:translateX(-50%);
+  bottom:calc(env(safe-area-inset-bottom,0px) + 52px);display:flex;gap:4px;z-index:9000;
+  max-width:94vw;box-sizing:border-box}
+.lab-hot-cats .lab-hot-cat{flex:0 1 auto;min-width:62px;height:28px;padding:0 10px;font-size:12px;text-align:center}
+.lab-pal-hint{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 88px);transform:translateX(-50%);
   font:11.5px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:#a6acb8;
   background:rgba(20,23,29,.78);padding:3px 9px;border-radius:6px;z-index:9000;
   pointer-events:none;white-space:nowrap;max-width:94vw;overflow:hidden;text-overflow:ellipsis}
@@ -78,10 +90,10 @@ function injectCss() {
 .lab-hotbar.is-touch{left:auto;right:max(8px,env(safe-area-inset-right,0px));transform:none;
   bottom:calc(env(safe-area-inset-bottom,0px) + 8px);max-width:min(58vw,460px);padding:4px;gap:4px}
 .lab-hotbar.is-touch .lab-hot-btn{height:40px;padding:0 13px;font-size:13.5px}
-.lab-hot-cats{position:fixed;right:max(8px,env(safe-area-inset-right,0px));
-  bottom:calc(env(safe-area-inset-bottom,0px) + 56px);display:flex;gap:4px;z-index:9000;
-  width:min(58vw,460px);box-sizing:border-box}
-.lab-hot-cats .lab-hot-cat{height:32px;padding:0 12px;font-size:13px;flex:1 1 0;text-align:center}
+.lab-hot-cats.is-touch{left:auto;right:max(8px,env(safe-area-inset-right,0px));transform:none;
+  bottom:calc(env(safe-area-inset-bottom,0px) + 56px);gap:4px;
+  width:min(58vw,460px);max-width:none}
+.lab-hot-cats.is-touch .lab-hot-cat{flex:1 1 0;min-width:0;height:32px;padding:0 8px;font-size:13px}
 .lab-hot-actions.is-touch{left:auto;right:max(8px,env(safe-area-inset-right,0px));transform:none;
   bottom:calc(env(safe-area-inset-bottom,0px) + 96px);gap:6px}
 .lab-hot-actions.is-touch .lab-act-btn{min-width:58px;height:38px;padding:0 12px;font-size:13.5px}
@@ -89,7 +101,7 @@ function injectCss() {
   bottom:calc(env(safe-area-inset-bottom,0px) + 142px);max-width:min(58vw,460px);font-size:12.5px}
 @media (orientation: portrait) {
   .lab-hotbar.is-touch{right:max(8px,env(safe-area-inset-right,0px));bottom:calc(env(safe-area-inset-bottom,0px) + 126px);max-width:92vw}
-  .lab-hot-cats{right:max(8px,env(safe-area-inset-right,0px));bottom:calc(env(safe-area-inset-bottom,0px) + 174px);width:calc(92vw - max(8px,env(safe-area-inset-right,0px)))}
+  .lab-hot-cats.is-touch{right:max(8px,env(safe-area-inset-right,0px));bottom:calc(env(safe-area-inset-bottom,0px) + 174px);width:calc(92vw - max(8px,env(safe-area-inset-right,0px)))}
   .lab-hot-actions.is-touch{right:max(8px,env(safe-area-inset-right,0px));bottom:calc(env(safe-area-inset-bottom,0px) + 214px)}
   .lab-pal-hint.is-touch{right:max(8px,env(safe-area-inset-right,0px));bottom:calc(env(safe-area-inset-bottom,0px) + 260px)}
 }
@@ -232,18 +244,20 @@ export class LabBuildTool {
     // 当前选中项不在清单里时退到第一项，避免「选了不存在的仪器放不出来」
     if (!items.some((i) => i.name === this._selected)) this._selected = items[0] ? items[0].name : null;
 
-    // 触屏：分类筛选独立成一行（玻璃 / 设备 / 电学），固定不随物品横滑消失；
-    // 物品行单独横滑，拇指切换分类与选仪器互不打架。
-    if (this._coarse) {
+    // 分类筛选行（双端都有）：玻璃 / 设备 / 气体 / 加热 / 电学，一次只显示一类，
+    // 物品行只摆这一类的按钮；桌面端居中贴在物品栏正上方，触屏端右对齐（拇指可达）。
+    {
       const cats = document.createElement('div');
-      cats.className = 'lab-hot-cats';
+      cats.className = 'lab-hot-cats' + (this._coarse ? ' is-touch' : '');
       cats.setAttribute('role', 'tablist');
-      for (const [cat, title] of CATS) {
+      cats.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      for (const [cat, title, short] of CATS) {
         const cb = document.createElement('button');
         cb.type = 'button';
         cb.className = 'lab-hot-cat' + (cat === this._catFilter ? ' is-active' : '');
-        cb.textContent = title.replace('仪器', '').replace('器具', '').replace('元件', '');
+        cb.textContent = short || title;
         cb.title = title;
+        cb.dataset.labCatBtn = cat;
         cb.addEventListener('click', (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
@@ -302,7 +316,7 @@ export class LabBuildTool {
 
     document.body.appendChild(bar);
     this._bar = bar;
-    if (this._coarse) this._applyCatFilter();
+    this._applyCatFilter();
 
     // 触屏动作按钮：专注 / 旋转 / 移动 / 拆除 / 放置（手机没有 R、右键与鼠标点击落点）
     if (this._coarse) {
@@ -339,9 +353,9 @@ export class LabBuildTool {
     this._catBtns.clear();
   }
 
-  /** 触屏只显示当前分类的仪器按钮（其余隐藏，避免 36 个按钮挤成一条） */
+  /** 只显示当前分类的仪器按钮（双端共用：其余隐藏，避免几十个按钮挤成一条；分隔条也按类显示） */
   _applyCatFilter() {
-    if (!this._coarse || !this._bar) return;
+    if (!this._bar) return;
     for (const [cat, btn] of this._catBtns) btn.classList.toggle('is-active', cat === this._catFilter);
     for (const [name, btn] of this._barBtns) {
       btn.style.display = btn.dataset.labCat === this._catFilter ? '' : 'none';
@@ -433,6 +447,7 @@ export class LabBuildTool {
       color: PREVIEW_OK, transparent: true, opacity: PREVIEW_OPACITY, depthWrite: false,
     });
     item.traverse((o) => {
+      if (o.isSprite) { o.visible = false; return; } // 读数标签（如温度计示数）不在预览里显示
       if (!o.isMesh) return;
       o.raycast = () => {}; // 预览不参与射线（否则射线永远打中自己，表现为「放不下去」）
       o.material = this._previewMat;
@@ -768,8 +783,31 @@ export class LabBuildTool {
     const pv = this._ensurePreview(name);
     if (!pv) return;
     pv.visible = true;
-    pv.position.set(res.x, res.y, res.z);
-    pv.rotation.y = this._rotY * Math.PI / 180;
+    // 预览与落位姿态一致：导气管将捅进带孔胶塞时先立起来；软管将套住出气端时先把管口对准出气方向
+    let pvYaw = this._rotY * Math.PI / 180;
+    let pvRoll = 0;
+    let px = res.x, py = res.y, pz = res.z;
+    if (res.snapped && res.host) {
+      if (name === 'delivery_tube' && res.role === 'through_stopper') {
+        pvRoll = Math.PI / 2;
+      } else if (name === 'rubber_hose' && res.role === 'hose' && typeof this.lab.portsOf === 'function') {
+        const out = this.lab.portsOf(res.host).find((p) => p.type === 'tubeOut');
+        const d = out && out.dir ? out.dir.clone() : null;
+        if (d && Math.abs(d.y) < 0.9) {
+          d.y = 0;
+          if (d.lengthSq() > 1e-6) {
+            d.normalize();
+            pvYaw = Math.atan2(-d.z, d.x);
+            // 软管预览原点 = 挂点(出气口) − 旋转后的 A 端锚点（模型局部 -0.098, 0.028, 0）
+            px = res.x + 0.098 * Math.cos(pvYaw);
+            py = res.y - 0.028;
+            pz = res.z - 0.098 * Math.sin(pvYaw);
+          }
+        }
+      }
+    }
+    pv.position.set(px, py, pz);
+    pv.rotation.set(0, pvYaw, pvRoll, 'YXZ');
     this._tintPreview(!res.valid ? PREVIEW_BAD : (res.snapped ? PREVIEW_OK : (res.moved ? PREVIEW_SHIFT : PREVIEW_OK)));
     if (!this._coarse) {
       let extra = '';

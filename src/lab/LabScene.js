@@ -182,6 +182,48 @@ export const CONTAINERS = new Set([
   'gas_bag', 'burette', 'pipette',
 ]);
 
+// 温度计几何常量（米，实验室局部单位）：总高≈0.255，底部玻璃泡接地；液柱顶端与刻度板 0~100℃ 一一对应
+const THERMO_GEO = Object.freeze({
+  bulbR: 0.0062, bulbY: 0.008,
+  stemR: 0.0040, stemH: 0.236, yBase: 0.013,
+  colR: 0.0019, colBaseY: 0.013, colMin: 0.004,
+  y0c: 0.030, span: 0.203, plateW: 0.026,
+});
+// 温度计刻度背板贴图：0~100℃ 刻度线（每 1℃ 短线 / 5℃ 中线 / 10℃ 长线带数字），底部 0℃ 顶部 100℃
+function makeThermoScaleTexture() {
+  const W = 110, H = 864;
+  const cv = document.createElement('canvas');
+  cv.width = W; cv.height = H;
+  const c = cv.getContext('2d');
+  c.fillStyle = '#f7f3e8'; c.fillRect(0, 0, W, H);
+  c.strokeStyle = '#cfc7b2'; c.lineWidth = 2; c.strokeRect(1, 1, W - 2, H - 2);
+  c.fillStyle = '#2a2f36'; c.strokeStyle = '#2a2f36';
+  c.textBaseline = 'middle';
+  const xr = W - 6;
+  for (let t = 0; t <= 100; t++) {
+    const y = H - 4 - (t / 100) * (H - 8);
+    if (t % 10 === 0) {
+      c.lineWidth = 2.4;
+      c.beginPath(); c.moveTo(xr, y); c.lineTo(xr - 32, y); c.stroke();
+      c.font = 'bold 25px system-ui, sans-serif';
+      c.textAlign = 'right';
+      c.fillText(String(t), xr - 38, y + 1);
+    } else if (t % 5 === 0) {
+      c.lineWidth = 1.8;
+      c.beginPath(); c.moveTo(xr, y); c.lineTo(xr - 22, y); c.stroke();
+    } else {
+      c.lineWidth = 1;
+      c.beginPath(); c.moveTo(xr, y); c.lineTo(xr - 12, y); c.stroke();
+    }
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 2;
+  return tex;
+}
+// 程序化模型强制优先于 glb 同名节点的清单（温度计 glb 是横躺的，改用直立程序化模型）
+const PROC_FORCE = new Set(['thermometer']);
+
 // 程序化仪器模型（没有 glb 节点）：每个函数现建几何/材质，原点在底部中心，单位米。
 // removeItem 时对有 proc 标记的仪器走 _disposeTree 释放（glb 克隆体共享原型资源，不能 dispose）。
 const PROC_ITEMS = {
@@ -307,6 +349,61 @@ const PROC_ITEMS = {
     }
     g.userData.hosePortA = new THREE.Vector3(-0.098, 0.028, 0);
     g.userData.hosePortB = new THREE.Vector3(0.098, 0.028, 0);
+    return g;
+  },
+  // 温度计：0~100℃ 实验室玻璃温度计，竖直立放（底部玻璃泡 + 红色液柱 + 刻度板 + 顶部读数标签）。
+  // glb 里那根是横躺的（长轴沿 X），既立不起来也没有示数，所以整根改程序化直立建模（PROC_FORCE 强制优先）。
+  // 刻度板正面朝局部 +Z；userData.thermo 里的动态部件（液柱 / 读数标签）由 _updateThermometers 驱动。
+  thermometer() {
+    const g = new THREE.Group();
+    const L = THERMO_GEO;
+    const glass = new THREE.MeshStandardMaterial({
+      color: 0xdfeef5, roughness: 0.06, metalness: 0.04, transparent: true, opacity: 0.34, depthWrite: false,
+    });
+    const red = new THREE.MeshStandardMaterial({
+      color: 0xd3242a, roughness: 0.32, metalness: 0.04, emissive: 0x3a070b, emissiveIntensity: 0.55,
+    });
+    const plateMat = std(0xf6f2e6, { roughness: 0.82 });
+    // 玻璃泡（外玻璃 + 内感温红液）+ 玻璃套管 + 顶部圆头
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(L.bulbR + 0.0018, 16, 12), glass);
+    bulb.position.y = L.bulbY; bulb.renderOrder = 11;
+    const innerBulb = new THREE.Mesh(new THREE.SphereGeometry(L.bulbR, 14, 10), red);
+    innerBulb.position.y = L.bulbY;
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(L.stemR, L.stemR, L.stemH, 14, 1, true), glass);
+    stem.position.y = L.yBase + L.stemH / 2; stem.renderOrder = 11;
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(L.stemR, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), glass);
+    cap.position.y = L.yBase + L.stemH; cap.renderOrder = 11;
+    g.add(bulb, innerBulb, stem, cap);
+    // 红色液柱：单位高几何底部对齐原点，靠 scale.y 升降（不重建几何）
+    const colGeo = new THREE.CylinderGeometry(L.colR, L.colR, 1, 8, 1);
+    colGeo.translate(0, 0.5, 0);
+    const column = new THREE.Mesh(colGeo, red);
+    column.position.y = L.colBaseY;
+    column.scale.y = L.colMin;
+    g.add(column);
+    // 刻度背板：贴在玻璃管后方，正面（+Z 面）贴 canvas 刻度贴图
+    const scaleTex = makeThermoScaleTexture();
+    const faceMat = new THREE.MeshStandardMaterial({ map: scaleTex, roughness: 0.78, metalness: 0 });
+    const plateGeo = new THREE.BoxGeometry(L.plateW, L.span, 0.0012);
+    const plate = new THREE.Mesh(plateGeo, [plateMat, plateMat, plateMat, plateMat, faceMat, plateMat]);
+    plate.position.set(0, L.y0c + L.span / 2, -L.stemR - 0.0012);
+    plate.castShadow = false; plate.receiveShadow = true;
+    g.add(plate);
+    // 读数标签（Sprite 始终面向相机，凑近/远都看得清）：显示当前示数 ℃
+    const readCanvas = document.createElement('canvas');
+    readCanvas.width = 220; readCanvas.height = 84;
+    const readCtx = readCanvas.getContext('2d');
+    const readTex = new THREE.CanvasTexture(readCanvas);
+    readTex.colorSpace = THREE.SRGBColorSpace;
+    const readMat = new THREE.SpriteMaterial({ map: readTex, transparent: true, depthTest: false, depthWrite: false });
+    const readSprite = new THREE.Sprite(readMat);
+    readSprite.scale.set(0.094, 0.036, 1);
+    readSprite.position.set(0, L.yBase + L.stemH + 0.026, 0);
+    readSprite.renderOrder = 60;
+    g.add(readSprite);
+    g.userData.thermo = {
+      column, readCanvas, readCtx, readTex, readSprite, scaleTex, lastC: null,
+    };
     return g;
   },
   // 火柴盒：纸盒 + 侧面红磷摩擦条 + 露出的一根火柴
@@ -535,7 +632,7 @@ const ASSEMBLY = {
   pipette: [{ role: 'clamp', hosts: ['iron_stand'] }],
   thermometer: [
     { role: 'clamp', hosts: ['iron_stand'] },
-    { role: 'inside', hosts: ['beaker_250', 'beaker_500', 'beaker_100', 'flask_conical'] },
+    { role: 'inside', hosts: ['beaker_250', 'beaker_500', 'beaker_100', 'flask_conical', 'flask_round', 'test_tube'] },
   ],
   dropper: [
     { role: 'clamp', hosts: ['iron_stand'] },
@@ -578,7 +675,7 @@ const ASSEMBLY = {
 };
 // 铁架台夹持件高度 ≈ 模型高度（局部米）；夹点位于件高 60%~72% 处，保证夹住而非悬空
 const CLAMP_ITEM_HEIGHT = Object.freeze({
-  test_tube: 0.15, thermometer: 0.15, dropper: 0.14, funnel_glass: 0.10,
+  test_tube: 0.15, thermometer: 0.253, dropper: 0.14, funnel_glass: 0.10,
   flask_round: 0.16, condenser: 0.22, separatory_funnel: 0.18,
   combustion_spoon: 0.16, platinum_wire: 0.15, iron_clamp: 0.05,
   test_tube_holder: 0.02, delivery_tube: 0.10, burette: 0.33, pipette: 0.21, gas_bag: 0.18,
@@ -1279,7 +1376,7 @@ export class LabScene {
     const proto = bucket && bucket[name];
     const g = new THREE.Group();
     g.name = 'lab-item-' + name;
-    const proc = !proto && PROC_ITEMS[name];
+    const proc = (!proto || PROC_FORCE.has(name)) && PROC_ITEMS[name];
     if (proc) {
       try {
         const sub = proc();
@@ -1486,6 +1583,8 @@ export class LabScene {
     if (isCircuitItem(name)) this._refreshCircuit();
     this._syncValveVisual(item);
     this._syncBagVisual(item);
+    // 温度计落地即显示当前示数（室温起步；插进热容器后由 _updateThermometers 逐步趋近）
+    if (name === 'thermometer') this._syncThermometerVisual(item, item.temperatureK);
     return item;
   }
 
@@ -1938,7 +2037,14 @@ export class LabScene {
       return { x: hp.x + off.x, y: hp.y + off.y, z: hp.z + off.z, role };
     }
     if (role === 'through_stopper') {
-      // 导气管长端捅进带孔胶塞的孔，并伸入容器内部（孔在塞顶中心，管从塞顶向上伸出）
+      // 导气管长端捅进带孔胶塞的孔，并伸入容器内部。
+      // 导管模型是 L 形弯管：挂接时绕 Z 转 +90°（见 _attachTo 的 _mountRoll），
+      // 长端变成竖直朝下、杆轴在局部 x=-0.005、末端在局部 y=-0.070；短端（出气臂）水平留在塞顶上方。
+      // 挂点 = 塞孔中心 + 局部 (0.005, 0.020)：杆轴对准孔心，管口伸到塞顶下方 5cm（容器内）。
+      if (name === 'delivery_tube') {
+        const off = new THREE.Vector3(0.005, 0.020, 0).applyQuaternion(qh);
+        return { x: hp.x + off.x, y: hp.y + off.y, z: hp.z + off.z, role };
+      }
       const off = new THREE.Vector3(0, (hb.max.y - hp.y) - 0.004, 0).applyQuaternion(qh);
       return { x: hp.x + off.x, y: hp.y + off.y, z: hp.z + off.z, role };
     }
@@ -1949,6 +2055,11 @@ export class LabScene {
       const hostBox = this._itemBox(host.object);
       const chb = hostBox ? hostBox : null;
       const tip = p ? p.pos : new THREE.Vector3((chb.min.x + chb.max.x) * 0.5, chb.max.y, (chb.min.z + chb.max.z) * 0.5);
+      if (role === 'hose_end' && name === 'delivery_tube') {
+        // 第二根导气管接软管末端：也竖直立起（长端朝下），出气臂端头正好套住软管口（局部偏移 = 反向短端）
+        const off = new THREE.Vector3(0.068, -0.025, 0).applyQuaternion(qh);
+        return { x: tip.x + off.x, y: tip.y + off.y, z: tip.z + off.z, role };
+      }
       const ud = (child && child.object && child.object.userData) || {};
       const anchor = role === 'hose' ? ud.hosePortA : null;
       if (anchor && child) {
@@ -1958,7 +2069,11 @@ export class LabScene {
       }
       return { x: tip.x, y: tip.y, z: tip.z, role };
     }
-    if (role === 'inside') local.set(0, (hb.min.y - hp.y) + (hb.max.y - hb.min.y) * 0.35, 0).applyQuaternion(qh);
+    // 插进容器：一般器具（滴管尖、试管底）插到 35% 高度；温度计玻璃泡要浸到液面下，落到 10% 高度贴底
+    if (role === 'inside') {
+      const frac = name === 'thermometer' ? 0.10 : 0.35;
+      local.set(0, (hb.min.y - hp.y) + (hb.max.y - hb.min.y) * frac, 0).applyQuaternion(qh);
+    }
     else if (role === 'onTop') local.set(0, hb.max.y - hp.y, 0).applyQuaternion(qh);
     else local.set(0, hb.min.y - hp.y, 0).applyQuaternion(qh); // under
     return { x: hp.x + local.x, y: hp.y + local.y, z: hp.z + local.z, role };
@@ -1966,8 +2081,40 @@ export class LabScene {
 
   /** 把 child 吸附到 host 上，host 上原有的子件一起跟着平移（保留 child 自身姿态） */
   _attachTo(host, child, role) {
+    // 装配姿态修正（只对特定器件）：
+    // 1) 导气管捅进带孔胶塞：模型是 L 形弯管，绕 Z 转 +90° 后长端才竖直朝下捅进瓶里，短端水平朝外当出气臂。
+    // 2) 橡胶软管套住导气管出气端：软管轴要顺着出气臂方向（不能横着杵回去），先定朝向再算锚点。
+    child._mountRoll = 0;
+    child._keepBase = false;
+    if (role === 'through_stopper' && child.name === 'delivery_tube') {
+      child._mountRoll = Math.PI / 2;
+      child._keepBase = true;
+    } else if (role === 'hose' && child.name === 'rubber_hose') {
+      const out = this.portsOf(host).find((p) => p.type === 'tubeOut')
+        || this.portsOf(host).find((p) => p.type === 'deviceIn') || null;
+      // 软管局部 +X 轴经 yaw 旋转后为 (cos yaw, 0, -sin yaw)：令它对齐出气口朝外的水平方向
+      const d = out && out.dir ? out.dir.clone() : new THREE.Vector3(1, 0, 0);
+      if (Math.abs(d.y) > 0.9) d.set(1, 0, 0); // 竖直方向的端口：软管水平摆开
+      d.y = 0;
+      if (d.lengthSq() < 1e-6) d.set(1, 0, 0);
+      d.normalize();
+      const yaw = Math.atan2(-d.z, d.x);
+      if (!child.pose) child.pose = { pitch: 0, yaw: 0 };
+      child.pose.pitch = 0;
+      child.pose.yaw = ((yaw / DEG) % 360 + 360) % 360;
+      child.object.quaternion.setFromEuler(new THREE.Euler(0, yaw, 0));
+      child.object.updateMatrixWorld(true);
+      child._keepBase = true;
+    } else if (role === 'hose_end' && child.name === 'delivery_tube') {
+      // 第二根导气管也竖直（长端朝下、短端出气臂套住软管口）：绕 Z +90° 且朝向跟软管一致
+      child._mountRoll = Math.PI / 2;
+      child._keepBase = true; // 位置由软管端口决定，不做桌面支撑补偿
+      if (!child.pose) child.pose = { pitch: 0, yaw: 0 };
+      child.pose.pitch = 0;
+      child.pose.yaw = ((Number(host.pose && host.pose.yaw) || 0) % 360 + 360) % 360;
+    }
     const pose = this._attachPose(host, child.name, role, child);
-    if (!pose) return false;
+    if (!pose) { child._mountRoll = 0; child._keepBase = false; return false; }
     const ox = child.object.position.x, oy = child.object.position.y, oz = child.object.position.z;
     child.x = pose.x; child.y = pose.y; child.z = pose.z;
     child.object.position.set(pose.x, pose.y, pose.z);
@@ -1975,7 +2122,7 @@ export class LabScene {
     child._clampPivot = role === 'clamp' && pose.pivot ? { ...pose.pivot } : null;
     child.object.updateMatrixWorld(true);
     child.assembled = { hostId: host.id, role };
-    if (child.pose && (child.pose.pitch || child.pose.yaw)) this._applyPose(child);
+    if (child._mountRoll || child._keepBase || (child.pose && (child.pose.pitch || child.pose.yaw))) this._applyPose(child);
     const dx = child.object.position.x - ox;
     const dy = child.object.position.y - oy;
     const dz = child.object.position.z - oz;
@@ -2039,14 +2186,24 @@ export class LabScene {
   _detachChildren(host) {
     for (const p of this.placed.slice()) {
       if (!p.assembled || p.assembled.hostId !== host.id) continue;
+      const oldX = p.object.position.x, oldY = p.object.position.y, oldZ = p.object.position.z;
+      // 装配姿态修正（插塞的导气管要竖直、套管的软管要顺向）只在装配态成立，拆下就恢复原姿态
+      const wasMounted = !!p._mountRoll || !!p._keepBase;
+      p._mountRoll = 0;
+      p._keepBase = false;
       p.assembled = null;
       const newY = this.getTopSurfaceY(p.x, p.z);
-      const dy = newY - p.object.position.y;
-      p.object.position.y = newY;
       p.y = newY;
-      p.object.updateMatrixWorld(true);
-      if (Math.abs(dy) > 1e-6) this._shiftChildren(p, 0, dy, 0);
-      this.rebakeItem(p);
+      if (wasMounted) {
+        p._poseBaseX = p.x; p._poseBaseY = newY; p._poseBaseZ = p.z;
+        this._applyPose(p, { keepContents: true });
+      } else {
+        p.object.position.y = newY;
+        p.object.updateMatrixWorld(true);
+        this.rebakeItem(p);
+      }
+      const dx = p.object.position.x - oldX, dy = p.object.position.y - oldY, dz = p.object.position.z - oldZ;
+      if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) > 1e-6) this._shiftChildren(p, dx, dy, dz);
     }
   }
 
@@ -2186,9 +2343,12 @@ export class LabScene {
       ];
     }
     if (item.name === 'delivery_tube') {
+      // 导气管是 L 形弯管（模型局部：长端自由端 (-0.068, 0.005)，短端出气口 (0.025, 0.068)）。
+      // 端口必须取真实管口，不能用包围盒上下沿 —— 竖起来插进胶塞后包围盒顶/底是弯头与另端，取错会把气路建歪。
+      const toLab = (x, y, z) => new THREE.Vector3(x, y, z).applyQuaternion(q).add(base);
       return [
-        { id: 'in', type: 'tubeIn', pos: new THREE.Vector3(base.x, flip ? box.max.y : box.min.y, base.z), dir: flip ? up : down },
-        { id: 'out', type: 'tubeOut', pos: new THREE.Vector3(base.x, flip ? box.min.y : box.max.y, base.z), dir: flip ? down : up },
+        { id: 'in', type: 'tubeIn', pos: toLab(-0.068, 0.005, 0), dir: new THREE.Vector3(0, -1, 0).applyQuaternion(q).normalize() },
+        { id: 'out', type: 'tubeOut', pos: toLab(0.025, 0.068, 0), dir: new THREE.Vector3(0, 1, 0).applyQuaternion(q).normalize() },
       ];
     }
     if (item.name === 'rubber_hose') {
@@ -2543,7 +2703,12 @@ export class LabScene {
       if (o.isInstancedMesh && o.dispose) o.dispose();
       if (o.geometry) o.geometry.dispose();
       const mats = Array.isArray(o.material) ? o.material : [o.material];
-      for (const m of mats) { if (m && m.dispose) m.dispose(); }
+      for (const m of mats) {
+        if (!m) continue;
+        // 程序化模型自建的 canvas 贴图（如温度计刻度/读数）随材质一起释放，避免拆装几次就泄漏
+        if (m.map && m.map.isTexture) m.map.dispose();
+        if (m.dispose) m.dispose();
+      }
     });
   }
 
@@ -3257,6 +3422,79 @@ export class LabScene {
     if (res.events.length) this._syncContents(item);
   }
 
+  /**
+   * 温度计示数：插在容器里的读容器体系温度（T_AMBIENT 起步，玻璃泡热惯性一阶趋近，τ≈0.4 s）；
+   * 没插进任何容器（放桌上 / 夹在铁架台上空着）读室温。示数同步驱动红色液柱高度与顶部读数标签。
+   */
+  _updateThermometers(dt) {
+    if (!Array.isArray(this.placed)) return;
+    const k = Math.min(1, Math.max(0, dt) * 2.5);
+    for (const item of this.placed) {
+      if (!item || item.name !== 'thermometer') continue;
+      const host = item.assembled && item.assembled.role === 'inside'
+        ? this.placed.find((p) => p.id === item.assembled.hostId && p !== item) : null;
+      const target = host && Number.isFinite(host.temperatureK) ? host.temperatureK : T_AMBIENT;
+      const cur = Number.isFinite(item.temperatureK) ? item.temperatureK : T_AMBIENT;
+      const next = cur + (target - cur) * k;
+      item.temperatureK = next;
+      this._syncThermometerVisual(item, next);
+    }
+  }
+
+  /** 温度计外观：红色液柱按 0~100℃ 线性升降；顶部标签按 0.05℃ 阈值重绘，避免每帧重画 canvas */
+  _syncThermometerVisual(item, T) {
+    const th = item && item.object && item.object.userData && item.object.userData.thermo;
+    if (!th || !(Number.isFinite(T))) return;
+    const G = THERMO_GEO;
+    const c = T - 273.15;
+    const frac = Math.max(-0.06, Math.min(1, c / 100));
+    const h = Math.max(G.colMin, 0.017 + frac * G.span);
+    if (th.column && Math.abs(th.column.scale.y - h) > 1e-4) th.column.scale.y = h;
+    const shown = Math.round(c * 20) / 20; // 0.05℃ 粒度
+    if (shown === th.lastC) return;
+    th.lastC = shown;
+    const ctx = th.readCtx, cv = th.readCanvas;
+    if (!ctx || !cv) return;
+    const W = cv.width, H = cv.height;
+    const txt = c.toFixed(1) + ' ℃';
+    ctx.clearRect(0, 0, W, H);
+    // 圆角底
+    const r = 18;
+    ctx.beginPath();
+    ctx.moveTo(r + 4, 4); ctx.lineTo(W - r - 4, 4); ctx.arcTo(W - 4, 4, W - 4, r + 4, r);
+    ctx.lineTo(W - 4, H - r - 4); ctx.arcTo(W - 4, H - 4, W - r - 4, H - 4, r);
+    ctx.lineTo(r + 4, H - 4); ctx.arcTo(4, H - 4, 4, H - r - 4, r);
+    ctx.lineTo(4, r + 4); ctx.arcTo(4, 4, r + 4, 4, r);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(16, 22, 28, 0.86)'; ctx.fill();
+    ctx.lineWidth = 3; ctx.strokeStyle = '#4fd1c5'; ctx.stroke();
+    ctx.fillStyle = c > 60 ? '#ff9d7a' : '#eaf6f4';
+    ctx.font = 'bold 46px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(txt, W / 2, H / 2 + 2);
+    if (th.readTex) th.readTex.needsUpdate = true;
+  }
+
+  /** 查看温度计：返回当前示数与测量来源（插在哪个容器里 / 空置测室温） */
+  readThermometer(item) {
+    if (!item || item.name !== 'thermometer') return null;
+    const T = Number.isFinite(item.temperatureK) ? item.temperatureK : T_AMBIENT;
+    const host = item.assembled && item.assembled.role === 'inside'
+      ? this.placed.find((p) => p.id === item.assembled.hostId && p !== item) : null;
+    let source = '室温（未插入容器）';
+    let inLiquid = false;
+    if (host) {
+      inLiquid = (host.contents || []).some((c) => c.kind === 'liquid');
+      source = '插入' + (LABELS_HINT.get(host.name) || host.name) + (inLiquid ? ' 的液体中' : ' 中（容器内暂无液体，测的是容器内气氛）');
+    } else if (item.assembled && item.assembled.role === 'clamp') {
+      source = '夹在铁架台上（未接触待测物，读室温）';
+    }
+    const c = T - 273.15;
+    if (c > 100) source += '；已超出量程 0~100 ℃（液柱满格）';
+    else if (c < 0) source += '；低于 0 ℃（液柱落底）';
+    return { kelvin: T, celsius: c, source, inLiquid, hostName: host ? host.name : null };
+  }
+
   /** 3D 流向提示：跨器件显著流动时在容器上方闪现流向，节流避免刷屏 */
   _updateFlowArrows(dt) {
     const evs = this.gasNetwork.drainFlowEvents(); // 节流期间也必须清空，否则事件数组无限增长
@@ -3395,6 +3633,7 @@ export class LabScene {
     this._valveToastT = Math.max(0, this._valveToastT - dt);
     this._flameToastT = Math.max(0, this._flameToastT - dt);
     for (const item of this.placed) this._updateThermal(item, dt);
+    this._updateThermometers(dt);
     this.gasNetwork.step(dt);
     // 2NO + O2 → 2NO2：按真实摩尔数在气腔里转化，颜色由 NO2 的 3D 分层雾呈现
     for (const item of this.placed) {
@@ -3467,6 +3706,10 @@ export class LabScene {
       }
     }
     const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch * DEG, yaw * DEG, 0, 'YXZ'));
+    // 装配基准滚转（如插进胶塞的导气管要绕自身 Z 转 +90° 才竖直）：作为内禀姿态乘在最里层
+    if (item._mountRoll) {
+      q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), item._mountRoll));
+    }
     const rest = this._restBox(item);
     const obj = item.object;
     if (item._clampPivot && rest) {
@@ -3475,7 +3718,7 @@ export class LabScene {
       const v = new THREE.Vector3(0, H * CLAMP_GRIP_FRAC, 0).applyQuaternion(q);
       obj.position.set(item._clampPivot.x - v.x, item._clampPivot.y - v.y, item._clampPivot.z - v.z);
       item._poseBaseX = obj.position.x; item._poseBaseY = obj.position.y; item._poseBaseZ = obj.position.z;
-    } else if (rest) {
+    } else if (rest && !item._mountRoll && !item._keepBase) {
       // 桌面支撑补偿：旋转后包围盒最低点刚好落在原支撑面
       let minY = Infinity;
       for (const cx of [rest.min.x, rest.max.x]) {
@@ -3487,6 +3730,9 @@ export class LabScene {
         }
       }
       obj.position.set(item._poseBaseX, item._poseBaseY - (Number.isFinite(minY) ? minY : 0), item._poseBaseZ);
+    } else {
+      // 装配件（导气管插塞 / 软管套出气端等）：位置完全由挂点决定，不再叠加桌面支撑补偿
+      obj.position.set(item._poseBaseX, item._poseBaseY, item._poseBaseZ);
     }
     obj.quaternion.copy(q);
     obj.updateMatrixWorld(true);
